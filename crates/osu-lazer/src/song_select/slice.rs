@@ -152,10 +152,9 @@ impl SongSelectSlice {
     pub fn step_app(&mut self, t: f64, dt: f64) {
         self.time = t;
         self.tree.set_clock_time(ClockId(0), t);
-        self.screen.update_layout(&mut self.tree);
-        self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, t);
+        self.screen.update_carousel(&mut self.tree, &mut self.input, dt, t);
         self.circulars.update(&mut self.tree);
-        self.screen.details.process(&mut self.tree, &mut self.input, None);
+        self.screen.details.process(&mut self.tree, &mut self.input);
         self.screen.process_panels(&mut self.tree, &mut self.input);
         let _ = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();
@@ -187,8 +186,7 @@ impl SongSelectSlice {
         for c in self.scrolls.take() {
             self.screen.model.scroll.apply(c);
         }
-        self.screen.update_layout(&mut self.tree);
-        self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, t);
+        self.screen.update_carousel(&mut self.tree, &mut self.input, dt, t);
         self.circulars.update(&mut self.tree);
         // the scripted environment: the music's beat (the oracle's clock and track state decide when it fires)
         // shortcut: one beat at a time read from the oracle's PulsatingBox alpha (0.545 at 1000 ms, 0.4 at 2000 ms); the app feeds the real beat sync
@@ -202,7 +200,7 @@ impl SongSelectSlice {
                 self.screen.view.activated(&mut self.tree, m);
             }
         }
-        self.screen.details.process(&mut self.tree, &mut self.input, None);
+        self.screen.details.process(&mut self.tree, &mut self.input);
         self.screen.process_panels(&mut self.tree, &mut self.input);
         let screen_events = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();

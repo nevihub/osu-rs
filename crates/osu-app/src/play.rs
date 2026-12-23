@@ -96,6 +96,9 @@ pub struct PlayMode {
     paused: bool,
     last_time: f64,
     end_time: f64,
+    last_ending_object: Option<usize>,
+    /// Shared by the break tracker and the results delay, including between passes of a replay.
+    completed: bool,
     /// The earliest object start time, computed once: the results' span reads it on every snapshot.
     first_start: f64,
     // Timing error statistics over the hits that have one (circles and slider heads that were hit).
@@ -242,7 +245,8 @@ impl PlayMode {
                 }
             }
         }
-        let end_time = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
+        let last_ending_object = (0..map.objects.len()).max_by(|&a, &b| map.objects[a].end_time.total_cmp(&map.objects[b].end_time));
+        let end_time = last_ending_object.map_or(0.0, |i| map.objects[i].end_time.max(0.0));
         let first_start = map.objects.iter().map(|o| o.start_time).fold(f64::INFINITY, f64::min);
         // one judgement per object plus one per nested part of each slider
         let judgements = n + parts.iter().map(Vec::len).sum::<usize>();
@@ -275,6 +279,8 @@ impl PlayMode {
             paused: false,
             last_time: f64::NEG_INFINITY,
             end_time,
+            last_ending_object,
+            completed: false,
             first_start,
             err_count: 0,
             err_sum: 0.0,
@@ -341,6 +347,7 @@ impl PlayMode {
         self.muted_beat_time = None;
         self.raised.clear();
         self.last_time = f64::NEG_INFINITY;
+        self.completed = false;
         if let Some(b) = &mut self.blinds { b.reset(); }
         self.err_count = 0;
         self.err_sum = 0.0;
@@ -436,6 +443,15 @@ impl PlayMode {
             d.on_update(time, &self.judge, &raised, &mut self.sound_out);
         }
         self.note_life(time, !raised.is_empty());
+        // lazer: JudgementProcessor.cs JudgementProcessor.HasCompleted. A circle can be hit early
+        // or late and a previous slider can end after it. Check all objects only on a
+        // possible final result (or the first pass, which may skip expired objects).
+        let reached_end = time >= self.end_time;
+        if !self.completed && ((reached_end && self.last_time < self.end_time)
+            || (!raised.is_empty() && (reached_end || self.last_ending_object.is_some_and(|i| self.judge.object_result(i).is_some()))))
+        {
+            self.completed = self.judge.all_judged();
+        }
         self.after_update(time, &raised);
         raised.clear();
         self.raised = raised;
@@ -703,6 +719,7 @@ impl Judging for PlayMode {
         self.judge.seek_holding(time_ms, left, right);
         self.clear();
         self.last_time = time_ms;
+        self.completed = time_ms >= self.end_time && self.judge.all_judged();
         if let Some(d) = self.director.as_mut() {
             d.reset(time_ms, &mut self.sound_out);
         }
@@ -892,8 +909,12 @@ impl Judging for PlayMode {
         out.extend(self.marks[from..].iter().filter(|m| m.time_ms >= time_ms - window_ms && m.time_ms <= time_ms).copied());
     }
 
+    fn score_completed(&self) -> bool {
+        self.completed
+    }
+
     fn summary(&self) -> Option<Summary> {
-        if !self.judge.all_judged() || self.last_time < self.end_time {
+        if self.last_time < self.end_time || !self.judge.all_judged() {
             return None;
         }
         self.snapshot()

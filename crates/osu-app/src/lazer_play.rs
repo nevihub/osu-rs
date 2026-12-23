@@ -372,7 +372,7 @@ impl PlayMenus {
         self.mouse_left = held[2];
         self.mouse_right = held[3];
         self.input.cancel_all_mouse_buttons(&mut self.tree, t);
-        self.resume.set_cursor_scale(&mut self.tree, cursor_scale);
+        self.resume.set_cursor_sizes(&mut self.tree, cursor_scale, crate::settings::current().cursor_size);
         self.resume.show(&mut self.tree, local);
         // Ensure `scale_container` and `click_cursor_node` have their updated transforms before hover hit-testing.
         self.tree.update();
@@ -662,6 +662,18 @@ impl PlayMenus {
     /// Plays one named sample of lazer's resources now (the fail sound).
     pub fn play_sample(&mut self, audio: &AudioEngine, name: &str) {
         self.samples.play(audio, &HostSample { name: name.to_string(), frequency: 1.0, volume: 1.0, balance: 0.0 });
+    }
+
+    // lazer: Player.cs Player.fadeOut. Leave the screen's last overlay visible under
+    // the outgoing player's alpha. The next screen owns input, sounds and the cursor.
+    pub(crate) fn draw_exiting(&mut self, scene: &mut Scene, size: [f32; 2], alpha: f32) {
+        self.resize(size[0], size[1]);
+        let root = self.tree.root();
+        self.tree.set_alpha(root, alpha);
+        self.tree.update();
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+        scene.set_window_space(false);
     }
 
     /// Appends the overlays' drawing to `scene` in window pixels.

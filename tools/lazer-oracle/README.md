@@ -287,13 +287,23 @@ python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/l
 
 Use `--only particles` for the two seeded cursor scripts and the real Classic player on `linear.osu`. One script issues three moves in a single step. Both record the spewer slots, including initial and current positions, velocity, rotations and lifetime. The player trace carries the replay clock’s platform offset and live kiai stars.
 
-Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|scroll|scores|deletion|music|hitsounds|backgrounds|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|frame-sync|flashlight|blinds|audio|clicks|blur|flow-dim|loader-logo|toast-dismiss|collections|panels|mod-hover|hud-hddt|hud-mod-entry|statistics|scroll|scores|deletion|music|hitsounds|backgrounds|particles|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
 
 `--only scores` runs `ui-tree song-select --scores 3 --score-refresh`. At 1500 ms the real Ranking tab refreshes its three local plays from scratch storage. The clock waits for all three replacement rows. The `leaderboard` field records each score, rank, username, position, opacity and lifetime state along with the personal-best bar. The root-only tree keeps unrelated song-select animations out of this probe.
 
 `--only scroll` drags the scrollbar thumbs of vertical and horizontal `OsuScrollContainer` instances at 1.5× scale. Each thumb is grabbed twice, including midway along its track, and pulled beyond both ends. The snapshots contain the containers’ `Current` and `Target` values, all drawable nodes and the drag trace.
 
 `--only statistics` opens the results for `catmull.osu` with Enter at 1500 ms. It records the first visible frame before processing the asynchronous callbacks. The stepped clock waits on the actual statistics and performance spinners until their requests finish. The test checks the complete results tree at 16 times, the visibility event and every sample in the trace. The screen entrance sound precedes tracing and has its own assertion.
+
+`--only loader-logo` enables `ORACLE_LOADER_LOGO` for `ui-tree player-loader`. A visible song-select logo starts in the lower right and the loader moves it to the centre, tracks its slot above the title and dismisses it as play begins. The trace follows the logo in its own layer above the screen stack.
+
+`--only toast-dismiss` right-clicks the screenshot notification at 1000 ms and samples the position, rotation, tray height and alpha through dismissal.
+
+`--only flow-dim` exercises the beatmap background shared by song select, the loader and results. On `ui-tree break-dim`, setting `ORACLE_DIM_WHEN_IGNORED` switches the action at `--pause-at` to restoring `IgnoreUserSettings`. The probe changes from 70% user dim to song select’s 10% dim at 1500 ms and records the inner colour through the 800 ms fade.
+
+`--only mod-hover` moves a pointer across Double Time, Hidden and Customise. It captures tooltip delays and contents, the header flash and the ranked score multiplier through selection and hover changes.
+
+`--only hud-hddt` captures the Classic HUD every 4 ms at player entry and during rolling score changes with Hidden and Double Time. `--only hud-mod-entry` follows the in-game mod display as it appears and contracts.
 
 `--only panels` uses two guest scores and clicks the contracted score at 1500 ms. The headless results host pauses game time while an image the framework has requested is still loading. Schedulers continue to run, so the real guest avatar, cover and their fades reach the dump. The Rust test compares all descendants of both panels in all 21 snapshots.
 

@@ -180,6 +180,10 @@ pub struct LoaderConfig {
     pub allow_offset_adjust: bool,
     /// `PlayerLoader.QuickRestart` (the loader is built for a quick retry: no fade-in, the content comes after the black layer)
     pub quick_restart: bool,
+    /// The player returned to this loader for a retry, so its initial wait has already elapsed.
+    pub resuming: bool,
+    /// SoloSongSelect supplies its own loader. Scores open the legacy ReplayPlayerLoader.
+    pub replay: bool,
     /// Skip the loader's waiting entirely (the optional practice path, see the report): the player is loaded in the same frame and
     /// pushed as soon as it is ready. Not lazer behaviour; false matches lazer.
     pub skip_waiting: bool,
@@ -190,6 +194,6 @@ pub struct LoaderConfig {
 
 impl Default for LoaderConfig {
     fn default() -> LoaderConfig {
-        LoaderConfig { allow_user_exit: true, require_active_window: true, hold_activation_delay: 200.0, allow_offset_adjust: true, quick_restart: false, skip_waiting: false, fast: false }
+        LoaderConfig { allow_user_exit: true, require_active_window: true, hold_activation_delay: 200.0, allow_offset_adjust: true, quick_restart: false, resuming: false, replay: false, skip_waiting: false, fast: false }
     }
 }

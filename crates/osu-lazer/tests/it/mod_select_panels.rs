@@ -138,6 +138,47 @@ fn panels_dimming_and_footer_counters_match_the_oracle() {
     assert_eq!(s.selected_log, selected_trace(&g));
 }
 
+/// From `capture_port.py --only mod-hover`. Check panel tips, Customise flashing, hover and collapse.
+#[test]
+fn panel_hover_matches_the_oracle() {
+    use super::mod_select_footer_map::tooltips_only;
+    let Ok(json) = std::fs::read_to_string(root().join("reference/golden/mod-select-panels/hover.json")) else {
+        skipped!("missing mod-select-panels/hover.json, run capture_port.py --only mod-hover");
+        return;
+    };
+    let golden: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let script = serde_json::from_str(include_str!("../../../../tools/lazer-oracle/scripts/mod-select-hover.json")).unwrap();
+    let times: Vec<_> = golden["snapshots"].as_array().unwrap().iter().map(|s| s["time"].as_f64().unwrap()).collect();
+    assert_eq!(times.len(), 32);
+    let _lock = crate::common::pixel_lock();
+    let mut slice = ModSelectSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: times, assets: root().join(".assets/lazer"), script, map: ORACLE_MAP });
+    slice.enable_tooltips();
+    slice.run(6000.0);
+    let doc = slice.document("mod-select");
+    let types = ["IncompatibilityDisplayingTooltip", "OsuTooltip", "ModCustomisationHeader", "RankingInformationDisplay"];
+    let want = tooltips_only(&golden, &types);
+    let mut got = tooltips_only(&doc, &types);
+    // The reusable plain tooltip stays in our arena outside its lifetime. Lazer detaches it.
+    for snapshot in got["snapshots"].as_array_mut().unwrap() {
+        let nodes = snapshot["nodes"].as_array_mut().unwrap();
+        if nodes.iter().any(|n| n["type"] == "OsuTooltip" && n["alive"] == false) {
+            assert!(nodes.iter().any(|n| n["type"] == "IncompatibilityDisplayingTooltip" && n["alive"] == true));
+            nodes.retain(|n| !n["path"].as_str().unwrap().starts_with("OsuTooltip"));
+        }
+    }
+    assert_eq!(slice.selected_log, selected_trace(&golden));
+    let counts = |doc: &serde_json::Value| doc["snapshots"].as_array().unwrap().iter().map(|s| s["nodes"].as_array().unwrap().len()).collect::<Vec<_>>();
+    assert!(counts(&tooltips_only(&golden, &["IncompatibilityDisplayingTooltip"])).contains(&73));
+    let disabled: String = want["snapshots"][1]["nodes"].as_array().unwrap().iter()
+        .filter(|n| n["type"] == "SpriteText")
+        .filter_map(|n| n["text"].as_str())
+        .collect();
+    assert_eq!(disabled, "No mod selected which can be customised.");
+    assert_eq!(counts(&got), counts(&want));
+    let problems = compare_under(&want, &got, &types, &[]);
+    assert!(problems.is_empty(), "{} differences:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+}
+
 /// A run of the overlay under the oracle's `ORACLE_MOD_*` options; the two globals the settings panel owns are put back afterwards.
 fn run_with_options(golden_name: &str, script_name: &str, times: &[f64], until: f64, classic: bool, search_starts_active: bool, roots: &[&str]) {
     use osu_lazer::mod_select::overlay::{global_text_search_starts_active, set_global_text_search_starts_active, ModSelectHotkeyStyle};

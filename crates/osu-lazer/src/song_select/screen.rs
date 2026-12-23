@@ -50,6 +50,8 @@ pub struct SongSelectScreen {
     pub details: DetailsArea,
     pub placeholder: NoResultsPlaceholder,
     main_grid: NodeId,
+    left_side: NodeId,
+    mouse_contained: bool,
     /// the `widescreenBonusWidth` the grid's columns were last set for
     grid_bonus: Option<f32>,
     wedges_container: NodeId,
@@ -59,6 +61,8 @@ pub struct SongSelectScreen {
     right_gradient: NodeId,
     /// `filterDebounce`: ms left until the queued criteria are applied
     filter_countdown: Option<f64>,
+    /// Criteria already handed to the carousel, independent of the next song-select text change.
+    carousel_filter: Option<(FilterCriteria, f64)>,
     /// the last frame's step (ms), for the dropdown menus' scroll containers
     last_dt: f64,
     /// `filterDebounce == null`
@@ -113,6 +117,8 @@ pub struct MapNumbers {
 pub const SELECTION_DEBOUNCE: f64 = 150.0;
 /// lazer: SongSelect.filter_delay
 pub const FILTER_DELAY: f64 = 250.0;
+// lazer: BeatmapCarousel.cs constructor, Carousel.cs Carousel.FilterAsync
+const CAROUSEL_DEBOUNCE: f64 = 100.0;
 
 /// What the screen asks of the app.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -295,6 +301,9 @@ impl SongSelectScreen {
         tree.set_padding(pad, MarginPadding { right: 40.0, ..MarginPadding::default() });
         let lsi = named(tree, pad, "LeftSideInteractionContainer");
         tree.set_relative_size_axes(lsi, Axes::BOTH);
+        // lazer: LeftSideInteractionContainer.cs LeftSideInteractionContainer.OnScroll
+        tree.set_input(lsi, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        input.set_handler(lsi, Box::new(|_, _, ev| matches!(ev.kind, EventKind::Scroll { .. }) && !ev.keys.iter().any(|k| k.is_modifier())));
         let wedges = tree.add(left, Kind::FillFlow);
         tree.set_relative_size_axes(wedges, Axes::BOTH);
         tree.set_direction(wedges, FillDirection::Vertical);
@@ -345,6 +354,8 @@ impl SongSelectScreen {
             details,
             placeholder,
             main_grid: grid,
+            left_side: lsi,
+            mouse_contained: false,
             grid_bonus: None,
             wedges_container: wedges,
             details_wrapper,
@@ -352,6 +363,7 @@ impl SongSelectScreen {
             wrappers: vec![title_wrapper, details_wrapper],
             right_gradient: right_gradient_node,
             filter_countdown: None,
+            carousel_filter: None,
             last_dt: 0.0,
             first_filter_done: true,
             queued: None,
@@ -475,7 +487,10 @@ impl SongSelectScreen {
 
     /// The filter control's criteria go to the carousel.
     fn apply_criteria(&mut self, tree: &mut Tree) {
-        let criteria = self.filter.create_criteria();
+        self.apply_filter(tree, self.filter.create_criteria());
+    }
+
+    fn apply_filter(&mut self, tree: &mut Tree, criteria: FilterCriteria) {
         // lazer: BeatmapCarousel.Filter `resetDisplay`: the sets were grouped together and now are not (or the other way): the panels start over
         let reset_display = self.model.beatmaps_grouped_together() != super::filter::should_group_beatmaps_together(&criteria);
         self.model.filter(criteria);
@@ -524,6 +539,13 @@ impl SongSelectScreen {
     /// The difficulties whose panels are on show: the ones `PanelBeatmap.computeStarRating` asks `BeatmapDifficultyCache` about.
     pub fn visible_beatmaps(&self) -> Vec<(u32, u16)> {
         self.view.live_beatmaps()
+    }
+
+    pub(super) fn set_wedge_mods(&mut self, tree: &mut Tree, mods: &[crate::mod_select::model::Mod]) {
+        self.wedge.set_mods(mods);
+        if let Some(data) = &self.wedge_data {
+            self.wedge.set_beatmap(tree, data, self.clock);
+        }
     }
 
     /// Mod-adjusted star ratings `(set, difficulty, stars)` from `BeatmapDifficultyCache` (`None`: back to the stored rating). The panels and the wedge
@@ -617,7 +639,11 @@ impl SongSelectScreen {
         if self.filter.take_manage_request() {
             self.out.push(ScreenEvent::OpenCollections);
         }
-        // the criteria the controls made
+        // lazer: SongSelect.cs SongSelect.criteriaChanged and Carousel.cs Carousel.FilterAsync.
+        // A second search cancels the first carousel request only when it reaches FilterAsync.
+        if let Some((_, left)) = self.carousel_filter.as_mut() {
+            *left -= dt;
+        }
         if self.filter.take_dirty() {
             // lazer: criteriaChanged: the first filter is immediate, later ones wait `filter_delay`
             self.filter_countdown = Some(if self.first_filter_done { FILTER_DELAY } else { 0.0 });
@@ -627,10 +653,15 @@ impl SongSelectScreen {
             let left = left - dt;
             if left <= 0.0 {
                 self.filter_countdown = None;
-                self.apply_criteria(tree);
+                self.carousel_filter = Some((self.filter.create_criteria(), CAROUSEL_DEBOUNCE));
             } else {
                 self.filter_countdown = Some(left);
             }
+        }
+        if self.carousel_filter.as_ref().is_some_and(|(_, left)| *left <= 0.0)
+            && let Some((criteria, _)) = self.carousel_filter.take()
+        {
+            self.apply_filter(tree, criteria);
         }
         // the carousel's events
         for e in self.model.take_events() {
@@ -658,7 +689,7 @@ impl SongSelectScreen {
             }
         }
         // star ratings arrived: sort with them (at most once a second) and show them on the panels
-        if self.stars_dirty && self.clock - self.stars_sorted_at >= 1000.0 && self.filter_countdown.is_none() {
+        if self.stars_dirty && self.clock - self.stars_sorted_at >= 1000.0 && self.filter_countdown.is_none() && self.carousel_filter.is_none() {
             self.stars_dirty = false;
             self.stars_sorted_at = self.clock;
             self.apply_criteria(tree);
@@ -804,6 +835,18 @@ impl SongSelectScreen {
         tree.apply_op(details, Op::MoveToX { x, duration: crate::fast_mode::duration(600.0), easing: Easing::OutQuint });
         let alpha = if arriving { Op::FadeIn { duration: crate::fast_mode::duration(200.0), easing: Easing::In } } else { Op::FadeOut { duration: crate::fast_mode::duration(200.0), easing: Easing::In } };
         tree.apply_op(details, alpha);
+    }
+
+    // lazer: LeftSideInteractionContainer.cs LeftSideInteractionContainer.Update
+    pub(super) fn update_carousel(&mut self, tree: &mut Tree, input: &mut InputManager, dt: f64, now: f64) {
+        self.update_layout(tree);
+        // The title and ranking panels can take hover. Test the padded, sheared area underneath them.
+        let inside = input.state.mouse_position_valid && tree.contains(self.left_side, input.state.mouse_position);
+        if inside && !self.mouse_contained {
+            self.model.scroll_to_selection(false);
+        }
+        self.mouse_contained = inside;
+        self.view.update(tree, input, &mut self.model, dt, now);
     }
 
     /// lazer: SongSelect.Update: the details area's height and the grid's column widths.

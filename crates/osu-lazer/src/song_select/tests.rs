@@ -101,7 +101,7 @@ fn selection_waits_for_the_debounce() {
     }
 }
 
-/// lazer: SongSelect.criteriaChanged: the first filter applies at once, later ones after `filter_delay` (250 ms).
+/// lazer: SongSelect.cs SongSelect.criteriaChanged (250 ms), then Carousel.cs Carousel.FilterAsync (100 ms).
 #[test]
 fn typing_filters_after_the_delay() {
     let Some(mut s) = settled_slice() else { return };
@@ -120,7 +120,7 @@ fn typing_filters_after_the_delay() {
         }
     }
     let at = applied.expect("the filter never applied");
-    assert!((246.0..=262.0).contains(&at), "filter applied after {at} ms");
+    assert!((346.0..=362.0).contains(&at), "filter applied after {at} ms");
     assert_eq!(s.screen.model.matched_beatmaps, 0);
     // Esc clears the text first (consumed), then leaves
     assert!(s.screen.key(&mut s.tree, super::screen::ScreenKey::Escape));

@@ -17,6 +17,7 @@ use std::time::Instant;
 pub struct ReplayMenus {
     tree: Tree,
     cursor: crate::menu_cursor::Sprite,
+    pointer_state: ReplayPointer,
     input: InputManager,
     emitter: Emitter,
     content: NodeId,
@@ -24,6 +25,43 @@ pub struct ReplayMenus {
     started: Instant,
     overlay: ReplayOverlay,
     inputs: Vec<Input>,
+}
+
+// lazer: MenuCursorContainer.cs MouseInputDetector.Handle, getCursorVisibility, PopIn and PopOut.
+// The spectator's pointer is independent of the recorded play's cursor and the song clock.
+#[derive(Default)]
+struct ReplayPointer {
+    mouse: bool,
+    last_input: f64,
+    visible: bool,
+    changed: f64,
+    from: (f32, f32),
+}
+
+impl ReplayPointer {
+    fn sample(&self, now: f64) -> (f32, f32) {
+        let elapsed = (now - self.changed).max(0.0);
+        let (alpha, scale, duration, easing) = if self.visible {
+            (1.0, 1.0, 400.0, Easing::OutQuint)
+        } else {
+            (0.0, 0.6, 250.0, Easing::In)
+        };
+        let a = Easing::OutQuint.apply((elapsed / 250.0).min(1.0)) as f32;
+        let s = easing.apply((elapsed / duration).min(1.0)) as f32;
+        (self.from.0 + (alpha - self.from.0) * a, self.from.1 + (scale - self.from.1) * s)
+    }
+
+    fn update(&mut self, now: f64, focused: bool) -> (f32, f32) {
+        // lazer: OsuGame.cs GameIdleTracker(6000), IdleTracker.Update
+        let visible = !focused || (self.mouse && now - self.last_input <= 6000.0);
+        let current = self.sample(now);
+        if visible != self.visible {
+            self.from = current;
+            self.changed = now;
+            self.visible = visible;
+        }
+        current
+    }
 }
 
 pub(crate) fn replay_message(auto: bool, replay: Option<&crate::offscreen::Replay>, m: &osu_core::Metadata, now: i64) -> Option<ReplayMessage> {
@@ -87,7 +125,7 @@ impl ReplayMenus {
         overlay.sync_analysis(crate::settings::replay_click_markers(), crate::settings::replay_frame_markers(), crate::settings::replay_cursor_path(), crate::settings::replay_hide_cursor(), crate::settings::replay_display_length() as f64);
         let texture = TextureStore::new(assets, "resources", 2.0).get("Cursor/menu-cursor");
         let cursor = crate::menu_cursor::Sprite::new(&mut tree, content, texture);
-        ReplayMenus { tree, cursor, input, emitter: Emitter::new(), content, size, started: Instant::now(), overlay, inputs: Vec::new() }
+        ReplayMenus { tree, cursor, pointer_state: ReplayPointer { from: (0.0, 0.6), ..Default::default() }, input, emitter: Emitter::new(), content, size, started: Instant::now(), overlay, inputs: Vec::new() }
     }
 
     pub fn draws_menu_cursor(&self) -> bool {
@@ -110,6 +148,8 @@ impl ReplayMenus {
     }
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.pointer_state.mouse = true;
+        self.pointer_state.last_input = self.now();
         self.cursor.moved(&mut self.tree, v2(x, y));
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
@@ -121,6 +161,8 @@ impl ReplayMenus {
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.pointer_state.mouse |= down;
+        self.pointer_state.last_input = self.now();
         self.cursor.button(&mut self.tree, down);
         self.inputs.push(Input::MouseButton(b, down));
     }
@@ -129,6 +171,13 @@ impl ReplayMenus {
     /// there belongs to the drawer, not to anything under it (the overlay's own test).
     pub fn contains(&self, p: [f32; 2]) -> bool {
         self.overlay.contains(&self.tree, v2(p[0], p[1]))
+    }
+
+    pub(crate) fn key_activity(&mut self, pressed: bool, repeat: bool) {
+        if pressed && !repeat {
+            self.pointer_state.mouse = false;
+        }
+        self.pointer_state.last_input = self.now();
     }
 
     /// `GlobalAction.ToggleReplaySettings`: flips `OsuSetting.ReplaySettingsOverlay` itself, as lazer's `ReplayOverlay.OnPressed` does.
@@ -158,16 +207,39 @@ impl ReplayMenus {
     }
 
     fn frame_at(&mut self, t: f64, hud_bottom: Option<f32>) -> Vec<ReplayOverlayEvent> {
+        self.frame_focused(t, hud_bottom, true)
+    }
+
+    pub(crate) fn frame_live(&mut self, hud_bottom: Option<f32>, focused: bool) -> Vec<ReplayOverlayEvent> {
+        self.frame_focused(self.now(), hud_bottom, focused)
+    }
+
+    fn frame_focused(&mut self, t: f64, hud_bottom: Option<f32>, focused: bool) -> Vec<ReplayOverlayEvent> {
         osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         self.tree.set_clock_time(ClockId(0), t);
         self.input.update(&mut self.tree, t, &self.inputs);
         self.inputs.clear();
         self.overlay.update(&mut self.tree, &self.input, t, hud_bottom);
-        self.cursor.place(&mut self.tree, t, true);
+        let (alpha, scale) = self.pointer_state.update(t, focused);
+        self.cursor.place_animated(&mut self.tree, t, alpha, scale);
         self.tree.update();
         self.overlay.update_after_children(&mut self.tree);
         self.tree.update();
         self.overlay.take_events()
+    }
+
+    // lazer: ReplayPlayer.cs ReplayPlayer.load / Player.cs Player.OnEntering. Only the replay
+    // overlay inherits the player transform. The spectator pointer is a sibling outside it.
+    pub(crate) fn player_transform(&mut self, player: crate::frame::PlayerTransform) {
+        let overlay = self.overlay.root;
+        let scale = v2(player.scale, player.scale);
+        if self.tree.node(overlay).alpha != player.alpha || self.tree.node(overlay).scale != scale {
+            self.tree.set_anchor(overlay, osu_ui::Anchor::CENTRE);
+            self.tree.set_origin(overlay, osu_ui::Anchor::CENTRE);
+            self.tree.set_scale(overlay, scale);
+            self.tree.set_alpha(overlay, player.alpha);
+            self.tree.refresh();
+        }
     }
 
     /// Appends the overlay's drawing to `scene` in window pixels.
@@ -185,6 +257,24 @@ impl ReplayMenus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectator_pointer_fades_after_idle_and_reverses_without_jumping() {
+        let mut p = ReplayPointer { mouse: true, from: (0.0, 0.6), ..Default::default() };
+        assert_eq!(p.update(0.0, true), (0.0, 0.6));
+        assert_eq!(p.update(6000.0, true), (1.0, 1.0));
+        assert_eq!(p.update(6001.0, true), (1.0, 1.0));
+        let mid = p.update(6126.0, true);
+        assert_eq!(mid, (0.03125, 0.9));
+        p.last_input = 6126.0;
+        assert_eq!(p.update(6126.0, true), mid);
+        assert_eq!(p.update(6526.0, true), (1.0, 1.0));
+        p.mouse = false;
+        p.update(6600.0, true);
+        assert_eq!(p.update(6850.0, true), (0.0, 0.6));
+        p.update(6900.0, false);
+        assert_eq!(p.update(7300.0, false), (1.0, 1.0));
+    }
 
     #[test]
     fn synthetic_score_scrolls_the_map_title_on_the_capture_clock() {

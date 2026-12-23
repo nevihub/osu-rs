@@ -151,6 +151,7 @@ fn destinations() {
     assert_eq!(game_destination("osu.Game.Resources.Textures.Menu.logo.png"), Some((Dest::Lazer, "Textures.Menu.logo.png".into())));
     assert_eq!(game_destination("osu.Game.Resources.Skins.Legacy.cursor@2x.png"), Some((Dest::Classic, "cursor@2x.png".into())));
     assert_eq!(game_destination("osu.Game.Resources.Samples.Multiplayer.ping.wav"), None);
+    assert_eq!(game_destination("osu.Game.Resources.Textures.Flags.__.png"), Some((Dest::Lazer, "Textures.Flags.__.png".into())));
     assert_eq!(game_destination("osu.Game.Resources.Textures.Flags.de.png"), None);
     assert_eq!(game_destination("osu.Game.Resources.Localisation.Foo.resources"), None);
     assert_eq!(game_destination("something.else"), None);

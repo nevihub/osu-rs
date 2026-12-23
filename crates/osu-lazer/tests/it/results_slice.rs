@@ -404,8 +404,19 @@ fn leaving_by_back_plays_the_screen_back_sound_once() {
 /// the expanded panel's star display: the oracle score's `-1` shows first, then the arrived value.
 #[test]
 fn a_late_star_rating_reaches_the_expanded_panel() {
+    // lazer: ExpandedPanelMiddleContent.load gives the icon the beatmap and the number the modded rating.
+    fn icon_fill(tree: &osu_ui::Tree, id: osu_ui::NodeId) -> Option<osu_ui::NodeId> {
+        let n = tree.node(id);
+        if n.type_name == Some("DifficultyIcon") {
+            let circle = tree.node(n.children[0]).children[0];
+            return Some(tree.node(circle).children[0]);
+        }
+        n.children.iter().find_map(|&child| icon_fill(tree, child))
+    }
     let Some(mut s) = slice(true, false, serde_json::json!({ "events": [] }), vec![]) else { return };
     s.run(1000.0);
+    let fill = icon_fill(&s.tree, s.screen.node()).expect("difficulty icon");
+    let base_colour = s.tree.node(fill).colour;
     let texts = |s: &ResultsSlice| -> Vec<String> {
         s.dump().iter().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).filter_map(|n| n["text"].as_str().map(str::to_string)).collect()
     };
@@ -417,4 +428,5 @@ fn a_late_star_rating_reaches_the_expanded_panel() {
     }
     assert!(texts(&s).iter().any(|t| t == "9.33"), "the arrived rating shows: {:?}", texts(&s));
     assert_eq!(s.screen.list.panels[0].score.beatmap.stars, 9.3359);
+    assert_eq!(s.tree.node(fill).colour, base_colour);
 }

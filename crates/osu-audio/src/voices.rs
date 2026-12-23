@@ -53,8 +53,17 @@ pub(crate) fn clean_balance(b: f32) -> f32 {
     if b.is_finite() { b.clamp(-1.0, 1.0) } else { 0.0 }
 }
 
-/// One request to play a sample once.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TriggerKind {
+    #[default]
+    Effect,
+    /// Only gameplay hits are counted in the latency breakdown.
+    Hit,
+    Stop,
+}
+
+/// Stops share the trigger queue so a quick Back can cancel a sound before its first callback.
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Trigger {
     pub seek_epoch: u64,
     pub sample: u32,
@@ -65,9 +74,7 @@ pub(crate) struct Trigger {
     /// Key press stamps the game passed (zero when none) and the QPC reading when the game queued the trigger.
     pub stamps: HitStamps,
     pub queued_qpc: i64,
-    /// A gameplay hit sound (the latency recorder counts these, attempts and drops included). Metronome,
-    /// nightcore and UI one-shots are not gameplay hitsounds and are not counted.
-    pub gameplay: bool,
+    pub kind: TriggerKind,
 }
 
 struct Cell {
@@ -96,16 +103,7 @@ impl TriggerQueue {
         let cells = (0..capacity)
             .map(|i| Cell {
                 seq: AtomicUsize::new(i),
-                data: UnsafeCell::new(Trigger {
-                    seek_epoch: 0,
-                    sample: 0,
-                    volume: 0.0,
-                    balance: 0.0,
-                    ratio: 1.0,
-                    stamps: HitStamps { input_qpc: 0, seen_qpc: 0 },
-                    queued_qpc: 0,
-                    gameplay: false,
-                }),
+                data: UnsafeCell::new(Trigger::default()),
             })
             .collect();
         Self {
@@ -550,15 +548,15 @@ mod tests {
     fn trigger_queue_is_fifo_and_bounded() {
         let q = TriggerQueue::new(4);
         for i in 0..4 {
-            assert!(q.push(Trigger { seek_epoch: 0, sample: i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
+            assert!(q.push(Trigger { sample: i, ..Trigger::default() }));
         }
-        assert!(!q.push(Trigger { seek_epoch: 0, sample: 9, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
+        assert!(!q.push(Trigger { sample: 9, ..Trigger::default() }));
         for i in 0..4 {
             assert_eq!(q.pop().unwrap().sample, i);
         }
         assert!(q.pop().is_none());
         for round in 0..20u32 {
-            assert!(q.push(Trigger { seek_epoch: 0, sample: round, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
+            assert!(q.push(Trigger { sample: round, ..Trigger::default() }));
             assert_eq!(q.pop().unwrap().sample, round);
         }
     }
@@ -572,7 +570,7 @@ mod tests {
                 let q = Arc::clone(&q);
                 std::thread::spawn(move || {
                     for i in 0..200u32 {
-                        while !q.push(Trigger { seek_epoch: 0, sample: p * 1000 + i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }) {
+                        while !q.push(Trigger { sample: p * 1000 + i, ..Trigger::default() }) {
                             std::thread::yield_now();
                         }
                     }

@@ -42,7 +42,7 @@ pub fn local_base() -> Option<PathBuf> {
 /// This program's own data folder: `%APPDATA%\osu-rs` on Windows, `$XDG_DATA_HOME/osu-rs` or
 /// `~/.local/share/osu-rs` on Linux. Settings, songs, skins, scores, diagnostics and the like live here.
 pub fn app_data_dir() -> Option<PathBuf> {
-    roaming_base().map(|b| b.join("osu-rs"))
+    roaming_base().map(|b| b.join(crate::edition::folder()))
 }
 
 

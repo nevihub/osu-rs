@@ -22,7 +22,7 @@ use osu_lazer::hud::mods::HudMod;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
 use osu_lazer::song_select::host::{container, scaling_content, set_scaling, ui_scale};
 use osu_render::{FontStore, Scene, UiImage};
-use osu_ui::{v2, ClockId, EmitOptions, Emitter, NodeId, Tree, Vec2};
+use osu_ui::{v2, Anchor, ClockId, EmitOptions, Emitter, NodeId, Tree, Vec2};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -31,7 +31,7 @@ use std::sync::Arc;
 /// `OsuHitObject.OBJECT_RADIUS`
 const OBJECT_RADIUS: f32 = 64.0;
 /// The leaderboard row of a player who is not logged in (`APIAccess.LocalUser` offline).
-const GUEST: &str = "Guest";
+pub(crate) const GUEST: &str = "Guest";
 
 /// Which HUD a play draws: lazer's, with the layout of the skin, or the app's own legacy one (`None`).
 ///
@@ -788,6 +788,7 @@ impl Parts {
 /// What one play has built.
 struct Built {
     host: NodeId,
+    failing: bool,
     hud: Hud,
     epoch: u64,
 }
@@ -818,6 +819,7 @@ pub struct LazerHud {
     /// The mods of the play that `Mods` does not hold (Traceable, Flashlight, No Fail, Sudden Death, Perfect): shown in the mod display, passed to pp.
     extras: ModExtras,
     recording: Option<(String, bool)>,
+    local_scores: Option<osu_lazer::hud::leaderboard::LocalScores>,
     /// The watched replay's timeline marks (from the holder's one analysis, see `replay_timeline_data`).
     timeline: Option<osu_lazer::replay_timeline::ReplayTimelineData>,
     /// The watched replay's hit-error figures for the UR/MEAN counters (`None`: counters hidden).
@@ -851,7 +853,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_applied_on: None, hit_error_readout: None, judgements: Vec::with_capacity(64), prewarm_images, triangles_prewarmed: false, hud_playing: false, hud_holding: false }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, local_scores: None, timeline: None, timeline_applied_on: None, hit_error_readout: None, judgements: Vec::with_capacity(64), prewarm_images, triangles_prewarmed: false, hud_playing: false, hud_holding: false }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -926,7 +928,13 @@ impl LazerHud {
 
     pub(crate) fn set_play_source(&mut self, extras: ModExtras, replay: Option<&crate::offscreen::Replay>) {
         self.extras = extras;
+        self.local_scores = replay.and_then(|r| r.saved_score).map(|score| vec![score].into());
         self.recording = replay.and_then(|r| r.recording.as_ref()).map(|(name, _, auto)| (name.clone(), *auto));
+    }
+
+    /// Take one snapshot for a live play. Restarts reuse it without reading the store on the frame path.
+    pub(crate) fn compare_local_scores(&mut self, md5: &str) {
+        self.local_scores = Some(crate::scores::local_leaderboard(md5));
     }
 
     /// The watched replay's timeline marks for this play (the host hands them over once per
@@ -1014,6 +1022,7 @@ impl LazerHud {
 
     /// The play is over: its HUD's nodes are freed.
     pub fn end_play(&mut self) {
+        self.local_scores = None;
         self.recording = None;
         self.timeline = None;
         self.timeline_applied_on = None;
@@ -1051,10 +1060,10 @@ impl LazerHud {
 
     /// Feeds one frame: builds the HUD when the play has none or the judge forgot, takes the judge's judgements, runs the update.
     pub fn update(&mut self, judge: &mut dyn Judging, v: &PlayView) {
-        self.update_for_player(judge, v, crate::frame::PlayerTransform::IDENTITY, None);
+        self.update_for_player(judge, v, crate::frame::PlayerTransform::IDENTITY, None, None);
     }
 
-    pub(crate) fn update_for_player(&mut self, judge: &mut dyn Judging, v: &PlayView, player: crate::frame::PlayerTransform, entry_ms: Option<f64>) {
+    pub(crate) fn update_for_player(&mut self, judge: &mut dyn Judging, v: &PlayView, player: crate::frame::PlayerTransform, entry_ms: Option<f64>, host_ms: Option<f64>) {
         judge.set_hud_feed(true);
         self.resize(v);
         let epoch = judge.hud_epoch();
@@ -1127,6 +1136,13 @@ impl LazerHud {
         }
         self.tree.set_clock_time(self.clock, v.t);
         let Some(b) = self.built.as_mut() else { return };
+        if let Some(ms) = host_ms {
+            // This tree belongs to the HUD. Reuse its default clock through seeks and leave
+            // the beatmap clock on the progress, skip and break components.
+            self.tree.set_clock_time(ClockId(0), ms);
+            b.hud.set_animation_clock(&mut self.tree, ClockId(0));
+        }
+        b.hud.gameplay_leaderboard.set_play_state(&mut self.tree, self.hud_playing, self.hud_holding);
         // lazer: GameplayScoreCounter's scoreDisplayMode binding (the setting can change under the open settings overlay)
         b.hud.set_score_display_classic(&mut self.tree, crate::settings::classic_score());
         // lazer: HUDOverlay.updateVisibility (`HUDVisibilityMode`, `IsPlaying`, `HoldForHUD`)
@@ -1136,23 +1152,21 @@ impl LazerHud {
             _ => osu_lazer::hud::HudVisibilityMode::Always,
         };
         b.hud.set_visibility(&mut self.tree, hud_mode, self.hud_playing, self.hud_holding);
+        let pointer = if !v.hold.blocked && b.hud.show_hud() { v.hold.pointer } else { None };
+        b.hud.mod_display.update_hover(&mut self.tree, pointer);
         b.hud.set_fade_playfield(&mut self.tree, crate::settings::fade_playfield());
         // lazer: SoloPlayer.cs SoloPlayer and ReplayPlayer.cs ReplayPlayer enable ShowLeaderboard.
         b.hud.gameplay_leaderboard.set_visibility(&mut self.tree, crate::settings::gameplay_leaderboard(), true, false);
         b.hud.hold.update(&mut self.tree, &v.hold, std::time::Instant::now());
-        b.hud.frame(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements });
+        b.hud.set_playback_rate(v.rate);
+        b.hud.frame_with_host_time(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements }, host_ms);
     }
 
     /// lazer: `LocalUserPlayingState` and `HoldForHUD` as `DrawableGameplayLeaderboard` reads them: it is expanded (the score shows) unless a
     /// play is running. `playing` is false in a replay, a pause, a fail and a break; `holding_for_hud` is Control held.
-    pub fn set_leaderboard_state(&mut self, t: f64, playing: bool, holding_for_hud: bool) {
+    pub fn set_leaderboard_state(&mut self, playing: bool, holding_for_hud: bool) {
         self.hud_playing = playing;
         self.hud_holding = holding_for_hud;
-        // the panel's transitions start at this frame's gameplay time (the clock is set to `t` again in `update_for_player`)
-        self.tree.set_clock_time(self.clock, t);
-        if let Some(b) = self.built.as_mut() {
-            b.hud.gameplay_leaderboard.set_play_state(&mut self.tree, playing, holding_for_hud);
-        }
     }
 
     pub fn player_transform(&mut self, window: [f32; 2], scale: f32, alpha: f32) {
@@ -1160,8 +1174,17 @@ impl LazerHud {
         crate::frame::set_player_transform(&mut self.tree, window, origin, scale, alpha);
     }
 
+    pub(crate) fn set_fail_progress(&mut self, ms: Option<f64>) {
+        if let Some(b) = self.built.as_mut()
+            && (ms.is_some() || b.failing)
+        {
+            b.failing = ms.is_some();
+            crate::frame::set_fail_transform(&mut self.tree, b.host, ms);
+        }
+    }
+
     pub fn update_entry_fade(&mut self, elapsed_ms: f64) {
-        if let Some(b) = self.built.as_ref() {
+        if let Some(b) = self.built.as_ref() && b.hud.show_hud() {
             b.hud.update_entry_fade(&mut self.tree, elapsed_ms);
         }
     }
@@ -1192,15 +1215,24 @@ impl LazerHud {
             hit_windows: pf.hit_windows().unwrap_or_else(|| osu_core::HitWindows::for_overall_difficulty(f64::from(pf.map.difficulty.od))),
             username: self.recording.as_ref().map_or(if v.auto { "Autoplay" } else { GUEST }, |r| &r.0).to_owned(),
         };
+        // Hud::new schedules the initial transforms. A recycled tree can still be at the previous
+        // play's final timestamp. The live update restores both clocks after construction.
+        self.tree.set_clock_time(self.clock, 0.0);
+        self.tree.set_clock_time(ClockId(0), 0.0);
         let host = container(&mut self.tree, self.content, "Container");
+        self.tree.set_anchor(host, Anchor::CENTRE);
+        self.tree.set_origin(host, Anchor::CENTRE);
         let layer = playfield_layer(pf, v.window);
         let mut hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer, legacy: self.legacy.as_ref().filter(|_| self.skin == HudSkin::Legacy).map(|(_, s)| s.clone()) });
+        if let Some(scores) = &self.local_scores {
+            hud.gameplay_leaderboard.set_local_scores(&mut self.tree, &hud.setup, &self.textures, Arc::clone(scores));
+        }
         // osu-rs practice tool: the watched replay's timeline marks on the song progress bar
         if let Some(data) = self.timeline.as_ref() {
             hud.set_replay_timeline(&mut self.tree, data);
         }
         if self.hit_error_readout.is_some() { hud.set_hit_error_readout(&mut self.tree, self.hit_error_readout) }
-        self.built = Some(Built { host, hud, epoch });
+        self.built = Some(Built { host, hud, epoch, failing: false });
         if self.pp.is_none() {
             let end_times: Arc<[f64]> = pf.map.objects.iter().map(|o| o.end_time).collect();
             self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), end_times, v.mods, &self.extras, v.rate, self.pp_sync));

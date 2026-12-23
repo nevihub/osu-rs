@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "note": "The standard mod panels at 1920x1080. Hover Customise while disabled. Select Double Time then Hidden, return to Customise, pause inside the grace area and leave.",
+  "events": [
+    { "t": 800, "type": "move", "x": 1498, "y": 168 },
+    { "t": 1400, "type": "move", "x": 104, "y": 83 },
+    { "t": 2000, "type": "move", "x": 824, "y": 516 },
+    { "t": 2500, "type": "click", "button": "left" },
+    { "t": 3000, "type": "move", "x": 796, "y": 652 },
+    { "t": 3500, "type": "click", "button": "left" },
+    { "t": 4000, "type": "move", "x": 104, "y": 83 },
+    { "t": 4300, "type": "move", "x": 1498, "y": 168 },
+    { "t": 4900, "type": "move", "x": 1498, "y": 120 },
+    { "t": 5300, "type": "move", "x": 104, "y": 83 }
+  ]
+}

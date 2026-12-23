@@ -40,7 +40,7 @@ pub struct StandalonePanel {
     author_text: NodeId,
     star_rating: StarRatingDisplay,
     spread: StandaloneSpread,
-    local_rank: LocalRankDisplay,
+    pub(super) local_rank: LocalRankDisplay,
     main_fill: NodeId,
     background_border: NodeId,
     icon_colour: Option<Color4>,

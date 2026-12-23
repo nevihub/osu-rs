@@ -139,7 +139,7 @@ impl StatisticDisplay {
         };
         let alpha = if tip.is_some() { 0.5 } else { 1.0 };
         let mut pending = None;
-        if performance.is_some() {
+        if performance.is_some() || score.breakdown_pending && score.pp_calculated.is_none() {
             tree.set_alpha(root, alpha);
             if let Some(t) = tip {
                 tree.set_tooltip_text(root, t);
@@ -188,6 +188,13 @@ impl StatisticDisplay {
             if let Some(t) = tip {
                 tree.set_tooltip_text(self.root, t);
             }
+        }
+    }
+
+    pub(super) fn set_calculated_pp(&mut self, now: f64, pp: f64) {
+        if let Kind_::Performance { counter, performance, .. } = &mut self.kind {
+            *performance = Some(pp.round() as i32);
+            counter.set_current(now, now, pp.round());
         }
     }
 

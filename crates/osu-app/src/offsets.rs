@@ -21,6 +21,11 @@ pub const STEP_MS: f64 = 5.0;
 /// One press of Alt and Plus or Minus.
 pub const FINE_STEP_MS: f64 = 1.0;
 
+// lazer: BeatmapOffsetControl.cs OnPressed uses one millisecond for both global actions.
+pub fn key_step_ms(alt: bool) -> f64 {
+    if crate::edition::pure() || alt { FINE_STEP_MS } else { STEP_MS }
+}
+
 /// The offsets in force in one play.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Offsets {

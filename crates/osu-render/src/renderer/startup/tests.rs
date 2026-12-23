@@ -2,6 +2,32 @@ use super::*;
 use wgpu::PresentMode::*;
 
 #[test]
+fn slider_ui_prewarm_requires_opt_in_with_meshes_on_a_windows_vulkan_surface() {
+    use wgpu::Backend::*;
+    assert_eq!(warm_slider_ui(Vulkan, true, 4, 4, true), cfg!(windows));
+    assert!(!warm_slider_ui(Vulkan, true, 4, 4, false));
+    assert!(!warm_slider_ui(Vulkan, false, 4, 4, true));
+    assert!(!warm_slider_ui(Vulkan, true, 0, 4, true));
+    assert!(!warm_slider_ui(Vulkan, true, 4, 0, true));
+    for backend in [Dx12, Metal, Gl] {
+        assert!(!warm_slider_ui(backend, true, 4, 4, true));
+    }
+}
+
+#[test]
+fn extra_image_only_affects_opted_in_windows_vulkan_immediate() {
+    use wgpu::Backend::*;
+    for mode in [Immediate, Mailbox, Fifo, FifoRelaxed] {
+        assert_eq!(frame_latency_for_mode(Vulkan, mode, false), None);
+        assert_eq!(frame_latency_for_mode(Dx12, mode, true), None);
+        assert_eq!(frame_latency_for_mode(Gl, mode, true), None);
+        let expected = if mode == Immediate { 2 } else { 1 };
+        assert_eq!(frame_latency_for_mode(Vulkan, mode, true), cfg!(windows).then_some(expected));
+        assert_eq!(frame_latency_for_mode(Metal, mode, false), cfg!(target_os = "macos").then_some(expected));
+    }
+}
+
+#[test]
 fn present_preference_falls_back_through_supported_modes() {
     use wgpu::Backend::{Dx12, Vulkan};
     use PresentPreference as P;

@@ -231,6 +231,12 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     // frames and map the replay player uses (a `.osr`, any other replay file, or autoplay);
     // empty for a live play.
     let replay_stats = replay.as_ref().map_or_else(crate::replay_stats::ReplayStatsHolder::empty, |r| crate::replay_stats::ReplayStatsHolder::for_player(r, &map, &args.extras));
+    let frame_mouse = if args.lazer_input_timing && replay.is_none() {
+        crate::diag::info("input_timing", "lazer update clock, keyboard before mouse");
+        Vec::with_capacity(DRAIN_BATCH)
+    } else {
+        Vec::new()
+    };
     let app = App {
         args,
         pf,
@@ -293,6 +299,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         prewarm,
         skin_failed: false,
         result_shown: false,
+        score_completed_at: None,
         results_handoff: None,
         outgoing_loader: None,
         practice_entry: crate::frame::PracticeEntry::new(first, lead_in),
@@ -326,6 +333,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         last_frame: now,
         next_frame: now,
         pacing: Default::default(),
+        early_redraw: crate::motion_early_redraw::EarlyRedraw::default(),
         occluded: false,
         occluded_tick: now,
         // No clock reading yet. (Starting at 0.0 flagged every map whose lead-in is negative as a clock that
@@ -361,6 +369,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         raw,
         sens,
         feeder: Feeder::new(),
+        frame_mouse,
+        resume_hud_button: None,
         events: Vec::with_capacity(DRAIN_BATCH),
     };
     Ok(Box::new(app))

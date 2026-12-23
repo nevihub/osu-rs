@@ -53,6 +53,31 @@ pub fn prepare(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
 }
 
+// lazer: BeatmapBackground.cs BeatmapBackground.load
+// Missing and undecodable pictures both use bg1. Keep the read on the decode worker.
+pub(crate) fn default_play_background() -> Option<Vec<u8>> {
+    let path = crate::skin::asset_dir()?.join("Textures.Backgrounds.bg1.jpg");
+    let [w, h] = BACKGROUND_SIZE;
+    prepare(&std::fs::read(path).ok()?, w, h)
+}
+
+pub(crate) fn play_background(bytes: Option<&[u8]>, lazer: bool, fallback: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let [w, h] = BACKGROUND_SIZE;
+    bytes.and_then(|data| prepare(data, w, h)).or_else(|| if lazer { fallback() } else { None })
+}
+
+#[test]
+fn only_lazer_falls_back_for_missing_or_broken_play_backgrounds() {
+    for bytes in [None, Some(&b"invalid image"[..])] {
+        assert_eq!(play_background(bytes, true, || Some(vec![42])), Some(vec![42]));
+        assert_eq!(play_background(bytes, false, || panic!("stable requested bg1")), None);
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let pixels = play_background(Some(png.get_ref()), true, || panic!("replaced map art")).unwrap();
+    assert_eq!(&pixels[..4], &[1, 2, 3, 255]);
+}
+
 impl MenuImages {
     /// Starts the two worker threads; they read the files from `lib` themselves, so the window thread never waits on
     /// the disk.

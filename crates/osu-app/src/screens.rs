@@ -1082,8 +1082,10 @@ fn tooltip(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, at: [f32;
     }
 }
 
-/// lazer: Player.RESULTS_DISPLAY_DELAY, the pause between the last object and the results screen.
-pub const LAZER_RESULTS_DELAY_MS: f64 = 1000.0;
+// lazer: Player.cs Player.progressToResults. The first callback starts score preparation
+// and returns unconditionally. Even a ready local score is pushed on the next callback.
+const LAZER_RESULTS_DELAY_MS: f64 = 1000.0;
+const LAZER_SCORE_POLL_MS: f64 = 50.0;
 
 /// How long after the last object the results screen opens: stable's measured wait, lazer's shorter one, or
 /// nothing at all in fast mode (the screen changes at once).
@@ -1091,7 +1093,7 @@ pub fn results_open_delay(fast: bool, lazer_results: bool) -> f64 {
     if fast {
         0.0
     } else if lazer_results {
-        LAZER_RESULTS_DELAY_MS
+        LAZER_RESULTS_DELAY_MS + LAZER_SCORE_POLL_MS
     } else {
         RESULTS_OPEN_MS
     }
@@ -1103,8 +1105,8 @@ mod tests {
 
     #[test]
     fn fast_mode_opens_the_results_at_once() {
-        // off: lazer's 1 s display delay, stable's measured 3.29 s wait
-        assert_eq!(results_open_delay(false, true), 1000.0);
+        // off: lazer's 1 s display delay and first preparation poll, stable's measured 3.29 s wait
+        assert_eq!(results_open_delay(false, true), 1050.0);
         assert_eq!(results_open_delay(false, false), RESULTS_OPEN_MS);
         // on: the results screen opens the moment the play ends, under either presentation
         assert_eq!(results_open_delay(true, true), 0.0);

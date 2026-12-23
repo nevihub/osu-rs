@@ -16,7 +16,7 @@ use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
 use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
-use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Renderer, Scene, UiQuad, UiTexture};
+use osu_render::{Blend, BufferedBegin, Corners, FontStore, PictureId, Renderer, Scene, UiQuad, UiTexture};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -213,9 +213,16 @@ impl BeatTracker {
     }
 }
 
+type MenuPoints = (Vec<osu_lazer::main_menu::TimingPoint>, Vec<osu_lazer::main_menu::EffectPoint>);
+
+fn carousel_timing(points: &MenuPoints) -> Vec<Timing> {
+    points.0.iter().map(|p| Timing { time: p.time, beat_length: p.beat_length, meter: p.numerator }).collect()
+}
+
 /// What the wedge reads from the file of the selected difficulty, and its timing points for the beat.
 struct MapRead {
     timing: Vec<Timing>,
+    logo_points: Option<MenuPoints>,
     of: Option<(u32, u16)>,
     /// AR, CS, OD and HP of `of`
     numbers: Option<MapNumbers>,
@@ -236,7 +243,7 @@ impl MapFileStamp {
 #[derive(Clone)]
 struct SelectionDetails {
     numbers: MapNumbers,
-    timing: Vec<Timing>,
+    points: MenuPoints,
     max_combo: Option<u32>,
 }
 
@@ -323,7 +330,7 @@ fn compute_selection(path: &Path) -> Option<(String, MapFileStamp, SelectionDeta
             (MapNumbers { approach_rate: h.ar, circle_size: h.cs, overall_difficulty: h.od, drain_rate: h.hp, circles: h.circles, sliders: h.sliders, spinners: h.spinners }, None)
         }
     };
-    Some((md5, stamp, SelectionDetails { numbers, timing: parse_timing(&bytes), max_combo }))
+    Some((md5, stamp, SelectionDetails { numbers, points: crate::lazer_menu::parse_control_points(&bytes), max_combo }))
 }
 
 /// One selection computation wanted by the window thread.
@@ -446,7 +453,8 @@ impl SelectionInner {
             }
             {
                 let mut m = self.map.borrow_mut();
-                m.timing = details.timing;
+                m.timing = carousel_timing(&details.points);
+                m.logo_points = Some(details.points);
                 m.numbers = Some(details.numbers);
                 m.max_combo = details.max_combo;
                 m.md5 = Some(md5.into());
@@ -472,6 +480,7 @@ impl SelectionInner {
             let mut m = self.map.borrow_mut();
             m.of = Some(sel);
             m.timing.clear();
+            m.logo_points = Some(MenuPoints::default());
             m.numbers = None;
             m.max_combo = None;
             m.md5 = None;
@@ -498,7 +507,8 @@ impl SelectionInner {
         if let Some((md5, details)) = hit {
             self.invalidate();
             let mut m = self.map.borrow_mut();
-            m.timing = details.timing;
+            m.timing = carousel_timing(&details.points);
+            m.logo_points = Some(details.points);
             m.numbers = Some(details.numbers);
             m.max_combo = details.max_combo;
             m.md5 = Some(md5.into());
@@ -513,7 +523,8 @@ impl SelectionInner {
                 Some((md5, details)) => {
                     self.invalidate();
                     let mut m = self.map.borrow_mut();
-                    m.timing = details.timing;
+                    m.timing = carousel_timing(&details.points);
+                    m.logo_points = Some(details.points);
                     m.numbers = Some(details.numbers);
                     m.max_combo = details.max_combo;
                     m.md5 = Some(md5.into());
@@ -627,6 +638,13 @@ impl PlayBackground {
         let mut blur = BlurAnimation::default();
         blur.set_target(initial);
         Some(Self { picture: Picture { id, size }, blur, last: std::time::Instant::now(), stack: background::BackgroundStack::settled(PLAY_PARALLAX) })
+    }
+
+    // lazer: BackgroundScreenBeatmap.cs DimmableBackground.UpdateVisuals
+    pub(crate) fn current_blur(&self) -> f32 {
+        let mut blur = self.blur;
+        blur.advance(self.last.elapsed().as_secs_f64() * 1000.0);
+        blur.value()
     }
 
     pub(crate) fn release(self, host: &mut Renderer) {
@@ -914,9 +932,9 @@ pub struct LazerSelect {
     last_manual: Option<f64>,
     /// `BeatmapDifficultyCache`: star ratings of the difficulties on show for the selected mods, rated on a thread of their own
     mod_stars: osu_library::ModStarCache,
-    /// the selected mods as osu-pp takes them, and whether they change a star rating at all
-    mods_now: (osu_pp::Mods, bool),
-    /// the difficulties whose shown star rating is a mod-adjusted one (everything else shows the stored rating)
+    /// the selected difficulty settings, including NoMod
+    mods_now: osu_pp::Mods,
+    /// difficulties with a local rating over the library estimate
     stars_shown: std::collections::HashSet<(u32, u16)>,
     /// what the last `tick_stars` looked at: the cache's generation, the mods, the difficulties on show and the selected one
     stars_seen: Option<StarsSeen>,
@@ -933,7 +951,7 @@ pub struct LazerSelect {
 type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>);
 
 /// The mods of the practice `options` as osu-pp takes them (the legacy bits that change difficulty, the clock rate and the overrides), and
-/// whether any of them changes a star rating (`false`: the stored rating is the answer).
+/// whether any of them changes the difficulty calculation.
 ///
 /// lazer's difficulty calculator reads EZ, HR, HD, FL, TC, RX and AP, the rate, difficulty adjust and the mods that rebuild the map (Mirror,
 /// Random, Target Practice); No Fail, Spun Out, Blinds and the rest change the pp of a score, not the rating, so they are not passed.
@@ -1006,7 +1024,7 @@ impl LazerSelect {
         };
         host.set_collections(&collections);
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
-        let map = Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None, max_combo: None, md5: None }));
+        let map = Rc::new(RefCell::new(MapRead { timing: Vec::new(), logo_points: None, of: None, numbers: None, max_combo: None, md5: None }));
         let selection = SelectionInner::new(Arc::clone(&lib), Rc::clone(&map));
         let mut s = LazerSelect {
             host,
@@ -1028,7 +1046,7 @@ impl LazerSelect {
             manual: None,
             last_manual: None,
             mod_stars,
-            mods_now: (osu_pp::Mods::NOMOD, false),
+            mods_now: osu_pp::Mods::NOMOD,
             stars_shown: std::collections::HashSet::new(),
             stars_seen: None,
             own_presets_while_loading: Some(crate::mod_presets::without_fun_mods(crate::mod_presets::load_own())),
@@ -1186,9 +1204,35 @@ impl LazerSelect {
         let footer_mods = crate::lazer_mods::mods_from_options(options);
         self.host.set_footer_mods(&footer_mods, footer_map);
         self.footer_mods = Some(footer_mods);
-        self.mods_now = pp_mods(options);
+        self.mods_now = pp_mods(options).0;
         self.stars_seen = None;
         self.tick_stars();
+    }
+
+    pub(crate) fn cached_base_stars(&self, md5: &str) -> Option<f64> {
+        match self.mod_stars.get(md5, &osu_pp::Mods::NOMOD) {
+            osu_library::Rated::Stars(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn cached_stars(&self, launch: &crate::screen_flow::Launch) -> Option<f64> {
+        let at = launch.difficulty;
+        let (s, d) = (at.set.0 as u32, at.index as u16);
+        if self.host.screen.selected != Some((s, d)) {
+            return None;
+        }
+        // Watch can launch a score with other mods. Use its difficulty settings, dropping
+        // score-only flags just as the song-select cache writer in pp_mods does.
+        let mut mods = crate::lazer_hud::pp_mods(&launch.mods, &launch.extras, launch.rate);
+        mods.bits &= !(1 | 4096);
+        mods.classic = false;
+        mods.plain_rate = false;
+        mods.blinds = false;
+        match self.mod_stars.get(&self.star_id(s, d), &mods) {
+            osu_library::Rated::Stars(v) => Some(v),
+            _ => None,
+        }
     }
 
     /// What the cache calls the beatmap of `(set, difficulty)`: its md5 (the same beatmap keeps its ratings when the library is opened again).
@@ -1203,7 +1247,7 @@ impl LazerSelect {
         let selected = self.host.screen.selected;
         let mut on_show = self.host.screen.visible_beatmaps();
         on_show.sort_unstable();
-        let (mods, changes) = self.mods_now;
+        let mods = self.mods_now;
         let seen: StarsSeen = (self.mod_stars.generation(), osu_library::ModsKey::from(&mods), on_show, selected);
         if self.stars_seen.as_ref() == Some(&seen) {
             return;
@@ -1211,8 +1255,9 @@ impl LazerSelect {
         self.stars_seen = Some(seen.clone());
         let on_show = seen.2;
         let mut updates: Vec<(u32, u16, Option<f64>)> = Vec::new();
-        // what left the view goes back to the stored rating (a panel made later starts with it); with mods that change nothing, all of it does
-        let keep: std::collections::HashSet<(u32, u16)> = if changes { on_show.iter().copied().chain(selected).collect() } else { Default::default() };
+        // lazer: BeatmapDifficultyCache.cs GetDifficultyAsync, PanelBeatmap.cs computeStarRating
+        // The library estimate may come from an older ruleset. Ask for the local rating even for NoMod.
+        let keep: std::collections::HashSet<(u32, u16)> = on_show.iter().copied().chain(selected).collect();
         self.stars_shown.retain(|&at| {
             let stays = keep.contains(&at);
             if !stays {
@@ -1220,20 +1265,16 @@ impl LazerSelect {
             }
             stays
         });
-        if changes {
-            // the selected difficulty first (urgent), then the rest of what is on show
-            let order: Vec<((u32, u16), bool)> = selected.map(|at| (at, true)).into_iter().chain(on_show.iter().filter(|at| Some(**at) != selected).map(|&at| (at, false))).collect();
-            let wanted: Vec<osu_library::Wanted> = order.iter().map(|&((s, d), urgent)| osu_library::Wanted { at: DifficultyRef { set: SetId(s as usize), index: d as usize }, id: self.star_id(s, d), urgent }).collect();
-            self.mod_stars.request(&mods, &wanted, osu_library::DIFFICULTY_CALCULATION_DEBOUNCE);
-            for (w, ((s, d), _)) in wanted.iter().zip(&order) {
-                if let osu_library::Rated::Stars(v) = self.mod_stars.get(&w.id, &mods) {
-                    self.stars_shown.insert((*s, *d));
-                    updates.push((*s, *d, Some(v)));
-                }
+        // the selected difficulty first (urgent), then the rest of what is on show
+        let order = selected.map(|at| (at, true)).into_iter().chain(on_show.iter().filter(|at| Some(**at) != selected).map(|&at| (at, false)));
+        let wanted: Vec<osu_library::Wanted> = order.map(|((s, d), urgent)| osu_library::Wanted { at: DifficultyRef { set: SetId(s as usize), index: d as usize }, id: self.star_id(s, d), urgent }).collect();
+        self.mod_stars.request(&mods, &wanted, osu_library::DIFFICULTY_CALCULATION_DEBOUNCE);
+        for w in &wanted {
+            if let osu_library::Rated::Stars(v) = self.mod_stars.get(&w.id, &mods) {
+                let at = (w.at.set.0 as u32, w.at.index as u16);
+                self.stars_shown.insert(at);
+                updates.push((at.0, at.1, Some(v)));
             }
-        } else {
-            // nothing on the queue is wanted any more
-            self.mod_stars.request(&mods, &[], osu_library::DIFFICULTY_CALCULATION_DEBOUNCE);
         }
         if !updates.is_empty() {
             self.host.screen.apply_shown_stars(&mut self.host.tree, &updates);
@@ -1362,7 +1403,9 @@ impl LazerSelect {
             .enumerate()
             .filter_map(|(i, r)| {
                 let id = osu_lazer::song_select::details::ScoreId { md5: md5.as_ref()?.clone(), date_ms: r.date_ms };
-                Some(osu_lazer::song_select::details::LeaderboardScore { id, rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), misses: misses.get(i).copied().unwrap_or(0), has_replay: replays.get(i).copied().unwrap_or(false) })
+                // lazer: APIAccess.LocalUser uses Guest for local rows without a stored user.
+                let name = if r.name == crate::scores::PLAYER { crate::lazer_hud::GUEST.into() } else { r.name.clone() };
+                Some(osu_lazer::song_select::details::LeaderboardScore { id, rank: r.rank.clone(), name, score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), misses: misses.get(i).copied().unwrap_or(0), has_replay: replays.get(i).copied().unwrap_or(false) })
             })
             .collect();
         self.host.screen.details.classic_score = crate::settings::classic_score();
@@ -1440,6 +1483,11 @@ impl LazerSelect {
         // a finished selection revision refreshes the wedge and the footer numbers before the host
         // ticks (its md5 reaches the scores through `selection_score_details` in the same menu frame)
         self.pump_selection();
+        // lazer: BeatSyncedContainer.cs BeatSyncedContainer.Update. The logo and carousel
+        // share the selected map's grid. The logo also needs its kiai changes.
+        if let Some(points) = self.map.borrow_mut().logo_points.take() {
+            crate::lazer_menu::set_points(&mut self.host.logo_beat, Some(points));
+        }
         let events = self.host.frame(now);
         // `PanelSetBackground`'s loads: hand finished panel pictures to the panels (the frame thread never decodes)
         self.panel_pics.pump(&mut self.host.tree, &mut self.host.screen.view, &self.lib);
@@ -1551,6 +1599,15 @@ impl LazerSelect {
     /// 800 ms.
     pub fn set_flow_blur(&mut self, sigma: f32) {
         self.bg.set_blur(sigma);
+    }
+
+    // lazer: ResultsScreen.cs ResultsScreen.OnEntering and BackgroundScreenBeatmap.cs DimmableBackground.UpdateVisuals
+    // The menu tree was idle for the play. Its next lap must not advance the new blur by the entire song.
+    pub(crate) fn inherit_player_blur(&mut self, sigma: f32) {
+        self.bg.blur = BlurAnimation::default();
+        self.bg.set_blur(sigma);
+        self.last_frame = None;
+        self.last_manual = None;
     }
 
     /// The main menu's picture at the grey level `b` (lazer's main menu does not blur it).
@@ -1685,32 +1742,6 @@ pub fn mods_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
     })
 }
 
-/// The practice settings in one line for the corner of the screen (`None` when everything is at its default).
-pub fn practice_line(o: &osu_menu::PlayOptions) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    if (o.speed - 1.0).abs() > 1e-9 {
-        parts.push(format!("Speed {:.2}x", o.speed));
-    }
-    for (on, name) in [(o.easy, "EZ"), (o.hard_rock, "HR"), (o.hidden, "HD"), (o.auto, "Auto")] {
-        if on {
-            parts.push(name.to_string());
-        }
-    }
-    for ov in osu_menu::Override::ALL {
-        if let Some(v) = o.get(ov) {
-            parts.push(format!("{} {v:.1}", ov.label()));
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("   "))
-}
-
-/// Draws the practice line at the bottom right above the footer.
-pub fn draw_practice_line(scene: &mut Scene, line: &str, w: f32, h: f32) {
-    let size = (h / 36.0).clamp(14.0, 24.0);
-    scene.set_window_space(true);
-    scene.text([w - 24.0, h - h * 50.0 / 768.0 - size * 1.4], size, [1.0, 1.0, 1.0, 0.9], Align::Right, line);
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
 
@@ -1732,6 +1763,54 @@ pub(crate) mod tests {
         std::fs::write(&path, &edited).unwrap();
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
         assert_eq!(cache.read(&path).unwrap().1.max_combo, Some(1));
+    }
+
+    #[test]
+    fn results_blur_starts_at_the_last_play_frame_not_the_cached_loader() {
+        use super::*;
+        let songs = tempfile::tempdir().unwrap();
+        let lib = Arc::new(Library::open_with_cache(None, songs.path(), None).unwrap());
+        let mut select = LazerSelect::new(lib, FontStore::new(100.0), songs.path().to_owned(), [1280.0, 720.0]);
+        select.set_manual_clock(100.0);
+        select.set_flow_blur(background::LOADER_BLUR);
+        select.lap();
+        select.set_manual_clock(70_100.0);
+        select.inherit_player_blur(2.0);
+        select.set_flow_blur(background::RESULTS_BLUR);
+        for (time, sigma) in [(70_100.0, 2.0), (70_500.0, 9.75), (70_900.0, 10.0)] {
+            select.set_manual_clock(time);
+            let (_, dt) = select.lap();
+            select.bg.blur.advance(dt);
+            assert_eq!(select.bg.blur.value(), sigma);
+        }
+    }
+
+    #[test]
+    fn a_selected_local_map_gets_a_fresh_rating_even_without_mods() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let songs = dir.path().join("fixture");
+        std::fs::create_dir(&songs).unwrap();
+        let bytes = include_bytes!("../../../reference/maps/linear.osu");
+        std::fs::write(songs.join("map.osu"), bytes).unwrap();
+        let lib = Arc::new(Library::open_with_cache(None, dir.path(), None).unwrap());
+        let mut select = LazerSelect::new(lib, FontStore::new(100.0), dir.path().to_owned(), [1280.0, 720.0]);
+        select.host.screen.apply_star_ratings(&[(0, 0, 6.84)]);
+        select.select(0, 0);
+        let expected = osu_pp::stars(bytes, &osu_pp::Mods::NOMOD).unwrap();
+        assert_ne!(expected, 6.84);
+        let start = std::time::Instant::now();
+        for hidden in [false, true, false] {
+            let options = osu_menu::PlayOptions { hidden, ..Default::default() };
+            let mods = pp_mods(&options).0;
+            let expected = osu_pp::stars(bytes, &mods).unwrap();
+            select.mods_changed(&options);
+            while select.mods_map().stars != expected || !select.stars_shown.contains(&(0, 0)) {
+                assert!(start.elapsed().as_secs() < 5, "rating did not refresh for {mods:?}");
+                std::thread::yield_now();
+                select.tick_stars();
+            }
+        }
     }
 
     #[test]
@@ -1862,7 +1941,7 @@ pub(crate) mod tests {
         let n = details.numbers;
         assert_eq!((n.circles, n.sliders, n.spinners), (old_header.circles, old_header.sliders, old_header.spinners));
         assert_eq!((n.approach_rate, n.circle_size, n.overall_difficulty, n.drain_rate), (old_header.ar, old_header.cs, old_header.od, old_header.hp));
-        assert_eq!(details.timing, old_timing);
+        assert_eq!(super::carousel_timing(&details.points), old_timing);
         assert_eq!(details.max_combo, Some(old_combo));
         assert_eq!(cached.max_combo, details.max_combo);
         println!("selection long_hard map work: old {:.3} ms, cold {:.3} ms, cached {:.3} ms", before.as_secs_f64() * 1e3, cold.as_secs_f64() * 1e3, warm.as_secs_f64() * 1e3);
@@ -1958,6 +2037,24 @@ pub(crate) mod tests {
         assert!(over_nine > 0, "the real library has AR 10 maps (is the index from before the settings were added? regenerate it with the oracle)");
         assert_eq!(matching(sets.clone(), "ar>9"), over_nine);
         assert_eq!(matching(sets, "ar<4"), count(&|ar| ar < 4.0));
+    }
+
+    #[test]
+    fn the_cached_logo_follows_kiai_without_adding_carousel_beats() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("timing.osu");
+        std::fs::write(&file, b"osu file format v14\n[TimingPoints]\n0,400,4,2,1,70,1,0\n800,-100,4,2,1,70,0,1\n1200,-100,4,2,1,70,0,0\n").unwrap();
+        let mut cache = super::SelectionCache::default();
+        for _ in 0..2 {
+            let (_, details) = cache.read(&file).unwrap();
+            assert_eq!(super::carousel_timing(&details.points), [Timing { time: 0.0, beat_length: 400.0, meter: 4 }]);
+            let mut beat = osu_lazer::main_menu::BeatSource::default();
+            crate::lazer_menu::set_points(&mut beat, Some(details.points));
+            for (t, kiai) in [(799.0, false), (800.0, true), (1199.0, true), (1200.0, false)] {
+                crate::lazer_menu::set_clock(&mut beat, Some(t));
+                assert_eq!(beat.is_kiai_time(), kiai);
+            }
+        }
     }
 
     #[test]
@@ -2365,15 +2462,6 @@ pub(crate) mod tests {
         assert!(!crate::settings::show_converted_beatmaps(), "the toggle saved its new value");
         assert!(!select.host.screen.filter.create_criteria().allow_converted_beatmaps, "and stays off (no snap back)");
         crate::settings::update_live(|s| s.show_converted_beatmaps = true);
-    }
-
-    #[test]
-    fn the_practice_line_is_empty_at_the_defaults() {
-        assert_eq!(practice_line(&osu_menu::PlayOptions::default()), None);
-        let mut o = osu_menu::PlayOptions::default();
-        o.step_speed(5);
-        o.hidden = true;
-        assert_eq!(practice_line(&o).as_deref(), Some("Speed 1.25x   HD"));
     }
 }
 

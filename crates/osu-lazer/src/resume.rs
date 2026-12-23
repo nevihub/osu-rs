@@ -127,8 +127,13 @@ impl ResumeOverlay {
     /// Updates the cursor scale for `OsuClickToResumeCursor` (`Math.Max(1f, scale)`) and `localCursorContainer` (`scale`).
     /// lazer: OsuResumeOverlay.cs OsuClickToResumeCursor.CalculateCursorScale
     pub fn set_cursor_scale(&self, tree: &mut Tree, scale: f32) {
+        self.set_cursor_sizes(tree, scale, scale);
+    }
+
+    /// The local trail uses the configured size before circle-size adjustment.
+    pub fn set_cursor_sizes(&self, tree: &mut Tree, scale: f32, user_size: f32) {
         self.i.cursor.set_scale(tree, scale.max(1.0));
-        self.i.local_cursor.borrow_mut().set_scale(tree, scale);
+        self.i.local_cursor.borrow_mut().set_scale(tree, scale, user_size);
     }
 
     /// `RequestResume` + `Show()`: `PopIn` fades the overlay in, puts the orange cursor at `at` (the gameplay cursor's centre, in the overlay's

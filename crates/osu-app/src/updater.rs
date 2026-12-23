@@ -439,6 +439,8 @@ struct Ui {
     checking: Option<NotificationId>,
     downloading: Option<NotificationId>,
     ready: Option<NotificationId>,
+    /// Retain the ID after dismissal, since the loader only warns once per session.
+    mute_warning: Option<NotificationId>,
     /// the toasts whose click shows a file (a saved screenshot): `Notification.Activated`
     files: Vec<(NotificationId, std::path::PathBuf)>,
     /// the toasts whose click watches a newly appeared replay (`replay_watch`)
@@ -453,7 +455,7 @@ fn build_ui(size: [f32; 2]) -> Option<Ui> {
     // lazer: the `NotificationOverlay` is a child of the overlay layer, which starts below the toolbar
     let panel_area = parts.panel_area();
     overlay.attach_panel(&mut parts.tree, &mut parts.input, panel_area);
-    Some(Ui { panel: panel_host::Panel::finish(parts, panel_area, overlay), bank: crate::lazer_select::SampleBank::new(Some(assets)), checking: None, downloading: None, ready: None, files: Vec::new(), replays: Vec::new(), links: Vec::new() })
+    Some(Ui { panel: panel_host::Panel::finish(parts, panel_area, overlay), bank: crate::lazer_select::SampleBank::new(Some(assets)), checking: None, downloading: None, ready: None, mute_warning: None, files: Vec::new(), replays: Vec::new(), links: Vec::new() })
 }
 
 impl Ui {
@@ -586,6 +588,9 @@ fn stream_of(s: &settings::Settings) -> Stream {
 /// Once per launch, when the menu is up: tidies what an earlier update left, and starts the check on a worker thread if the setting is
 /// on and this is a stamped build.
 pub fn maybe_start() {
+    if crate::edition::pure() {
+        return;
+    }
     with(|st| {
         if st.auto_started {
             return;
@@ -611,6 +616,9 @@ pub fn maybe_start() {
 
 /// The "Check for updates" button (lazer: `UpdateSettings.checkForUpdates`): checks now, whatever the setting says, and says what it found.
 pub fn check_now() {
+    if crate::edition::pure() {
+        return;
+    }
     with(|st| {
         let size = st.size;
         let Some(version) = Version::current() else {
@@ -670,6 +678,25 @@ pub fn take_replay_clicks() -> Vec<std::path::PathBuf> {
     with(|st| std::mem::take(&mut st.replay_clicks))
 }
 
+// lazer: PlayerLoader.cs PlayerLoader.showMuteWarningIfNeeded and Precision.AlmostBigger(double, double).
+fn needs_mute_warning(master: f32, music: f32, muted: bool) -> bool {
+    muted || 0.01 > f64::from(master) * f64::from(music) - 1e-7
+}
+
+pub(crate) fn warn_if_muted(size: [f32; 2]) {
+    let s = settings::current();
+    if !needs_mute_warning(s.master, s.music, crate::lazer_volume::is_muted()) {
+        return;
+    }
+    with(|st| {
+        if let Some(ui) = st.ensure_ui(size)
+            && ui.mute_warning.is_none()
+        {
+            ui.mute_warning = Some(ui.post(NotificationSpec::muted(ui.panel.overlay.glyphs())));
+        }
+    });
+}
+
 /// Posts a startup tip as its own `SimpleNotification`. A click opens `link` (an `ms-settings:` page) and closes the toast
 /// (lazer: `Activated = () => { ...; return true; }`). Returns false when the notifications could not be set up.
 pub fn post_tip(text: &str, link: Option<&'static str>, size: [f32; 2]) -> bool {
@@ -705,6 +732,10 @@ pub fn frame(in_gameplay: bool, size: [f32; 2]) -> bool {
                 NotificationEvent::Activated(id) if Some(id) == ui.ready => {
                     st.restart = true;
                     st.quit_wanted = true;
+                }
+                NotificationEvent::Activated(id) if Some(id) == ui.mute_warning => {
+                    ui.panel.hide_panel();
+                    crate::lazer_volume::restore_volume();
                 }
                 // the click on a screenshot's toast: the file in the file explorer
                 NotificationEvent::Activated(id) => {
@@ -767,6 +798,11 @@ pub fn paint(scene: &mut Scene, window: (u32, u32)) {
             );
         }
     });
+}
+
+// lazer: NotificationOverlay.cs NotificationOverlay.ReceivePositionalInputAt
+pub(crate) fn tray_contains(screen: Vec2) -> bool {
+    with(|st| st.ui.as_ref().is_some_and(|ui| ui.panel.overlay.tray_contains(&ui.panel.tree, screen)))
 }
 
 /// The window's events: hover follows every pointer move; a press or release over a notification is used up. Returns true when it is.
@@ -971,6 +1007,16 @@ mod tests {
     use std::io::Write;
     use std::time::Instant;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn loader_warning_uses_the_combined_volume_and_overlay_mute() {
+        assert!(!needs_mute_warning(0.6, 0.6, false));
+        assert!(needs_mute_warning(1.0, 1.0, true));
+        assert!(needs_mute_warning(1.0, 0.0, false));
+        assert!(needs_mute_warning(0.0, 1.0, false));
+        assert!(needs_mute_warning(0.1, 0.1, false));
+        assert!(!needs_mute_warning(0.1, 0.101, false));
+    }
 
     fn dl(received: u64, total: u64) -> Status {
         Status::Downloading { version: Version::parse("2026.1208.0-beta").unwrap(), received, total: Some(total) }

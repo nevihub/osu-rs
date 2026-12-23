@@ -287,16 +287,21 @@ impl Playfield {
     /// the map says), before the gameplay start (`first start - max(2000, first preempt)`), or once the score has completed.
     /// Feeds the background dim, the legacy cursor's stars and the Flashlight; call it with the frame's time before reading.
     /// lazer: BreakTracker.updateBreakTime
-    /// shortcut: "completed" is `t >= last object end` (lazer: `ScoreProcessor.HasCompleted`, the last judgement is in); upgrade when
-    /// the judge exposes its completion through `Judging`.
+    /// Map-only queries have no judge. During a play use `break_for_score` with the actual completion state.
     pub fn is_break_time(&mut self, t: f64) -> bool {
-        self.breaks.update(t, t >= self.end_ms)
+        self.break_for_score(t, t >= self.end_ms)
     }
 
-    /// Whether the key counters count a press at `t`: lazer's `InputCountController.IsCounting` (`Player.onBreakTimeChanged`: `!IsBreakTime`).
-    /// Stable's key overlay counts every press, so only Presentation=Lazer stops in breaks.
-    pub fn keys_counting(&mut self, t: f64) -> bool {
-        crate::settings::presentation() != crate::settings::Presentation::Lazer || !self.is_break_time(t)
+    // lazer: BreakTracker.cs BreakTracker.updateBreakTime
+    pub(crate) fn break_for_score(&mut self, t: f64, completed: bool) -> bool {
+        self.breaks.update(t, completed)
+    }
+
+    /// The input that completes the score still counts. The next input sees the completed score.
+    /// Stable's key overlay counts every press, including in breaks.
+    // lazer: Player.cs Player.onBreakTimeChanged and InputTrigger.cs InputTrigger.Activate
+    pub fn keys_counting(&mut self, t: f64, completed_before_press: bool) -> bool {
+        crate::settings::presentation() != crate::settings::Presentation::Lazer || !self.break_for_score(t, completed_before_press)
     }
 
     /// lazer: `DrawableOsuRuleset.GameplayStartTime` (`first start - max(2000, first preempt)`), the time before which it is break time.

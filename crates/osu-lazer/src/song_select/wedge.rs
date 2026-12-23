@@ -91,6 +91,7 @@ pub struct TitleWedge {
     mapper: NodeId,
     counts: Vec<StatisticBar>,
     diffs: Vec<StatisticBar>,
+    mods: Vec<crate::mod_select::model::Mod>,
 }
 
 /// `new LoadingSpinner(...)` in its hidden state.
@@ -495,7 +496,7 @@ impl TitleWedge {
         let g2 = tree.add_grid_cell(grid, 0, 2, Kind::Container);
         let diffs = stat_row(tree, g2, &["Circle Size", "Approach Rate", "Accuracy", "HP Drain"], true, &p);
 
-        TitleWedge { root, wrappers, title, artist, pill_text, pill_box, duration, bpm, star, difficulty, mapped_by: by, mapper, counts, diffs }
+        TitleWedge { root, wrappers, title, artist, pill_text, pill_box, duration, bpm, star, difficulty, mapped_by: by, mapper, counts, diffs, mods: Vec::new() }
     }
 
     /// Only the title and artist marquees (the localisation preference changed; the rest of the wedge is untouched).
@@ -505,16 +506,27 @@ impl TitleWedge {
     }
 
     /// lazer: BeatmapTitleWedge.updateDisplay and the difficulty display's `updateDisplay`.
+    pub(super) fn set_mods(&mut self, mods: &[crate::mod_select::model::Mod]) {
+        mods.clone_into(&mut self.mods);
+    }
+
     pub fn set_beatmap(&mut self, tree: &mut Tree, d: &WedgeData, now: f64) {
         self.title.set_text(tree, &d.title);
         self.artist.set_text(tree, &d.artist);
         tree.set_text(self.pill_text, &d.status);
-        tree.set_text(self.duration, &format_length(d.length_ms));
-        tree.set_text(self.bpm, &format!("{}", d.bpm.round() as i64));
+        // lazer: BeatmapTitleWedge.UpdateDisplay and OsuRuleset.GetBeatmapAttributesForDisplay.
+        // Keep the source data unmodified so star updates and mod removal never compound the rate.
+        let rate = crate::mod_select::model::rate_of(&self.mods).unwrap_or(1.0);
+        tree.set_text(self.duration, &format_length(d.length_ms / rate));
+        tree.set_text(self.bpm, &format!("{}", (d.bpm * rate).round_ties_even() as i64));
         tree.set_text(self.difficulty, &d.difficulty_name);
         tree.set_text(self.mapper, &d.mapper);
         self.star.set_current(tree, d.stars, now);
-        let accent = for_star_difficulty(d.stars);
+        let accent = if d.stars >= super::theme::STAR_DIFFICULTY_DEFINED_COLOUR_CUTOFF as f64 {
+            super::theme::for_star_difficulty_text(d.stars)
+        } else {
+            for_star_difficulty(d.stars)
+        };
         tree.set_colour(self.difficulty, col(accent));
         tree.set_colour(self.mapped_by, col(accent));
         // lazer: the counts are bars of the object counts over the biggest of the three (spinners at least a tenth)
@@ -525,8 +537,21 @@ impl TitleWedge {
             let frac = if total == 0 { 0.0 } else { (c as f32 / total as f32).max(0.1) };
             set_bar(tree, b, frac, accent);
         }
-        let diffs = [d.circle_size, d.approach_rate, d.overall_difficulty, d.drain_rate];
-        for (b, v) in self.diffs.iter().zip(diffs) {
+        let map = crate::mod_select::footer::MapInfo {
+            stars: d.stars, bpm: d.bpm, cs: d.circle_size, ar: d.approach_rate, od: d.overall_difficulty, hp: d.drain_rate,
+        };
+        let attrs = crate::mod_select::attributes::beatmap_attributes(&map, &self.mods);
+        for (b, a) in self.diffs.iter().zip(attrs) {
+            use crate::mod_select::{model::ModType, parts::for_mod_type};
+            let v = a.adjusted as f32;
+            let colour = if (a.adjusted - a.original).abs() < 0.01 {
+                Color4::WHITE
+            } else if a.adjusted > a.original {
+                for_mod_type(ModType::DifficultyIncrease)
+            } else {
+                for_mod_type(ModType::DifficultyReduction)
+            };
+            tree.set_colour(b.value, col(colour));
             tree.set_text(b.value, &format_stat(v));
             set_bar(tree, b, (v / 10.0).clamp(0.0, 1.0), accent);
         }
@@ -568,7 +593,7 @@ fn format_stat(v: f32) -> String {
 
 fn format_length(ms: f64) -> String {
     // lazer: `TimeSpan.FromMilliseconds(length).ToFormattedDuration()` (mm:ss, with hours when over an hour)
-    let total = (ms / 1000.0).round() as i64;
+    let total = (ms / 1000.0).trunc() as i64;
     let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
 }

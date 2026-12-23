@@ -78,6 +78,11 @@ fn rel(tree: &mut Tree, n: NodeId) {
 impl OsuLogo {
     /// `new OsuLogo { Alpha = 0 }` added to `parent` (with `RelativePositionAxes = Both`, as `OsuGame` has it), loaded.
     pub fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, assets: &mut Assets, out: &Outbox) -> OsuLogo {
+        Self::with_texture(tree, input, parent, assets.texture("Menu/logo"), out)
+    }
+
+    /// Builds a fresh logo animation with the host's shared logo texture.
+    pub fn with_texture(tree: &mut Tree, input: &mut InputManager, parent: NodeId, tex: Option<Texture>, out: &Outbox) -> OsuLogo {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "OsuLogo");
         tree.set_origin(root, Anchor::CENTRE);
@@ -169,7 +174,6 @@ impl OsuLogo {
         tree.set_alpha(ib, 0.0);
 
         // load(): the logo texture and the ripple's
-        let tex = assets.texture("Menu/logo");
         tree.set_texture(logo, tex.clone());
         tree.set_texture(ripple, tex);
 

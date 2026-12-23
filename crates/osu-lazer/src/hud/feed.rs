@@ -113,7 +113,7 @@ impl HudJudgement {
 /// One update frame of the HUD.
 #[derive(Clone, Copy, Debug)]
 pub struct HudFrame<'a> {
-    /// The gameplay clock's time (ms): `IGameplayClock.CurrentTime`, which every HUD transform runs on.
+    /// Map time in ms at the HUD boundary. Animation-only components receive the host timestamp.
     pub time: f64,
     pub state: HudState,
     /// `InputManager.CurrentState.Mouse.Position`: where the pointer is on the screen, in pixels (the break overlay's arrows parallax

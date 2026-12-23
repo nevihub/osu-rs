@@ -180,6 +180,7 @@ impl ModSelectEnv {
     pub fn load(assets: &Path, playback: LastHoverPlayback, circulars: Circulars) -> ModSelectEnv {
         let mut textures = TextureStore::new(assets, "resources", 2.0);
         let mod_icon = textures.get("Icons/BeatmapDetails/mod-icon");
+        let mod_extender = textures.get("Icons/BeatmapDetails/mod-icon-extender");
         let mut store = IconStore::load(assets).ok();
         let mod_glyphs: Vec<Option<Texture>> = ModDef::all().iter().map(|d| store.as_mut().and_then(|s| s.osu_icon(d.icon))).collect();
         let (chevron_down, times, search) = match store.as_mut() {
@@ -188,7 +189,7 @@ impl ModSelectEnv {
         };
         let provider = GREEN;
         let widgets = WidgetEnv { circulars: circulars.clone(), glyphs: LoaderGlyphs::load(assets), playback: playback.clone(), out: Outbox::default(), provider };
-        ModSelectEnv { parts: PartsEnv { provider, circulars, playback, mod_icon, mod_glyphs: Rc::new(mod_glyphs) }, widgets, chevron_down, times, search, glyphs: Glyphs::load(assets) }
+        ModSelectEnv { parts: PartsEnv { provider, circulars, playback, mod_icon, mod_extender, mod_glyphs: Rc::new(mod_glyphs) }, widgets, chevron_down, times, search, glyphs: Glyphs::load(assets) }
     }
 }
 
@@ -231,12 +232,13 @@ pub(crate) struct Customisation {
     content: NodeId,
     scroll: Scroll,
     sections_flow: NodeId,
+    header: NodeId,
     header_background: NodeId,
     header_hover: NodeId,
     header_flash: NodeId,
     header_icon: NodeId,
-    hovered: Rc<Cell<bool>>,
-    enabled: bool,
+    header_hovered: bool,
+    enabled: Rc<Cell<bool>>,
     expanded: bool,
     sections: Vec<Section>,
     /// the `Selection::version` the sections were built for
@@ -990,12 +992,17 @@ impl ModSelect {
             for s in c.sections.drain(..) {
                 tree.remove(s.root);
             }
-            if c.enabled != any {
-                c.enabled = any;
+            if c.enabled.replace(any) != any {
                 let col = if any { Color4::WHITE } else { Color4::new(0.6, 0.6, 0.6, 1.0) };
                 tree.apply_op(c.root, Op::FadeColour { colour: ColourInfo::from_color4(col), duration: 300.0, easing: Easing::OutQuint });
+                // lazer: ModCustomisationHeader.cs ModCustomisationHeader.LoadComplete
                 if any {
-                    tree.apply_op(c.header_flash, Op::FadeInFromZero { duration: 150.0, easing: Easing::OutQuad });
+                    tree.set_tooltip(c.header, None);
+                    let flash = tree.apply_op(c.header_flash, Op::FadeInFromZero { duration: 150.0, easing: Easing::OutQuad });
+                    tree.seq_then(flash, 0.0);
+                    tree.seq_append_op(flash, Op::FadeOutFromOne { duration: 350.0, easing: Easing::OutQuad });
+                } else {
+                    tree.set_tooltip_text(c.header, CUSTOMISATION_DISABLED);
                 }
             }
             if list_changed {
@@ -1011,12 +1018,22 @@ impl ModSelect {
         if c.collapse_request.replace(false) && c.expanded {
             set_expanded(tree, c, false);
         }
-        let hovered = input.hovered().iter().any(|n| is_under(tree, *n, c.root));
-        if hovered && c.enabled && !c.expanded {
-            set_expanded(tree, c, true);
+        // lazer: ModCustomisationHeader.cs ModCustomisationHeader.OnHover, OnHoverLost
+        let hovered = tree.node(c.header).input.is_hovered;
+        if hovered != c.header_hovered {
+            c.header_hovered = hovered;
+            if hovered && c.enabled.get() {
+                set_expanded(tree, c, true);
+                tree.apply_op(c.header_hover, Op::FadeTo { alpha: 0.4, duration: 200.0, easing: Easing::OutQuint });
+            } else if !hovered {
+                tree.apply_op(c.header_hover, Op::FadeOut { duration: 200.0, easing: Easing::OutQuint });
+            }
         }
         if c.expanded {
-            if hovered {
+            // lazer: ModCustomisationPanel.cs FocusGrabbingContainer.Update
+            let mouse = tree.to_local_space(c.content, input.state.mouse_position);
+            let bounds = tree.draw_rectangle(c.content).inflate(Vec2::splat(40.0));
+            if bounds.contains(mouse) || input.dragged().is_some() {
                 c.leave_ms = 180.0;
             } else {
                 if c.leave_ms <= 0.0 {
@@ -1025,7 +1042,6 @@ impl ModSelect {
                 c.leave_ms -= elapsed;
             }
         }
-        let _ = c.hovered.get();
         // `scrollContainer.Height = Math.Min(AvailableContent, DrawHeight - header_height)`
         let avail = c.scroll.available_content(tree);
         let panel_h = tree.draw_size(c.root).y;
@@ -1088,7 +1104,6 @@ fn set_expanded(tree: &mut Tree, c: &mut Customisation, expanded: bool) {
     tree.apply_op(c.header_icon, Op::ScaleTo { scale: if expanded { v2(1.0, -1.0) } else { v2(1.0, 1.0) }, duration: 300.0, easing: Easing::OutQuint });
     let colour = if expanded { GREEN.light4() } else { GREEN.dark3() };
     tree.apply_op(c.header_background, Op::FadeColour { colour: col(colour), duration: 500.0, easing: Easing::OutQuint });
-    let _ = c.header_hover;
 }
 
 fn build_column(tree: &mut Tree, input: &mut InputManager, flow: NodeId, ty: ModType, env: &ModSelectEnv) -> Column {
@@ -1233,6 +1248,8 @@ pub(super) fn build_column_shell(tree: &mut Tree, input: &mut InputManager, flow
     Column { node: column, scroll, panels: Vec::new(), top, dim, active: true, hovered, dim_clicked, hover_applied: false, items }
 }
 
+const CUSTOMISATION_DISABLED: &str = "No mod selected which can be customised.";
+
 fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> Customisation {
     let root = named(tree, parent, "ModCustomisationPanel");
     at(tree, root, Anchor::TOP_RIGHT);
@@ -1243,6 +1260,10 @@ fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId
     tree.set_colour(root, col(Color4::new(0.6, 0.6, 0.6, 1.0)));
     // content (FocusGrabbingContainer), first child: the header has depth MinValue
     let content = named(tree, root, "FocusGrabbingContainer");
+    // lazer: ModCustomisationPanel.cs FocusGrabbingContainer inherits InputBlockingContainer.cs OnHover, OnMouseDown and OnClick.
+    // A click on empty content can dismiss a dropdown without reaching the panel's outside-click handler.
+    tree.set_input(content, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    input.set_handler(content, Box::new(|_, _, ev| matches!(ev.kind, EventKind::Hover | EventKind::MouseDown { .. } | EventKind::Click { .. })));
     tree.set_relative_size_axes(content, Axes::X);
     tree.set_width(content, 1.0);
     tree.set_height(content, 42.0);
@@ -1272,7 +1293,9 @@ fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId
     tree.set_height(header, 42.0);
     tree.set_corner_radius(header, 10.0);
     tree.set_masking(header, true);
-    add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.parts.playback.clone(), Rc::new(Cell::new(true)));
+    let enabled = Rc::new(Cell::new(false));
+    add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.parts.playback.clone(), enabled.clone());
+    tree.set_tooltip_text(header, CUSTOMISATION_DISABLED);
     // a clickable that does nothing: the click is used up here and does not reach the panel's own `OnClick` (collapse)
     tree.set_input(header, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     input.set_handler(header, Box::new(|_, _, ev| matches!(ev.kind, EventKind::MouseDown { .. } | EventKind::Click { .. } | EventKind::DoubleClick { .. })));
@@ -1305,12 +1328,13 @@ fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId
         content,
         scroll,
         sections_flow,
+        header,
         header_background: background,
         header_hover: hover,
         header_flash: flash,
         header_icon: icon,
-        hovered: Rc::default(),
-        enabled: false,
+        header_hovered: false,
+        enabled,
         expanded: false,
         sections: Vec::new(),
         built_for: 0,
@@ -1751,19 +1775,6 @@ fn build_header(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: 
     tree.set_scale(close.root, v2(0.6, 0.6));
     tree.set_margin(close.root, MarginPadding { right: 21.0, top: 14.0, ..MarginPadding::ZERO });
     (root, close)
-}
-
-/// Whether `n` is `ancestor` or below it.
-fn is_under(tree: &Tree, mut n: NodeId, ancestor: NodeId) -> bool {
-    loop {
-        if n == ancestor {
-            return true;
-        }
-        match tree.node(n).parent {
-            Some(p) => n = p,
-            None => return false,
-        }
-    }
 }
 
 // ---- the search box: filtering, preselection, focus and the keys ----

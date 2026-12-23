@@ -41,7 +41,7 @@ pub struct HudInfo {
     pub board: Option<std::sync::Arc<[(u64, u32)]>>,
 }
 
-/// What the practice tools show: the section loop, notices, the pitch mode, the fail state.
+/// What the practice tools show: the section loop, notices and fail state.
 #[derive(Clone, Debug, Default)]
 pub struct PracticeView {
     pub loop_a: Option<f64>,
@@ -51,7 +51,6 @@ pub struct PracticeView {
     pub best: Option<SectionStats>,
     /// A short message and how long ago it was set (ms).
     pub notice: Option<(std::sync::Arc<str>, f64)>,
-    pub pitch_kept: bool,
     /// The live unstable rate and mean error read-out.
     pub show_ur: bool,
     /// The map time the play failed at, when failing is on and it happened.
@@ -325,8 +324,6 @@ fn loop_markers_u(scene: &mut U, assets: &Assets, x0: f32, bar_w: f32, bar_top: 
     }
 }
 
-/// The attempt read-out, the live unstable rate, the rate and pitch line, the notice and the fail overlay: the same
-/// in both looks, in window pixels.
 /// Writes `v` with `f`, or `-` when there is none.
 fn write_opt<W: std::fmt::Write>(w: &mut W, v: Option<f64>, f: impl FnOnce(&mut W, f64) -> std::fmt::Result) -> std::fmt::Result {
     match v {
@@ -342,7 +339,7 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
     let pv = &h.practice;
     let mut buf = TextBuf::<160>::new();
     if let (Some(a), Some(b)) = (pv.loop_a, pv.loop_b) {
-        // Top centre, under the rate line: the right edge holds the accuracy and pp counters in both looks.
+        // Top centre: the right edge holds the accuracy and pp counters in both looks.
         let mid = w / 2.0;
         let mut y = 54.0;
         let _ = write!(buf, "LOOP {:.1}s - {:.1}s   attempt {}", a / 1000.0, b / 1000.0, pv.attempts);
@@ -376,11 +373,6 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
         let _ = buf.write_str("   mean ");
         let _ = write_opt(&mut buf, d.stats.mean_error_ms, |b, m| write!(b, "{m:+.1} ms"));
         skin::text(scene, assets, [w / 2.0, hh - 62.0], 15.0, 0.0, [1.0, 1.0, 1.0, 0.85], Align::Center, buf.as_str());
-    }
-    if (h.rate - 1.0).abs() > 1e-9 {
-        Sink::clear(&mut buf);
-        let _ = write!(buf, "{:.2}x   pitch {}", h.rate, if pv.pitch_kept { "kept" } else { "follows speed" });
-        skin::text(scene, assets, [w / 2.0, 30.0], 14.0, 0.0, [0.8, 0.9, 1.0, 0.8], Align::Center, buf.as_str());
     }
     if let Some((text, age)) = pv.notice.as_ref().filter(|n| n.1 < NOTICE_MS) {
         let a = (1.0 - (age / NOTICE_MS).powi(4)) as f32;
@@ -513,7 +505,9 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
     } else if h.paused && crate::settings::presentation() != crate::settings::Presentation::Stable {
         scene.text([w / 2.0, 8.0], 16.0, [1.0, 1.0, 1.0, 0.7], Align::Center, "paused");
     }
-    practice_overlay(scene, assets, h, d, legacy.is_none());
+    if !crate::edition::pure() {
+        practice_overlay(scene, assets, h, d, legacy.is_none());
+    }
     if let Some(age) = h.offset_age_ms.filter(|a| *a < OFFSET_TOAST_MS) {
         let a = (1.0 - (age / OFFSET_TOAST_MS).powi(4)) as f32;
         Sink::clear(&mut buf);

@@ -18,7 +18,9 @@ const PLAYER_EXIT_MS: f64 = 250.0;
 
 // lazer: Player.cs Player.OnEntering
 pub(crate) fn player_entry(elapsed_ms: f64) -> (f32, f32) {
-    let scale = 0.7 + 0.3 * Easing::OutQuint.apply((elapsed_ms / PLAYER_ENTER_MS).clamp(0.0, 1.0)) as f32;
+    // lazer: Interpolation.cs ValueAt(Vector2) divides in float before easing.
+    let progress = (elapsed_ms as f32 / PLAYER_ENTER_MS as f32).clamp(0.0, 1.0);
+    let scale = 0.7 + 0.3 * Easing::OutQuint.apply(f64::from(progress)) as f32;
     let alpha = ((elapsed_ms - 250.0) / (PLAYER_VISIBLE_MS - 250.0)).clamp(0.0, 1.0) as f32;
     (scale, alpha)
 }
@@ -44,15 +46,34 @@ impl PlayerTransform {
 
 pub(crate) struct PracticeEntry {
     pub holding: bool,
+    skipped_lead_in: bool,
+    present_since: Option<f64>,
 }
 
 impl PracticeEntry {
     pub fn new(first: f64, lead_in: f64) -> Self {
-        Self { holding: first > lead_in }
+        Self { holding: first > lead_in, skipped_lead_in: first > lead_in, present_since: None }
+    }
+
+    // lazer: Player.cs Player.OnEntering and GameplayClockContainer.cs GameplayClockContainer.Start
+    // SchedulerAfterChildren starts playback after the first present update. An invisible
+    // Player has no child updates. Practice jumps need an opaque frame to see an immediate note.
+    pub fn attach(&mut self, lazer: bool, fast: bool) {
+        self.present_since = None;
+        self.holding = lazer && (self.skipped_lead_in || !fast);
+    }
+
+    // lazer: HUDOverlay.cs HUDOverlay.LoadComplete and Player.cs Player.OnEntering
+    // The HUD is prepared early here, but its clock only starts when Player first updates its children.
+    pub fn hud_time(&mut self, player: PlayerTransform, elapsed: f64) -> f64 {
+        if player.alpha == 0.0 {
+            return 0.0;
+        }
+        elapsed - *self.present_since.get_or_insert(elapsed)
     }
 
     pub fn ready(&self, player: PlayerTransform) -> bool {
-        self.holding && player.alpha == 1.0
+        self.holding && if self.skipped_lead_in { player.alpha == 1.0 } else { player.alpha > 0.0 }
     }
 }
 
@@ -64,11 +85,29 @@ pub(crate) fn set_player_transform(tree: &mut Tree, window: [f32; 2], origin: [f
     tree.set_alpha(root, alpha);
 }
 
+// lazer: FailAnimationContainer.cs FailAnimationContainer.Start
+// The ruleset and HUD use separate trees here, but they are children of the same content in lazer.
+pub(crate) fn set_fail_transform(tree: &mut Tree, host: osu_ui::NodeId, ms: Option<f64>) {
+    use osu_ui::{Color4, ColourInfo};
+    let t = ms.unwrap_or_default().clamp(0.0, 2500.0);
+    let e = Easing::OutQuart.apply(t / 2500.0) as f32;
+    tree.set_masking(host, ms.is_some());
+    let scale = 1.0 + (0.85 - 1.0) * e;
+    tree.set_scale(host, v2(scale, scale));
+    tree.set_rotation(host, e);
+    // Content.FadeColour(Color4.Gray, duration) interpolates in linear space.
+    let grey = Color4::new(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0);
+    tree.set_colour(host, ColourInfo::from_color4(osu_ui::colour::lerp_color4(t, Color4::WHITE, grey, 0.0, 2500.0, |t| t)));
+}
+
 // lazer: Player.cs Player.OnSuspending / fadeOut
 pub(crate) struct OutgoingPlayer {
     pub field: Option<LazerField>,
     pub hud: Option<LazerHud>,
+    pub menus: Option<crate::lazer_play::PlayMenus>,
     pub since: Instant,
+    pub background_level: f32,
+    pub background_blur: f32,
     pub cinema: bool,
     /// Fast mode: the outgoing play does not fade out over the results screen.
     pub fast: bool,
@@ -89,20 +128,20 @@ impl OutgoingPlayer {
 
     fn draw_at(&mut self, scene: &mut Scene, size: [f32; 2], elapsed_ms: f64) {
         // lazer: ModCinema.ApplyToDrawableRuleset / ApplyToHUD, also while Player fades out.
-        if self.cinema {
-            return;
-        }
         let alpha = if self.fast { 0.0 } else { player_exit_alpha(elapsed_ms) };
         if alpha == 0.0 {
             return;
         }
-        if let Some(field) = self.field.as_mut() {
+        if !self.cinema && let Some(field) = self.field.as_mut() {
             field.player_transform(size, 1.0, alpha);
             field.draw(scene);
         }
-        if let Some(hud) = self.hud.as_mut() {
+        if !self.cinema && let Some(hud) = self.hud.as_mut() {
             hud.player_transform(size, 1.0, alpha);
             hud.draw(scene);
+        }
+        if let Some(menus) = self.menus.as_mut() {
+            menus.draw_exiting(scene, size, alpha);
         }
     }
 }
@@ -155,9 +194,9 @@ mod transition_tests {
 
     #[test]
     fn fast_mode_finishes_the_outgoing_player_at_once() {
-        let normal = OutgoingPlayer { field: None, hud: None, since: Instant::now(), cinema: false, fast: false };
+        let normal = OutgoingPlayer { field: None, hud: None, menus: None, since: Instant::now(), background_level: 1.0, background_blur: 0.0, cinema: false, fast: false };
         assert!(!normal.finished(), "off: the 250 ms fade-out still runs");
-        let fast = OutgoingPlayer { field: None, hud: None, since: Instant::now(), cinema: false, fast: true };
+        let fast = OutgoingPlayer { field: None, hud: None, menus: None, since: Instant::now(), background_level: 1.0, background_blur: 0.0, cinema: false, fast: true };
         assert!(fast.finished(), "on: the play does not fade out over the results screen");
     }
 
@@ -173,12 +212,103 @@ mod transition_tests {
     }
 
     #[test]
+    fn hddt_player_entry_matches_lazer_on_each_update() {
+        let path = crate::manifest_dir().join("../../reference/golden/score-display/legacy-hddt-entry.json");
+        let json = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let oracle: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let frames = oracle["snapshots"].as_array().unwrap();
+        assert_eq!(frames.len(), 189);
+        let mut gate = PracticeEntry::new(-572.0, -572.0);
+        gate.attach(true, false);
+        for (i, frame) in frames.iter().enumerate() {
+            let time = frame["time"].as_f64().unwrap();
+            assert_eq!(time, (i * 4) as f64);
+            let node = &frame["nodes"][0];
+            let transform = entry(time);
+            assert_eq!(transform.alpha, node["alpha"].as_f64().unwrap() as f32, "alpha at {time}");
+            assert_eq!(transform.scale, node["scale"][0].as_f64().unwrap_or(1.0) as f32, "scale at {time}");
+            if gate.ready(transform) {
+                gate.holding = false;
+            }
+            assert_eq!(!gate.holding, node["present"].as_bool().unwrap(), "presence at {time}");
+            assert_eq!(!gate.holding, frame["gameplay_time"].as_f64().unwrap() > 0.0, "playback at {time}");
+        }
+    }
+
+    #[test]
+    fn live_hud_mod_spacing_matches_lazers_first_present_clock() {
+        fn find_display(tree: &Tree, id: osu_ui::NodeId) -> Option<osu_ui::NodeId> {
+            let node = tree.node(id);
+            if node.type_name == Some("ModDisplay") {
+                return Some(id);
+            }
+            node.children.iter().find_map(|&child| find_display(tree, child))
+        }
+        let path = crate::manifest_dir().join("../../reference/golden/hud-mods-two/entry.json");
+        let json = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let oracle: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let snapshots = oracle["snapshots"].as_array().unwrap();
+        assert_eq!(snapshots.len(), 17);
+        let (pf, mut judge) = fixture(CIRCLE);
+        let mut hud = LazerHud::load(&crate::skin::asset_dir().unwrap()).unwrap();
+        let hi = info(0.0);
+        let input = InputFrame::default();
+        let mods = Mods::from_codes("HD").unwrap();
+        let mut gate = PracticeEntry::new(0.0, 0.0);
+        // Cross a play boundary with the same HUD tree and both its clocks.
+        for play in 1..=2 {
+            gate.attach(true, false);
+            hud.begin_play(osu_lazer::hud::HudSkin::Argon);
+            let mut checks = 0;
+            let times = snapshots.iter().map(|frame| frame["time"].as_f64().unwrap());
+            for time in [0.0, 248.0].into_iter().chain(times) {
+                let transform = entry(time);
+                let host = gate.hud_time(transform, time);
+                let view = PlayView { pf: &pf, t: (time - 256.0).max(0.0), input: &input, keys: &hi.keys, window: [1920.0, 1080.0], mods: &mods, rate: 1.0, auto: true, hold: Default::default() };
+                hud.update_for_player(&mut judge, &view, transform, (transform.alpha > 0.0).then_some(host), Some(host));
+                if let Some(frame) = snapshots.iter().find(|s| s["time"].as_f64() == Some(time)) {
+                    let nodes = frame["nodes"].as_array().unwrap();
+                    let display = nodes.iter().find(|n| n["type"] == "ModDisplay").unwrap();
+                    let parent = display["path"].as_str().unwrap().rsplit_once('.').unwrap().0;
+                    let container = nodes.iter().find(|n| n["path"] == parent).unwrap();
+                    let expected = display["draw_size"][0].as_f64().unwrap() as f32;
+                    let tree = hud.tree();
+                    let id = find_display(tree, tree.root()).unwrap();
+                    let width = tree.draw_size(id).x;
+                    let opacity = tree.node(tree.node(id).parent.unwrap()).alpha;
+                    assert_eq!(opacity, container["alpha"].as_f64().unwrap() as f32, "play {play} at {time}");
+                    assert!((width - expected).abs() < 0.001, "play {play} at {time}: {width} vs {expected}");
+                    checks += 1;
+                }
+            }
+            assert_eq!(checks, snapshots.len());
+        }
+    }
+
+    #[test]
+    fn normal_lazer_playback_starts_after_the_first_present_update() {
+        let mut hold = PracticeEntry::new(-572.0, -572.0);
+        hold.attach(true, false);
+        assert!(hold.holding);
+        // ui-tree player on a 4 ms step is absent at 248 ms and present at 252 ms.
+        for t in [0.0, 248.0, 250.0] {
+            assert!(!hold.ready(entry(t)));
+        }
+        assert!(hold.ready(entry(252.0)));
+        hold.attach(true, true);
+        assert!(!hold.holding);
+        hold.attach(false, false);
+        assert!(!hold.holding);
+    }
+
+    #[test]
     fn a_forced_practice_start_waits_until_the_circle_can_be_seen() {
         use crate::timed::{Button, Feeder, InputKind, TimedInput};
 
         let (pf, mut judge) = fixture(CIRCLE);
         let first = 9900.0;
-        let hold = PracticeEntry::new(first, pf.lead_in_ms());
+        let mut hold = PracticeEntry::new(first, pf.lead_in_ms());
+        hold.attach(true, false);
         assert!(!PracticeEntry::new(pf.lead_in_ms(), pf.lead_in_ms()).holding);
         judge.seek(first);
         let mut feeder = Feeder::new();
@@ -212,7 +342,7 @@ mod transition_tests {
         let input = InputFrame::default();
         field.update(&mut judge, &FieldView { map: &pf.map, mesh_id_base: 0, t: hi.time_ms, window: WINDOW, origin: [0.0; 2], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
         hud.update(&mut judge, &PlayView { pf: &pf, t: hi.time_ms, input: &input, keys: &hi.keys, window: WINDOW, mods: &Mods::none(), rate: 1.0, auto: false, hold: Default::default() });
-        let mut outgoing = OutgoingPlayer { field: Some(field), hud: Some(hud), since: Instant::now(), cinema: true, fast: false };
+        let mut outgoing = OutgoingPlayer { field: Some(field), hud: Some(hud), menus: None, since: Instant::now(), background_level: 1.0, background_blur: 0.0, cinema: true, fast: false };
         let mut scene = Scene::new();
         outgoing.draw_at(&mut scene, WINDOW, 20.0);
         assert!(scene.is_empty());
@@ -260,7 +390,7 @@ mod transition_tests {
         let trail = Trail::new();
         let mut scene = Scene::new();
         pf.cinema = true;
-        compose_with_loader(&mut scene, &mut pf, hi.time_ms, &input, &trail, &hi, &ctx, Some(&mut hud), Some(&mut field), None, PlayerTransform::IDENTITY);
+        compose_with_loader(&mut scene, &mut pf, hi.time_ms, &input, &trail, &hi, &ctx, Some(&mut hud), Some(&mut field), None, PlayerTransform::IDENTITY, None);
         // exactly the picture: no ruleset, no HUD, no cursor
         assert_eq!(scene.len(), 1);
         renderer.render(&scene).unwrap();
@@ -284,7 +414,7 @@ mod transition_tests {
         for time in [255.0, 275.0, 375.0, 550.0, 750.0] {
             let transform = entry(time);
             field.update_for_player(&mut judge, &fv, WINDOW, transform, &[]);
-            hud.update_for_player(&mut judge, &hv, transform, Some(time));
+            hud.update_for_player(&mut judge, &hv, transform, Some(time), Some(time));
             for tree in [field.tree(), hud.tree()] {
                 assert!(tree.is_refreshed());
                 assert_eq!(tree.node(tree.root()).alpha, transform.alpha);
@@ -293,6 +423,23 @@ mod transition_tests {
         }
     }
 
+
+    #[test]
+    fn loader_dim_uses_the_screen_clock_while_the_track_is_held() {
+        let (mut pf, judge) = fixture(CIRCLE);
+        let t = pf.gameplay_start_ms();
+        let assets = crate::skin::Assets::default();
+        let ctx = DrawCtx { assets: &assets, judge: &judge, legacy: None };
+        let mut scene = Scene::new();
+        let hi = info(t);
+        let mut expected = crate::break_dim::BreakDim::new();
+        for elapsed in [0.0, 125.0, 250.0, 252.0, 400.0, 630.0] {
+            compose_with_loader(&mut scene, &mut pf, t, &InputFrame::default(), &Trail::new(), &hi, &ctx, None, None, None, entry(elapsed), Some(elapsed));
+            let dim = crate::break_dim::dim_level(crate::settings::dim(), crate::settings::lighten_during_breaks(), elapsed <= 250.0);
+            let target = expected.brightness_from_white(elapsed, dim, 0.0);
+            assert_eq!(pf.break_dim.clone().brightness(elapsed, dim), target, "held at {t}, screen clock {elapsed}");
+        }
+    }
 
     #[test]
     fn file_skin_cursor_and_trail_inherit_player_entry_alpha() {
@@ -318,7 +465,7 @@ mod transition_tests {
         let mut scene = Scene::new();
         let mut draw = |elapsed| {
             crate::drawlog::begin();
-            compose_with_loader(&mut scene, &mut pf, t, &input, &trail, &hi, &ctx, None, None, None, entry(elapsed));
+            compose_with_loader(&mut scene, &mut pf, t, &input, &trail, &hi, &ctx, None, None, None, entry(elapsed), Some(elapsed));
             crate::drawlog::end().0
         };
         assert!(!draw(250.0).iter().any(|item| item.layer.starts_with("cursor")));
@@ -351,11 +498,11 @@ const LEGACY_ERROR_BAR_MS: f64 = 10_100.0;
 /// points, judgements and cursor in place of the legacy painter (which draws them only when there is no field).
 #[allow(clippy::too_many_arguments)]
 pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx, lazer: Option<&mut LazerHud>, field: Option<&mut LazerField>) {
-    compose_with_loader(scene, pf, t, input, trail, info, ctx, lazer, field, None, PlayerTransform::IDENTITY);
+    compose_with_loader(scene, pf, t, input, trail, info, ctx, lazer, field, None, PlayerTransform::IDENTITY, None);
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx, lazer: Option<&mut LazerHud>, field: Option<&mut LazerField>, outgoing_loader: Option<&mut crate::lazer_flow::LoaderRun>, player: PlayerTransform) {
+pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx, lazer: Option<&mut LazerHud>, field: Option<&mut LazerField>, outgoing_loader: Option<&mut crate::lazer_flow::LoaderRun>, player: PlayerTransform, host_ms: Option<f64>) {
     scene.clear();
     // The pause and fail screens' fade-in runs from the first paused frame (the stable fail sweep is
     // paused from the fail itself, so its screen opens one slow-down later on the same stamp).
@@ -371,12 +518,19 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
     scene.set_window_space(true);
     // hook (options/overlay): with the background dim below 100 % the map's picture shows, darkened by the dim.
     // lazer: UserDimContainer (the dim, lightened by 0.3 in break time, fades over 800 ms OutQuint).
-    let break_time = pf.is_break_time(t);
+    // lazer: BreakTracker.cs BreakTracker.Update. IsBreakTime starts true and cannot
+    // change while the Player is invisible, even if the song starts on the first playable frame.
+    let break_time = player.alpha == 0.0 || pf.break_for_score(t, ctx.judge.score_completed());
     let dim = crate::break_dim::dim_level(crate::settings::dim(), crate::settings::lighten_during_breaks(), break_time);
-    // lazer's container colour starts white at the play's start; the stable curve starts from its own measured intro
-    let bright = if crate::settings::presentation() == crate::settings::Presentation::Lazer { pf.break_dim.brightness_from_white(t, dim, pf.lead_in_ms()) } else { pf.break_dim.brightness(t, dim) };
+    let bright = if crate::settings::presentation() == crate::settings::Presentation::Lazer {
+        // lazer: UserDimContainer.UpdateVisuals runs on the screen clock, independent of Double Time.
+        // A held, paused or rewound song must not hold, rewind or accelerate the background.
+        // Offline frames without a host clock reconstruct elapsed time from the map.
+        let elapsed = host_ms.unwrap_or_else(|| (t - pf.lead_in_ms()) / info.rate);
+        pf.break_dim.brightness_from_white(elapsed, dim, 0.0)
+    } else { pf.break_dim.brightness(t, dim) };
     // Presentation=Stable: the picture shows through the lead-in and dims as the first objects appear (measured on stable).
-    // Presentation=Lazer: undimmed at the play's start, 800 ms OutQuint to the dim.
+    // Presentation=Lazer: inherit the loader and fade over 800 ms OutQuint on the screen clock.
     let preempt = pf.map.objects.first().map_or(0.0, |o| o.time_preempt);
     let bright = crate::break_dim::intro_brightness(crate::settings::presentation(), bright, crate::settings::dim(), t, pf.lead_in_ms(), pf.first_hit_ms(), preempt);
     // lazer: ModCinema.ApplyToPlayer `b.IgnoreUserSettings.Value = true`: the picture is not dimmed

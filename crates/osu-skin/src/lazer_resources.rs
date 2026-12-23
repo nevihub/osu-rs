@@ -33,7 +33,7 @@ pub const GAME_DLL: &str = "osu.Game.Resources.dll";
 /// File name of the framework dll inside the install folder.
 pub const FRAMEWORK_DLL: &str = "osu.Framework.dll";
 /// Bump when the choice of files or their names changes, so old caches are rebuilt.
-pub(crate) const EXTRACTOR_VERSION: u32 = 2;
+pub(crate) const EXTRACTOR_VERSION: u32 = 3;
 
 
 #[derive(Debug, thiserror::Error)]
@@ -384,7 +384,9 @@ pub fn game_destination(name: &str) -> Option<(Dest, String)> {
         return Some((Dest::Classic, rest.to_string()));
     }
     let rest = name.strip_prefix(GAME_PREFIX)?;
-    let wanted = GAME_GROUPS.iter().any(|g| rest.starts_with(g)) && !GAME_SKIP.iter().any(|g| rest.starts_with(g));
+    // lazer: DrawableFlag.cs DrawableFlag.load uses Flags/__ for CountryCode.Unknown on offline scores.
+    let wanted = rest == "Textures.Flags.__.png"
+        || (GAME_GROUPS.iter().any(|g| rest.starts_with(g)) && !GAME_SKIP.iter().any(|g| rest.starts_with(g)));
     wanted.then(|| (Dest::Lazer, rest.to_string()))
 }
 

@@ -1,6 +1,15 @@
 //! Hit sounds, loops and levels: loading samples (files, UI samples, concurrency), playing them (timed,
 //! pitched), loops, music/sample levels, volumes and track filters. Split out of `lib.rs`.
 use super::*;
+use crate::voices::TriggerKind;
+
+/// An immutable UI sample decoded away from the frame thread. Keep the original
+/// PCM for a later audio device change and the ready-to-play device buffer.
+pub struct PreparedUiSample {
+    source: SampleSource,
+    rate: u32,
+    buffer: Arc<SampleBuffer>,
+}
 
 impl AudioEngine {
     /// Decodes a short sound (hit sound, skin sound) into memory and converts it to
@@ -18,13 +27,13 @@ impl AudioEngine {
     /// (`Sample.PlaybackConcurrency`; [`DEFAULT_CONCURRENCY`] is the framework's own default, [`SAMPLE_CONCURRENCY`] lazer's). A play
     /// beyond it silences the copy that has played longest (BASS's `SampleOverrideLongestPlaying`). Clamped to `1..=MAX_VOICES`.
     pub fn load_sample_with_concurrency(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleId, AudioError> {
-        let source = self.decode_sample(bytes, concurrency)?;
+        let source = Self::decode_sample(bytes, concurrency, self.cfg.gapless)?;
         let mut ctrl = self.lock();
         let slot = ctrl.sources.len();
         if slot == MAX_SAMPLES {
             return Err(AudioError::SampleBankFull);
         }
-        let id = self.register_sample(&mut ctrl, slot, &source)?;
+        let id = self.register_sample(&mut ctrl, slot, &source, None)?;
         ctrl.sources.push((id, source));
         self.sample_count.store(ctrl.sources.len() as u32, Ordering::Release);
         Ok(id)
@@ -45,23 +54,40 @@ impl AudioEngine {
         if let Some((id, _)) = self.lock().ui_sources.get(key) {
             return Ok(*id);
         }
-        let source = self.decode_sample(bytes, SAMPLE_CONCURRENCY)?;
+        self.register_ui_sample(key, self.ui_sample_decoder()(bytes)?)
+    }
+
+    /// Capture just the audio settings. The returned decoder can run on a worker
+    /// without moving the engine or holding the device lock during resampling.
+    pub fn ui_sample_decoder(&self) -> impl Fn(Vec<u8>) -> Result<PreparedUiSample, AudioError> + use<> {
+        let (gapless, rate) = (self.cfg.gapless, self.lock().info.sample_rate);
+        move |bytes| {
+            let source = Self::decode_sample(bytes, SAMPLE_CONCURRENCY, gapless)?;
+            let buffer = source.for_device(rate);
+            Ok(PreparedUiSample { source, rate, buffer })
+        }
+    }
+
+    /// Publish the result once. A device change during decode requires a new buffer.
+    pub fn register_ui_sample(&self, key: &Path, prepared: PreparedUiSample) -> Result<SampleId, AudioError> {
+        let PreparedUiSample { source, rate, buffer } = prepared;
         let mut ctrl = self.lock();
         if let Some((id, _)) = ctrl.ui_sources.get(key) {
             return Ok(*id);
         }
         let slot = MAX_SAMPLES + ctrl.ui_sources.len();
-        let id = self.register_sample(&mut ctrl, slot, &source)?;
+        let ready = (ctrl.info.sample_rate == rate).then_some(buffer);
+        let id = self.register_sample(&mut ctrl, slot, &source, ready)?;
         ctrl.ui_sources.insert(key.to_owned(), (id, source));
         Ok(id)
     }
 
-    fn decode_sample(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleSource, AudioError> {
-        let decoded = decode_sample_bytes(bytes, self.cfg.gapless)?;
+    fn decode_sample(bytes: Vec<u8>, concurrency: usize, gapless: bool) -> Result<SampleSource, AudioError> {
+        let decoded = decode_sample_bytes(bytes, gapless)?;
         Ok(SampleSource { samples: crate::decode::freeze_samples(decoded.samples), rate: decoded.sample_rate, concurrency: concurrency.clamp(1, MAX_VOICES) })
     }
 
-    fn register_sample(&self, ctrl: &mut ControlState, slot: usize, source: &SampleSource) -> Result<SampleId, AudioError> {
+    fn register_sample(&self, ctrl: &mut ControlState, slot: usize, source: &SampleSource, ready: Option<Arc<SampleBuffer>>) -> Result<SampleId, AudioError> {
         ctrl.drain_garbage();
         if slot >= SAMPLE_SLOTS {
             return Err(AudioError::SampleBankFull);
@@ -75,7 +101,7 @@ impl AudioEngine {
             .filter(|&raw| raw != mixer::NOT_WATCHED)
             .ok_or(AudioError::SampleIdsExhausted)?;
         let id = SampleId(raw);
-        let sample = source.for_device(ctrl.info.sample_rate);
+        let sample = ready.unwrap_or_else(|| source.for_device(ctrl.info.sample_rate));
         ctrl.push_cmd(Cmd::RegisterSample { id, sample })?;
         ctrl.sample_generation += 1;
         self.shared.sample_ids[slot].store(raw, Ordering::Release);
@@ -158,12 +184,19 @@ impl AudioEngine {
             ratio: clean_ratio(ratio),
             stamps,
             queued_qpc: qpc_now(),
-            gameplay,
+            kind: if gameplay { TriggerKind::Hit } else { TriggerKind::Effect },
         });
         if !queued && gameplay {
             self.shared.stats.hits.note_queue_drop();
         }
         queued
+    }
+
+    /// Stop this UI sample's one-shots, including earlier plays queued in the same buffer.
+    /// Returns false for a map sample, a stale id or a full trigger queue.
+    pub fn stop_ui_sample(&self, id: SampleId) -> bool {
+        id.slot() >= MAX_SAMPLES && sample_is_loaded(&self.shared.sample_ids, id)
+            && self.shared.triggers.push(Trigger { sample: id.0, kind: TriggerKind::Stop, ..Trigger::default() })
     }
 
     /// The delay from key press to hit sound, split into input, game, mix and device parts, over every hit sound

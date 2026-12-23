@@ -8,6 +8,8 @@
 //! lazer: osu.Game/Screens/Select/PanelLocalRankDisplay.cs PanelLocalRankDisplay
 
 use super::data::OnlineStatus;
+use super::grouping::ScoreRank;
+use crate::results::accuracy::DrawableRank;
 use super::theme::{for_star_difficulty, OverlayColourProvider};
 use super::ui::*;
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
@@ -147,9 +149,11 @@ impl StatusPill {
     }
 }
 
-/// `PanelLocalRankDisplay` (no local scores: the rank display stays hidden).
+/// lazer: PanelLocalRankDisplay.cs PanelLocalRankDisplay.setRankFromScore
 pub struct LocalRankDisplay {
     pub root: NodeId,
+    updateable: NodeId,
+    shown: Option<(ScoreRank, NodeId)>,
 }
 
 impl LocalRankDisplay {
@@ -159,13 +163,54 @@ impl LocalRankDisplay {
         let updateable = named(tree, root, "UpdateableRank");
         tree.set_size(updateable, v2(40.0, 20.0));
         tree.set_alpha(updateable, 0.0);
-        LocalRankDisplay { root }
+        LocalRankDisplay { root, updateable, shown: None }
+    }
+
+    /// The non-animated UpdateableRank changes immediately, including when a panel is reused.
+    pub(super) fn set_rank(&mut self, tree: &mut Tree, rank: Option<ScoreRank>) {
+        if self.shown.map(|(r, _)| r) == rank {
+            return;
+        }
+        if let Some((_, old)) = self.shown.take() {
+            tree.detach(old);
+            tree.dispose(old);
+        }
+        tree.set_alpha(self.updateable, if rank.is_some() { 1.0 } else { 0.0 });
+        self.shown = rank.map(|r| (r, DrawableRank::fixed(tree, self.updateable, r).root));
     }
 
     /// `HasRank`
     pub fn has_rank(&self) -> bool {
-        false
+        self.shown.is_some()
     }
+}
+
+#[test]
+fn local_rank_releases_its_space_when_the_panel_is_reused() {
+    let mut tree = Tree::new();
+    let parent = tree.root();
+    tree.set_size(parent, v2(320.0, 120.0));
+    let mut display = LocalRankDisplay::new(&mut tree, parent);
+    tree.update();
+    assert!(!display.has_rank());
+    assert_eq!(tree.draw_size(display.root), Vec2::ZERO);
+    display.set_rank(&mut tree, Some(ScoreRank::A));
+    tree.update();
+    let first = tree.node_count();
+    assert!(display.has_rank());
+    assert_eq!(tree.draw_size(display.root), v2(40.0, 20.0));
+    for rank in [ScoreRank::A, ScoreRank::XH, ScoreRank::D, ScoreRank::S] {
+        display.set_rank(&mut tree, Some(rank));
+        tree.update();
+        assert_eq!(display.shown.unwrap().0, rank);
+        assert_eq!(tree.node(display.updateable).children.len(), 1);
+        assert_eq!(tree.node_count(), first);
+    }
+    display.set_rank(&mut tree, None);
+    tree.update();
+    assert!(!display.has_rank());
+    assert!(tree.node(display.updateable).children.is_empty());
+    assert_eq!(tree.draw_size(display.root), Vec2::ZERO);
 }
 
 /// `PanelUpdateBeatmapButton` (hidden: every set of the library is up to date offline).

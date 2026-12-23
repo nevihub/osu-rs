@@ -112,6 +112,12 @@ impl ScorePanelList {
         }
     }
 
+    pub(super) fn set_calculated_pp(&mut self, now: f64, id: u64, pp: f64) {
+        if let Some(panel) = self.panels.iter_mut().find(|p| p.score.id == id) {
+            panel.set_calculated_pp(now, pp);
+        }
+    }
+
     /// The star rating of the score with `id` arrived after its panel was built.
     pub(super) fn set_stars(&mut self, tree: &mut Tree, now: f64, id: u64, stars: f64) {
         if let Some(panel) = self.panels.iter_mut().find(|p| p.score.id == id) {

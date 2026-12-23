@@ -3,15 +3,11 @@
 //! lazer: osu.Game/Skinning/LegacySpriteText.cs LegacySpriteText + LegacyGlyphStore, osu.Game/Skinning/LegacySkinExtensions.cs
 //! GetFontPrefix / GetFontOverlap
 //!
-//! The glyphs are textures of the skin, not a BMFont. `osu-render`'s `FontStore` reads BMFont binaries, so the pictures are packed into a
-//! strip and described by a made-up `.bin` (one glyph each: no offsets, an advance of the texture's width, a baseline of 0), as
-//! `hud::fonts` does for the Argon counters. Each picture keeps its own `ScaleAdjust`.
+//! The skin supplies a separate picture per glyph. Keep each picture's `ScaleAdjust` and load its texture on first use.
 
-use super::skin::{LegacySkinSource, SkinImage};
-use osu_render::{FontError, FontStore, UiStore};
+use super::skin::LegacySkinSource;
+use osu_render::{FontError, FontStore, TextureGlyph};
 use osu_ui::*;
-use std::collections::HashMap;
-use std::sync::Mutex;
 
 /// `LegacySpriteText.PP_SUFFIX_CHAR`
 pub const PP_SUFFIX_CHAR: char = '\u{ebd9}';
@@ -40,94 +36,19 @@ pub struct LegacyFontStore {
     pub overlap: f32,
 }
 
-/// The names the glyphs of each of the four fonts of a skin have in lazer's texture store (`score-0@2x`), by character: the namer of
-/// `FontStore::name_last_font_textures` is a plain `fn`, so it reads them from here.
-static NAMES: Mutex<[Option<HashMap<char, String>>; 4]> = Mutex::new([None, None, None, None]);
-
-fn glyph_texture_name<const SLOT: usize>(c: char) -> String {
-    NAMES.lock().ok().and_then(|g| g[SLOT].as_ref().and_then(|m| m.get(&c).cloned())).unwrap_or_else(|| format!("legacy-font-{SLOT}-{}", lookup_name(c)))
-}
-
 impl LegacyFontStore {
-    /// `LegacyGlyphStore` of `prefix` over the skin chain. `slot` (0 score, 1 combo, 2 score entry, 3 hit circle number) keeps the atlas names of the fonts apart.
+    /// `LegacyGlyphStore` of `prefix` over the skin chain. Slots 0–3 are score, combo, score entry and hit circle number.
     pub fn build(tree: &mut Tree, src: &dyn LegacySkinSource, prefix: &str, overlap: f32, slot: usize) -> Result<LegacyFontStore, FontError> {
-        let mut found: Vec<(char, SkinImage)> = Vec::new();
-        for c in GLYPHS.chars() {
-            // `skin.GetTexture($"{fontName}-{lookup}")`
-            if let Some(img) = src.texture(&format!("{prefix}-{}", lookup_name(c))) {
-                found.push((c, img));
-            }
-        }
-        // lazer: LegacySpriteText.cs LegacyGlyphStore.Get uses each texture's own scale, including fallback glyphs.
-        let scale = found.first().map(|(_, i)| i.scale).unwrap_or(1.0);
-        let scales: Vec<_> = found.iter().filter(|(_, img)| img.scale != scale).map(|(c, img)| (*c, img.scale)).collect();
-        let height = found.iter().map(|(_, i)| i.height).max().unwrap_or(1).max(1);
-        let width: u32 = found.iter().map(|(_, i)| i.width).sum::<u32>().max(1);
-        let mut page = image::RgbaImage::new(width, height);
-        let mut chars = Vec::new();
-        let mut names = HashMap::new();
-        let mut x = 0u32;
-        for (c, img) in &found {
-            for py in 0..img.height {
-                for px in 0..img.width {
-                    let i = ((py * img.width + px) * 4) as usize;
-                    page.put_pixel(x + px, py, image::Rgba([img.rgba[i], img.rgba[i + 1], img.rgba[i + 2], img.rgba[i + 3]]));
-                }
-            }
-            chars.extend_from_slice(&(*c as u32).to_le_bytes());
-            for v in [x as u16, 0, img.width as u16, img.height as u16] {
-                chars.extend_from_slice(&v.to_le_bytes());
-            }
-            // `new CharacterGlyph(character, 0, 0, texture.Width, 0, null)`: xoffset, yoffset, xadvance
-            for v in [0i16, 0, img.width as i16] {
-                chars.extend_from_slice(&v.to_le_bytes());
-            }
-            chars.push(0);
-            chars.push(15);
-            names.insert(*c, img.name.clone());
-            x += img.width;
-        }
-        if found.is_empty() {
-            // a store without glyphs: one empty glyph, so the font parses and every character is missing
-            chars.extend_from_slice(&0xfffeu32.to_le_bytes());
-            for v in [0u16, 0, 0, 0] {
-                chars.extend_from_slice(&v.to_le_bytes());
-            }
-            for v in [0i16, 0, 0] {
-                chars.extend_from_slice(&v.to_le_bytes());
-            }
-            chars.push(0);
-            chars.push(15);
-        }
-        let mut common = Vec::new();
-        // lineHeight, base (the glyphs' `Baseline` is 0), scaleW, scaleH, pages, bitField, 4 channels
-        for v in [height as u16, 0u16, width as u16, height as u16, 1u16] {
-            common.extend_from_slice(&v.to_le_bytes());
-        }
-        common.extend_from_slice(&[0, 0, 0, 0, 0]);
-        let mut bin = b"BMF\x03".to_vec();
-        bin.push(2);
-        bin.extend_from_slice(&(common.len() as u32).to_le_bytes());
-        bin.extend_from_slice(&common);
-        bin.push(4);
-        bin.extend_from_slice(&(chars.len() as u32).to_le_bytes());
-        bin.extend_from_slice(&chars);
-        let mut png = std::io::Cursor::new(Vec::new());
-        page.write_to(&mut png, image::ImageFormat::Png).map_err(|e| FontError(e.to_string()))?;
-        let mut store = FontStore::new(scale);
-        store.add_font_with_scales(&format!("Fonts/{prefix}"), &bin, &[png.get_ref()], &scales)?;
-        if let Ok(mut g) = NAMES.lock() {
-            g[slot] = Some(names);
-        }
-        let namer: fn(char) -> String = match slot {
-            0 => glyph_texture_name::<0>,
-            1 => glyph_texture_name::<1>,
-            3 => glyph_texture_name::<3>,
-            _ => glyph_texture_name::<2>,
-        };
-        store.name_last_font_textures(UiStore::Textures, namer);
-        // the skin's number glyphs go with the skin (`Skin.Dispose`); the next load of a skin takes this slot's place in the tree
-        store.lease_last_font_textures();
+        // lazer: LegacySpriteText.cs LegacyGlyphStore.Get uses each picture's own scale, including fallback glyphs.
+        let glyphs: Vec<_> = GLYPHS.chars().filter_map(|character| {
+            let img = src.texture(&format!("{prefix}-{}", lookup_name(character)))?;
+            Some(TextureGlyph {
+                character, name: img.name, width: img.width, height: img.height, scale: img.scale, rgba: img.rgba,
+            })
+        }).collect();
+        let mut store = FontStore::new(glyphs.first().map_or(1.0, |g| g.scale));
+        store.add_texture_font(prefix, glyphs)?;
+        // Skin.Dispose releases the leased glyphs when a new skin replaces this slot.
         Ok(LegacyFontStore { store: tree.set_font_store_slot(slot as u32, store), family: prefix.to_string(), overlap })
     }
 }

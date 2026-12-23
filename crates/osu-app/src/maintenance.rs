@@ -474,7 +474,7 @@ pub fn delete_replay_files(dir: &Path) -> Result<usize, String> {
 
 /// The folder shipped beatmap actions can change. A custom root may be a portable stable installation.
 fn app_songs_root(app_data: &Path, selected: &Path) -> Result<PathBuf, String> {
-    let own = app_data.join("osu-rs");
+    let own = app_data.join(crate::edition::folder());
     let songs = own.join("songs");
     if path_is_link(&own) || path_is_link(&songs) || path_key(&songs) != path_key(selected) {
         return Err("Beatmap maintenance requires osu-rs's default songs folder and a local osu-rs data directory.".into());

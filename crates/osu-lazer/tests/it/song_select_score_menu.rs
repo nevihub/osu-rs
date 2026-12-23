@@ -203,6 +203,30 @@ fn a_left_click_on_a_sorted_row_names_that_score_and_watch_replay_follows_the_re
 }
 
 #[test]
+fn a_score_menu_uses_the_right_click_position_even_when_the_pointer_moves_in_the_same_frame() {
+    let Some(mut h) = host() else { return };
+    let mut t = 0.0;
+    run(&mut h, &mut t, 1500.0);
+    h.set_scores(&scores());
+    run(&mut h, &mut t, 500.0);
+    let q = h.tree.screen_space_draw_quad(row_of(&h, "high"));
+    let at = (q.tl + q.br) * 0.5;
+    h.mouse_move(at.x, at.y);
+    h.mouse_button(MouseButton::Right, true);
+    h.mouse_move(at.x + 80.0, at.y + 10.0);
+    h.mouse_button(MouseButton::Right, false);
+    run(&mut h, &mut t, 350.0);
+
+    assert_eq!(menu_labels(&h), ["Use these mods", "Watch replay", "Export", "Delete"]);
+    // The unpopulated personal-best menu also exists under a hidden parent.
+    let first = find(&h.tree, h.screen.details.root, "DrawableOsuMenuItem")[0];
+    let menu = find(&h.tree, h.screen.details.root, "OsuContextMenu").into_iter()
+        .find(|&m| h.tree.is_rooted_at(first, m)).unwrap();
+    let corner = h.tree.screen_space_draw_quad(menu).tl;
+    assert!((corner.x - at.x).abs() < 0.001 && (corner.y - at.y).abs() < 0.001, "menu at {corner:?}, press at {at:?}");
+}
+
+#[test]
 fn fading_rows_retire_once_and_cannot_open_a_stale_score_menu() {
     let Some(mut h) = host() else { return };
     let list = scores();

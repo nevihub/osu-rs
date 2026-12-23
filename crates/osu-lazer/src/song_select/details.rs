@@ -349,9 +349,10 @@ impl DetailsArea {
             input.set_handler(
                 row,
                 Box::new(move |tree, _ctx, ev| match &ev.kind {
-                    EventKind::MouseDown { button: MouseButton::Right, down_position } => {
-                        let at = down_position.unwrap_or_else(|| tree.screen_space_draw_quad(row).tl);
-                        *request.borrow_mut() = Some((score.clone(), at));
+                    EventKind::MouseDown { button: MouseButton::Right, .. } => {
+                        // lazer: ContextMenuContainer.cs ContextMenuContainer.OnMouseDown uses e.ScreenSpaceMousePosition.
+                        // A move or leave may already be queued by the time process() opens the menu.
+                        *request.borrow_mut() = Some((score.clone(), ev.mouse_position));
                         true
                     }
                     EventKind::Click { .. } => {
@@ -379,8 +380,7 @@ impl DetailsArea {
     }
 
     /// What the area does with the pointer between frames: a sort chosen in the header, a right click on a score, an item of the open menu.
-    /// `pointer` is the mouse in screen space.
-    pub fn process(&mut self, tree: &mut Tree, input: &mut InputManager, pointer: Option<Vec2>) {
+    pub fn process(&mut self, tree: &mut Tree, input: &mut InputManager) {
         if let Some(i) = self.dropdowns[0].take_changed()
             && let Some(m) = LeaderboardSortMode::ALL.get(i)
         {
@@ -399,11 +399,11 @@ impl DetailsArea {
             return;
         }
         let request = self.menu_request.borrow_mut().take();
-        if let Some((score, fallback)) = request {
+        if let Some((score, at)) = request {
             let (entries, actions) = score_menu(&score, &self.menu_caps);
             self.menu_actions = actions;
             self.menu_score = Some(score);
-            self.ctx_menu.show(tree, input, pointer.unwrap_or(fallback), &entries);
+            self.ctx_menu.show(tree, input, at, &entries);
         }
         if let Some(chosen) = self.ctx_menu.take_chosen()
             && let (Some(action), Some(score)) = (self.menu_actions.get(chosen).copied().flatten(), self.menu_score.clone())

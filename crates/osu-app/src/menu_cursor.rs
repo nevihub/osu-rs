@@ -8,6 +8,48 @@
 use osu_render::{Scene, UiQuad};
 use osu_ui::{Anchor, Kind, NodeId, Texture, Tree, Vec2};
 use std::cell::{Cell, RefCell};
+use winit::event::MouseButton;
+
+/// The cursor sits above every overlay. Track button edges once at the window,
+/// even when a different screen receives the release.
+#[derive(Default)]
+pub(crate) struct Taps {
+    held: Vec<MouseButton>,
+    path: std::cell::OnceCell<Option<std::path::PathBuf>>,
+}
+
+impl Taps {
+    pub fn clear(&mut self) {
+        self.held.clear();
+    }
+
+    // lazer: MenuCursorContainer.cs OnMouseDown / OnMouseUp
+    fn edge(&mut self, button: MouseButton, down: bool, visible: bool) -> Option<f64> {
+        match (down, self.held.iter().position(|b| *b == button)) {
+            (true, None) => {
+                self.held.push(button);
+                visible.then_some(1.0)
+            }
+            (false, Some(i)) => {
+                self.held.swap_remove(i);
+                (visible && self.held.is_empty()).then_some(0.8)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn button(&mut self, button: MouseButton, down: bool, visible: bool, engine: Option<&osu_audio::AudioEngine>) {
+        let Some(base) = self.edge(button, down, visible) else { return };
+        let Some(engine) = engine else { return };
+        let fraction = crate::hub::with(|h| h.seen_pointer()[0] / h.window_size[0].max(1.0));
+        let tap = osu_lazer::cursor::tap_sample(fraction, base);
+        // The audio engine caches UI samples by path. A device switch can replace the engine and its IDs.
+        let path = self.path.get_or_init(|| crate::skin::asset_dir().map(|dir| dir.join("Samples.UI.cursor-tap.wav")));
+        if let Some(path) = path && let Ok(id) = engine.load_ui_sample(path) {
+            engine.play_sample_pitched(id, tap.volume as f32, tap.balance as f32, tap.frequency as f32);
+        }
+    }
+}
 
 /// Window coordinates stay valid across screen scaling changes. Recompute the
 /// cursor's local position at draw time even when the mouse has not moved.
@@ -56,15 +98,19 @@ impl Sprite {
     }
 
     pub fn place(&mut self, tree: &mut Tree, now: f64, visible: bool) {
+        self.place_animated(tree, now, if visible { 1.0 } else { 0.0 }, 1.0);
+    }
+
+    pub(crate) fn place_animated(&mut self, tree: &mut Tree, now: f64, alpha: f32, scale_factor: f32) {
         if let Some(pos) = self.pointer {
             let local = osu_lazer::screen_fx::child_position_at(tree, self.content, pos);
             tree.set_position(self.node, local);
         }
         self.drag.tick(now);
         let scale = crate::settings::menu_cursor_size() * 0.15 * self.drag.press_scale();
-        tree.set_scale(self.node, Vec2::splat(scale));
-        let show = visible && self.pointer.is_some() && crate::screenshot::cursor_visible();
-        tree.set_alpha(self.node, if show { 1.0 } else { 0.0 });
+        tree.set_scale(self.node, Vec2::splat(scale * scale_factor));
+        let show = self.pointer.is_some() && crate::screenshot::cursor_visible();
+        tree.set_alpha(self.node, if show { alpha } else { 0.0 });
     }
 
     pub fn quad(&self, tree: &Tree) -> Option<UiQuad> {
@@ -132,6 +178,25 @@ mod tests {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
     use super::*;
     use osu_render::{Corners, RenderConfig, Renderer, UiTexture};
+
+    #[test]
+    fn tap_each_menu_press_and_only_the_last_release() {
+        use MouseButton::{Left, Right};
+        let mut taps = Taps::default();
+        assert_eq!(taps.edge(Left, true, true), Some(1.0));
+        assert_eq!(taps.edge(Right, true, true), Some(1.0));
+        assert_eq!(taps.edge(Left, false, true), None);
+        assert_eq!(taps.edge(Right, false, true), Some(0.8));
+        assert_eq!(taps.edge(Left, true, false), None, "gameplay");
+        assert_eq!(taps.edge(Left, false, false), None);
+        assert_eq!(taps.edge(Left, true, true), Some(1.0));
+        assert_eq!(taps.edge(Left, false, false), None, "click-to-resume target");
+        taps.edge(Right, true, true);
+        taps.clear();
+        assert_eq!(taps.edge(Right, false, true), None, "release after focus loss");
+        assert_eq!(taps.edge(Left, true, true), Some(1.0));
+        assert_eq!(taps.edge(Left, false, true), Some(0.8));
+    }
 
     fn square(x: f32, y: f32, s: f32, colour: [f32; 4]) -> UiQuad {
         UiQuad::new(UiTexture::White, Corners { tl: [x, y], tr: [x + s, y], bl: [x, y + s], br: [x + s, y + s] }, Corners::splat(colour))

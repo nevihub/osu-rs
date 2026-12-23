@@ -322,7 +322,7 @@ impl ScoreRecord {
 }
 
 /// Best first: higher score, then the earlier play (stable lists by score; the older of two equal scores stays on top).
-fn better(a: &ScoreRecord, b: &ScoreRecord) -> std::cmp::Ordering {
+pub(crate) fn better(a: &ScoreRecord, b: &ScoreRecord) -> std::cmp::Ordering {
     b.score.cmp(&a.score).then(a.date_ms.cmp(&b.date_ms))
 }
 
@@ -562,6 +562,20 @@ pub fn all_plays() -> Vec<(ScoreRecord, PlaySource)> {
     store().lock().map(|g| g.all_plays().into_iter().map(|p| (p.record.clone(), p.source)).collect()).unwrap_or_default()
 }
 
+/// lazer: SoloGameplayLeaderboardProvider.cs SoloGameplayLeaderboardProvider.LoadComplete
+/// Live gameplay only needs the three displayed numbers for each local pass.
+pub(crate) fn local_leaderboard(md5: &str) -> osu_lazer::hud::leaderboard::LocalScores {
+    let classic = crate::settings::classic_score();
+    let Ok(g) = store().lock() else { return Default::default() };
+    let mut rows: Vec<_> = g.for_map(md5, true).into_iter()
+        .map(|r| (r.display_score(classic) as i64, r.accuracy, r.max_combo as i32))
+        .collect();
+    if classic {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
+    }
+    rows.into()
+}
+
 /// The passed plays of a difficulty, best first (the results screen's other panels).
 pub fn records_for(md5: &str) -> Vec<ScoreRecord> {
     store().lock().map(|g| g.for_map(md5, true).into_iter().cloned().collect()).unwrap_or_default()
@@ -666,6 +680,18 @@ pub(crate) mod tests {
     }
     /// lazer: `GetBeatmapInfoGuidToTopRankMapping`: by total score (then date), the first play of each difficulty
     /// gives its rank - a lower score's better rank does not win, fails count, imported plays count.
+    #[test]
+    fn live_leaderboard_only_compares_passes_of_this_revision() {
+        let _guard = test_lock();
+        let best = sample("live-revision", 700_000, 2, true);
+        let next = sample("live-revision", 600_000, 1, true);
+        let expected = [&best, &next].map(|r| (r.display_score(crate::settings::classic_score()) as i64, r.accuracy, r.max_combo as i32));
+        import_lazer(vec![next, sample("other-md5", 990_000, 3, true), sample("live-revision", 870_000, 4, false), best]);
+        let actual = local_leaderboard("live-revision");
+        import_lazer(Vec::new());
+        assert_eq!(actual.as_ref(), &expected);
+    }
+
     #[test]
     fn top_ranks_follow_the_highest_score() {
         let mut s = ScoreStore::default();

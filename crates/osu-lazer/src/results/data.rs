@@ -13,7 +13,7 @@ use osu_judge::HitResult;
 /// lazer: ScoreRank. The order is the enum's (`F` is -1), `Ord` compares as lazer does.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum ScoreRank {
-    F,
+    F = -1,
     D,
     C,
     B,
@@ -25,6 +25,18 @@ pub enum ScoreRank {
 }
 
 impl ScoreRank {
+    /// The bundled fallback after the skin's own applause, if any.
+    // lazer: ResultsScreen.cs ResultsScreen.PlayApplause
+    pub fn applause_sample(self) -> &'static str {
+        match self {
+            Self::F | Self::D => "Results/applause-d",
+            Self::C => "Results/applause-c",
+            Self::B => "Results/applause-b",
+            Self::A => "Results/applause-a",
+            Self::S | Self::SH | Self::X | Self::XH => "Results/applause-s",
+        }
+    }
+
     /// `ScoreRank.ToString()`
     pub fn name(self) -> &'static str {
         match self {
@@ -124,6 +136,8 @@ pub struct BeatmapDisplay {
     pub artist_unicode: String,
     pub creator: String,
     pub difficulty_name: String,
+    /// Unmodified `BeatmapInfo.StarRating`, used by the ruleset icon in both panel sizes.
+    pub base_stars: f64,
     /// `StarDifficulty.Stars` the star display shows (the difficulty cache's value for the score's mods, or `BeatmapInfo.StarRating`)
     pub stars: f64,
     /// `BeatmapInfo.OnlineID` (the metadata link and the favourite button need an online beatmap)

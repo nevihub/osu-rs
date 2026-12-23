@@ -6,6 +6,17 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::Window;
 
+/// What the play asks of the event loop before it waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayWait {
+    /// The loop goes on: it sleeps until the time set, or looks again at once.
+    Sleep,
+    /// The frame is due. On Windows the caller draws it at once, elsewhere a redraw is requested.
+    DrawNow,
+    /// The play drew the frame itself: only what follows a frame is left to do.
+    Drawn,
+}
+
 /// How often an occluded window still ticks its update (judging sounds and clocks by audio time, the menu's
 /// preview and workers): slow enough to sleep through, frequent enough that nothing time-based goes stale.
 pub const OCCLUDED_TICK: Duration = Duration::from_millis(20);

@@ -13,12 +13,26 @@ type LastPlay = Option<(String, i64, Vec<HitEvent>)>;
 pub(super) struct MapSnapshot {
     bytes: Option<Arc<[u8]>>,
     md5: Option<String>,
+    ratings: Vec<(osu_pp::Mods, f64)>,
 }
 
 impl MapSnapshot {
     pub(super) fn new(bytes: Option<Arc<[u8]>>) -> Self {
         let md5 = bytes.as_deref().map(osu_core::golden::md5_hex);
-        Self { bytes, md5 }
+        Self { bytes, md5, ratings: Vec::new() }
+    }
+
+    // lazer: BeatmapDifficultyCache.cs GetDifficultyAsync. At most 20 comparisons
+    // share this map revision. Score, accuracy and date cannot change its rating.
+    fn stars_for(&mut self, record: &ScoreRecord, stored: f64) -> f64 {
+        let Some(bytes) = self.bytes_for(record) else { return stored };
+        let mods = lazer_flow::score_mods(record);
+        if let Some((_, stars)) = self.ratings.iter().find(|(m, _)| *m == mods) {
+            return *stars;
+        }
+        let Some(stars) = lazer_flow::star_rating(bytes, &mods) else { return stored };
+        self.ratings.push((mods, stars));
+        stars
     }
 
     fn bytes_for(&self, record: &ScoreRecord) -> Option<&[u8]> {
@@ -44,14 +58,28 @@ impl ReplaySnapshot {
     }
 }
 
+// lazer: SoloResultsScreen.cs SoloResultsScreen.FetchScores and ScoreInfoExtensions.OrderByTotalScore.
+// records_for returns local passes in descending score order, with earlier dates first on ties.
+// Include the played score once even when its save is pending or the replay was opened directly.
+pub(super) fn ranked(mut records: Vec<ScoreRecord>, played: &ScoreRecord) -> (i32, impl Iterator<Item = (i32, ScoreRecord)> + use<>) {
+    records.retain(|r| r.date_ms != played.date_ms);
+    let before = records.partition_point(|r| crate::scores::better(r, played).is_lt());
+    let others = records.into_iter().enumerate().map(move |(i, r)| {
+        let position = i as i32 + 1 + i32::from(i >= before);
+        (position, r)
+    });
+    (before as i32 + 1, others)
+}
+
 pub(super) struct Input {
     record: ScoreRecord,
+    position: i32,
     replay: Option<PathBuf>,
 }
 
 impl Input {
-    pub(super) fn read(record: ScoreRecord, path: Option<PathBuf>) -> Self {
-        Self { record, replay: path }
+    pub(super) fn read(record: ScoreRecord, position: i32, path: Option<PathBuf>) -> Self {
+        Self { record, position, replay: path }
     }
 }
 
@@ -135,7 +163,7 @@ pub(super) fn load_saved(lib: Arc<osu_library::Library>, selected: Option<osu_li
             let replay = crate::replays::path_of(&record).map(ReplaySnapshot::read);
             let mut misses = crate::miss_picker::MissPicker::default();
             let events = events_for(&record, od, Some(&bytes), replay.as_ref(), Some(&mut misses));
-            let handoff = ResultsHandoff { misses, record, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
+            let handoff = ResultsHandoff { misses, recording: None, record, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
             SavedScore { difficulty, handoff, events }
         }));
     })?;
@@ -161,6 +189,10 @@ pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, m
     // opening the results does not pay a full difficulty calculation on the frame thread
     let beatmap = beatmap.clone();
     let mut score = lazer_flow::results_score_in_mode(record, events, &beatmap, handoff.auto, handoff.auto, classic);
+    if let Some((name, date)) = &handoff.recording {
+        score.username.clone_from(name);
+        score.date = lazer_flow::local_date(*date);
+    }
     // the heatmap's radius is known at once; the chart's pp arrives later (`spawn_played_breakdown`), so it shows its spinner meanwhile
     if let Some(cs) = bytes.and_then(|b| lazer_flow::circle_size(record, b)) {
         score.circle_size = cs;
@@ -170,12 +202,9 @@ pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, m
 }
 
 /// lazer: `ExpandedPanelMiddleContent.load`'s `beatmapDifficultyCache.GetDifficultyAsync(...).GetResultSafely()` for the played score, on a
-/// worker thread: the panel shows the stored rating until the receiver has the modded one (`ResultsRun::set_stars`). `None` when the stored
-/// rating is already the answer (no mods, rate 1) or no thread could start. The receiver ends with the screen.
+/// worker thread: the panel shows the stored rating until the receiver has the local one (`ResultsRun::set_stars`).
+/// The receiver ends with the screen.
 pub(super) fn spawn_played_stars(record: ScoreRecord, map: Arc<[u8]>, stored: f64) -> Option<Receiver<f64>> {
-    if record.mods.is_empty() && (record.rate - 1.0).abs() < 1e-9 {
-        return None;
-    }
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("results-stars".into()).spawn(move || {
         let _ = tx.send(lazer_flow::stars_with_mods(&record, Some(&map), stored));
@@ -256,17 +285,19 @@ impl Worker {
 }
 
 impl Job {
-    fn run(self) {
+    fn run(mut self) {
         for (i, input) in self.inputs.into_iter().enumerate() {
             if self.cancelled.load(Ordering::Relaxed) {
                 break;
             }
             let record = &input.record;
+            let stars = self.map.stars_for(record, self.beatmap.stars);
             let bytes = self.map.bytes_for(record);
             let replay = input.replay.map(ReplaySnapshot::read);
             let events = hit_events(record, self.od, bytes, replay.as_ref());
-            let beatmap = BeatmapDisplay { stars: lazer_flow::stars_with_mods(record, bytes, self.beatmap.stars), ..self.beatmap.clone() };
+            let beatmap = BeatmapDisplay { stars, ..self.beatmap.clone() };
             let mut score = lazer_flow::results_score_in_mode(record, events, &beatmap, false, false, false);
+            score.position = Some(input.position);
             // Retain the four comparison charts previously calculated at screen open.
             if i < 4 {
                 add_breakdown(&mut score, record, bytes);
@@ -306,9 +337,62 @@ mod tests {
     const OSU: &[u8] = include_bytes!("../../../../reference/maps/long_hard.osu");
 
     #[test]
+    fn repeated_scores_share_only_the_same_revision_mods_and_rate() {
+        let mut map = MapSnapshot::new(Some(Arc::from(OSU)));
+        let mut row = sample(&osu_core::golden::md5_hex(OSU), 800_000, 1, true);
+        row.mods.clear();
+        row.rate = 1.0;
+        let expected = osu_pp::stars(OSU, &osu_pp::Mods::NOMOD).unwrap();
+        for date in 1..=20 {
+            row.date_ms = date;
+            row.score += 1;
+            assert_eq!(map.stars_for(&row, 0.0), expected);
+        }
+        assert_eq!(map.ratings.len(), 1);
+        row.rate = 1.25;
+        assert_ne!(map.stars_for(&row, 0.0), expected);
+        row.mods.push("HR".into());
+        assert_eq!(map.stars_for(&row, 0.0), lazer_flow::stars_with_mods(&row, Some(OSU), 0.0));
+        assert_eq!(map.ratings.len(), 3);
+        row.md5 = "a different revision".into();
+        assert_eq!(map.stars_for(&row, 4.0), 4.0);
+    }
+
+    #[test]
+    fn results_rank_includes_the_current_play_once_even_before_it_is_saved() {
+        let played = sample("map", 700_000, 3, true);
+        for saved in [false, true] {
+            let mut records = vec![sample("map", 800_000, 1, true), sample("map", 700_000, 2, true)];
+            if saved {
+                records.push(played.clone());
+            }
+            records.push(sample("map", 700_000, 4, true));
+            let (position, others) = ranked(records, &played);
+            assert_eq!(position, 3);
+            assert_eq!(others.map(|(rank, r)| (rank, r.date_ms)).collect::<Vec<_>>(), [(1, 1), (2, 2), (4, 4)]);
+        }
+        let (position, mut others) = ranked(vec![sample("map", 652_706, 1, true)], &played);
+        assert_eq!(position, 1);
+        assert_eq!(others.next().unwrap().0, 2);
+    }
+
+    #[test]
+    fn results_keep_the_hud_name_without_replacing_a_recorded_player() {
+        let mut handoff = ResultsHandoff { misses: Default::default(), recording: None, record: sample("map", 900_000, 1, true), map_bytes: None, hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let snapshot = MapSnapshot::new(None);
+        let name = |h: &ResultsHandoff| played_score(h, &BeatmapDisplay::default(), &snapshot, false, None, h.recording.is_some(), &mut None).username;
+        assert_eq!(name(&handoff), crate::lazer_hud::GUEST);
+        handoff.auto = true;
+        assert_eq!(name(&handoff), "Autoplay");
+        handoff.auto = false;
+        handoff.recording = Some(("Player".into(), 1));
+        assert_eq!(name(&handoff), "Player");
+    }
+
+    #[test]
     fn late_results_can_use_either_score_scale_until_the_screen_leaves() {
         let record = sample("map", 900_000, 1, true);
-        let handoff = ResultsHandoff { misses: Default::default(), record: record.clone(), map_bytes: None, hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record: record.clone(), map_bytes: None, hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
         let mut last_play = None;
         let beatmap = BeatmapDisplay::default();
         let played = played_score(&handoff, &beatmap, &MapSnapshot::new(None), false, None, false, &mut last_play);
@@ -336,7 +420,7 @@ mod tests {
         std::fs::write(&path, OSU).unwrap();
         let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
         let record = sample(&osu_core::golden::md5_hex(&bytes), 900_000, 1, true);
-        let handoff = ResultsHandoff { misses: Default::default(), record, map_bytes: Some(bytes), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record, map_bytes: Some(bytes), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
         std::fs::write(&path, b"changed").unwrap();
 
         let beatmap = BeatmapDisplay::default();
@@ -395,7 +479,7 @@ mod tests {
             records.push((record, file));
         }
         let (record, replay) = records.remove(0);
-        let handoff = ResultsHandoff { misses: Default::default(), record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
 
         let started = Instant::now();
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
@@ -421,7 +505,7 @@ mod tests {
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
         let mut last_play = None;
         let played = played_score(&handoff, &beatmap, &snapshot, false, Some(events), false, &mut last_play);
-        let inputs = records.into_iter().map(|(record, path)| Input::read(record, Some(path))).collect();
+        let inputs = records.into_iter().enumerate().map(|(i, (record, path))| Input::read(record, i as i32 + 1, Some(path))).collect();
         let mut worker = Worker::default();
         let load = worker.start(snapshot, beatmap, od, inputs).unwrap();
         let open = started.elapsed();
@@ -464,7 +548,7 @@ mod tests {
         record.hit_errors.clear();
         record.hit_results.clear();
         let beatmap = BeatmapDisplay { stars: 4.0, ..BeatmapDisplay::default() };
-        let handoff = ResultsHandoff { misses: Default::default(), record: record.clone(), map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record: record.clone(), map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
         let t = Instant::now();
         let played = played_score(&handoff, &beatmap, &snapshot, false, None, false, &mut None);
@@ -477,10 +561,11 @@ mod tests {
         assert_eq!(arrived, lazer_flow::stars_with_mods(&record, Some(OSU), 4.0), "the same value as the synchronous calculation");
         assert!(arrived > 4.0, "DT is harder than the stored rating: {arrived}");
         println!("results open (DT play): played_score {open_ms:.2} ms on this thread, modded stars {arrived:.4} after {bg_ms:.2} ms in the background");
-        // no mods: the stored rating is already the answer, no thread, no waiting
+        // NoMod can have an old library rating too.
         let mut nomod = record;
         nomod.mods.clear();
         nomod.rate = 1.0;
-        assert!(spawn_played_stars(nomod, Arc::from(OSU), 4.0).is_none());
+        let rx = spawn_played_stars(nomod, Arc::from(OSU), 4.0).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), osu_pp::stars(OSU, &osu_pp::Mods::NOMOD).unwrap());
     }
 }

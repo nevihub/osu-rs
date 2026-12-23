@@ -195,6 +195,52 @@ fn ours_score_counter(classic: bool, total: i64, classic_score: i64) -> Option<(
     hud.argon_score_text(&tree)
 }
 
+/// The counter is driven with the target that lazer's ScoreProcessor supplied on *each* update.
+/// This isolates its timing and rounding from the judge and from how often a recorder sampled the screen.
+/// lazer: LegacyScoreCounter.cs LegacyScoreCounter, RollingCounter.cs RollingCounter.TransformCount
+#[test]
+fn legacy_hddt_score_roll_matches_every_oracle_frame() {
+    use osu_lazer::hud::fonts::CounterFonts;
+    use osu_lazer::hud::{legacy, overlay, Hud, HudFrame, HudSkin, HudState};
+    let path = root().join("reference/golden/score-display/legacy-hddt.json");
+    let assets = root().join(".assets/lazer");
+    let dir = root().join(".assets/lazer-classic");
+    if !path.exists() || !dir.exists() || !assets.exists() {
+        skipped!("legacy-hddt.json or the extracted HUD assets are missing");
+        return;
+    }
+    let g: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let frames = g["snapshots"].as_array().unwrap();
+    assert_eq!(frames.len(), 1501);
+    let mut tree = Tree::new();
+    tree.set_fonts(osu_lazer::results::slice::try_load_results_fonts(&assets).unwrap());
+    let fonts = CounterFonts::load(&assets).unwrap();
+    let stores = osu_lazer::hud::counter_text::CounterStores { text: tree.add_font_store(fonts.text), wireframes: tree.add_font_store(fonts.wireframes) };
+    let r = tree.root();
+    tree.set_size(r, v2(1366.0, 768.0));
+    let clock = tree.add_clock(0.0);
+    let legacy = legacy::LegacyHudSkin::load(&mut tree, &legacy::FolderSkin::new(dir), "classic").unwrap();
+    let mut hud = Hud::new(&mut tree, r, overlay::HudConfig {
+        skin: HudSkin::Legacy, setup: HudSetup::default(), counter_stores: stores, textures: HudTextures::load(&assets),
+        clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: Some(legacy),
+    });
+    hud.set_playback_rate(1.5);
+    let score = (0..tree.node_count() as u32).map(NodeId).find(|&id| tree.node(id).type_name == Some("LegacyScoreCounter")).unwrap();
+    let digits = tree.node(score).children[0];
+    for (i, snapshot) in frames.iter().enumerate() {
+        let counter = &snapshot["player"]["score_counter"];
+        let host = snapshot["host_time"].as_f64().unwrap();
+        assert_eq!(host, 4000.0 + i as f64 * 4.0);
+        let time = snapshot["gameplay_time"].as_f64().unwrap();
+        let state = HudState { total_score: counter["current"].as_i64().unwrap(), ..HudState::default() };
+        tree.set_clock_time(clock, time);
+        hud.frame_with_host_time(&mut tree, &HudFrame { time, state, cursor: Vec2::ZERO, judgements: &[] }, Some(host));
+        assert_eq!(tree.time_of(score), host);
+        let expected = counter["displayed"].as_i64().unwrap();
+        assert_eq!(tree.node(digits).text.as_ref().unwrap().text, format!("{expected:06}"), "host {host}, map {time}");
+    }
+}
+
 /// The gameplay time of the score-display goldens' last snapshot: host 30000 ms minus the player load offset
 /// (the probe's host-to-gameplay shift; at gameplay 29744 the judge golden's last applied judgement is the one
 /// whose total/classic are the counter's settled 189168/388743).

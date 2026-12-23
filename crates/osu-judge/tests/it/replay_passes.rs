@@ -1,5 +1,6 @@
 //! `ReplayPasses` (the pass iterator with a host step) against the copy of the pass generation that `osu-lazer/src/playfield/replay.rs`
 //! carried (kept here as `Old*`, times only), and against `run_replay` at the default step.
+//! Both time models apply the platform offset after interpolation, as in lazer's FramedBeatmapClock.
 
 use osu_core::{load_playable, Mods};
 use osu_judge::{golden, run_replay, ReferenceClock, ReplayFrame, ReplayPasses, HOST_STEP_MS, SIXTY_FRAME_TIME};
@@ -29,10 +30,11 @@ impl OldClock {
         } else {
             self.time += self.step;
         }
-        if self.source.is_none() && self.time >= 16.0 {
+        // lazer: DecouplingFramedClock.ProcessFrame hands over at raw track time zero.
+        if self.source.is_none() && self.time >= 0.0 {
             self.source = Some(self.time - self.step);
         }
-        self.time
+        self.time + 15.0
     }
 }
 
@@ -103,7 +105,7 @@ fn load(name: &str) -> (Arc<osu_core::PlayableBeatmap>, Vec<ReplayFrame>) {
 }
 
 #[test]
-fn four_ms_passes_equal_the_old_copy_in_osu_lazer() {
+fn four_ms_passes_equal_the_playfield_driver_with_offset_after_interpolation() {
     for name in ["linear", "repeat_sliders"] {
         let (map, frames) = load(name);
         let first = &map.objects[0];
@@ -111,7 +113,7 @@ fn four_ms_passes_equal_the_old_copy_in_osu_lazer() {
             frames: frames.clone(),
             index: -1,
             current: f64::NEG_INFINITY,
-            clock: OldClock { step: 4.0, time: (first.start_time - 2000.0).min(0.0), started: false, source: None },
+            clock: OldClock { step: 4.0, time: (first.start_time - 2000.0).min(0.0) - 15.0, started: false, source: None },
             gameplay_start: first.start_time - 2000.0,
             reference: 0.0,
             manual: 0.0,
@@ -144,7 +146,7 @@ fn default_step_passes_equal_run_replay() {
 /// The derived hand-over at rate 1 and a 16 ms host step: the decoupled time (the final time minus the
 /// 15 ms platform offset at rate 1) reaches 0, so the source starts at the first pass at or after 15 ms.
 fn counting_clock(first: f64, n: usize) -> Vec<f64> {
-    let (mut time, mut source) = ((first - 2000.0).min(0.0), None::<f64>);
+    let (mut time, mut source) = ((first - 2000.0).min(0.0) - 15.0, None::<f64>);
     let mut out = Vec::new();
     for i in 0..n {
         if i > 0 {
@@ -157,23 +159,23 @@ fn counting_clock(first: f64, n: usize) -> Vec<f64> {
                 time += 16.0;
             }
         }
-        if source.is_none() && time >= 15.0 {
+        if source.is_none() && time >= 0.0 {
             source = Some(time - 16.0);
         }
-        out.push(time);
+        out.push(time + 15.0);
     }
     out
 }
 
 #[test]
-fn the_hand_over_rule_keeps_the_16_ms_clock_unchanged() {
+fn the_16_ms_clock_hands_over_on_the_first_non_negative_track_time() {
     for k in 0..400 {
         let first = 1000.0 + k as f64 * 7.3;
         let mut c = ReferenceClock::new(first);
         let new: Vec<f64> = (0..300).map(|_| c.next_time()).collect();
         assert_eq!(new, counting_clock(first, 300), "first object at {first}");
     }
-    for first in [0.0, 16.0, 1984.0, 2000.0, 2016.0, 2015.5] {
+    for first in [0.0, 16.0, 173.0, 1984.0, 2000.0, 2016.0, 2015.5] {
         let mut c = ReferenceClock::new(first);
         let new: Vec<f64> = (0..300).map(|_| c.next_time()).collect();
         assert_eq!(new, counting_clock(first, 300), "first object at {first}");

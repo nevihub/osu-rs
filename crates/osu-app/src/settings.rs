@@ -511,7 +511,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
+        let mut s = Self {
             offset_ms: 0.0,
             // lazer: OsuGame.GetFrameworkConfigDefaults overrides the framework's VolumeUniversal, VolumeMusic and
             // VolumeEffect defaults (1.0 in FrameworkConfigManager) with 0.6; OsuConfigManager defaults HitsoundVolume to 0.6.
@@ -622,7 +622,18 @@ impl Default for Settings {
             fullscreen_size: [9999, 9999],
             watch_replays: None,
             replay_hit_error_readout: true,
+        };
+        if crate::edition::pure() {
+            // lazer: FrameworkConfigManager.cs FrameworkConfigManager.InitialiseDefaults
+            s.frame_limit = FrameLimit::Limit2x;
+            s.display = DisplayMode::Windowed;
+            // lazer: OsuConfigManager.cs OsuConfigManager.InitialiseDefaults
+            s.dim = 0.7;
+            s.hit_lighting = true;
+            s.key_overlay = false;
         }
+        crate::edition::constrain(&mut s);
+        s
     }
 }
 
@@ -1018,6 +1029,7 @@ impl Settings {
             s.watch_replays = k.as_str().filter(|n| !n.is_empty()).map(str::to_string);
         }
         s.replay_hit_error_readout = flag("replay_hit_error_readout").unwrap_or(s.replay_hit_error_readout);
+        crate::edition::constrain(&mut s);
         s
     }
 
@@ -1075,23 +1087,68 @@ fn lazer_skin_name(dir: &Path) -> Option<String> {
 /// Our settings with the values lazer has for them. Reads only these keys: `VolumeUniversal`, `VolumeMusic`,
 /// `VolumeEffect`, `HitsoundVolume` (through [`AudioSettings`]), `FrameSync`, `WindowMode` (framework.ini),
 /// `AudioOffset`, `GameplayCursorSize`, `DimLevel`, `HitLighting`, `LightenDuringBreaks`, `GameplayDisableWinKey`,
-/// `ConfineMouseMode` (game.ini) and the selected skin's name.
+/// `ConfineMouseMode` (game.ini) and the selected skin's name. Pure also imports gameplay
+/// preferences and the mouse handler once. Later launches use the player's own saved choices.
 pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
+    // lazer: OsuConfigManager.cs OsuConfigManager.InitialiseDefaults
+    let mut d = Settings::default();
+    let play_flags = [
+        ("MouseDisableButtons", &mut d.disable_mouse_buttons),
+        ("MouseDisableWheel", &mut d.mouse_disable_wheel),
+        ("AutoCursorSize", &mut d.auto_cursor_size),
+        ("CursorRotation", &mut d.cursor_rotation),
+        ("BeatmapSkins", &mut d.beatmap_skins),
+        ("BeatmapColours", &mut d.beatmap_colours),
+        ("FadePlayfieldWhenHealthLow", &mut d.fade_playfield),
+        ("KeyOverlay", &mut d.key_overlay),
+        ("GameplayLeaderboard", &mut d.gameplay_leaderboard),
+        ("IncreaseFirstObjectVisibility", &mut d.first_object_vis),
+        ("AlwaysRequireHoldingForPause", &mut d.require_hold),
+        ("ReplaySettingsOverlay", &mut d.replay_overlay),
+    ];
     // game.ini holds a login token: only the keys below are streamed out of it (osu-library's allowlisted reader), never the file
     let mut framework_keys = AudioSettings::FRAMEWORK_KEYS.to_vec();
     framework_keys.extend(["FrameSync", "WindowMode", "WindowedSize", "SizeFullscreen", "HardwareVideoDecoder"]);
     let mut game_keys = AudioSettings::GAME_KEYS.to_vec();
+    if crate::edition::pure() {
+        game_keys.extend(play_flags.iter().map(|(key, _)| *key));
+        game_keys.extend(["MenuCursorSize", "UIHoldActivationDelay"]);
+    }
     game_keys.extend(["VolumeInactive", "AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay", "GameplayDisableWinKey", "ConfineMouseMode", "MenuTips"]);
     let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
     let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
-    // a volume lazer's files do not name keeps our default, lazer's own (`OsuGame.GetFrameworkConfigDefaults`: 0.6),
-    // not `AudioSettings`' framework-only fallback of 1.0
-    let d = Settings::default();
+    if crate::edition::pure() {
+        for (key, target) in play_flags {
+            if let Some(value) = ini_value(&game, key)
+                && let Ok(flag) = value.to_ascii_lowercase().parse::<bool>()
+            {
+                *target = flag;
+            }
+        }
+        // lazer: MouseHandler.cs MouseHandler.UseRelativeMode / Sensitivity
+        if let Ok(bytes) = std::fs::read(dir.join("input.json"))
+            && let Ok(input) = serde_json::from_slice::<Value>(&bytes)
+            && let Some(handlers) = input["InputHandlers"].as_array()
+            && let Some(mouse) = handlers.iter().find(|h| h["Description"] == "Mouse")
+        {
+            d.raw_input = mouse["UseRelativeMode"].as_bool().unwrap_or(d.raw_input);
+            if let Some(v) = mouse["Sensitivity"].as_f64() {
+                d.sensitivity = clamp(v, 0.1, 10.0);
+            }
+        }
+    }
+    // Missing volumes keep OsuGame.GetFrameworkConfigDefaults (0.6).
     let master = if ini_value(&framework, "VolumeUniversal").is_some() { a.master } else { d.master };
     let music = if ini_value(&framework, "VolumeMusic").is_some() { a.music } else { d.music };
     let mut s = Settings { master, music, hitsound: a.hitsound, skin, ..d };
     let num = |t: &str, k: &str| ini_value(t, k).and_then(|v| v.parse::<f64>().ok());
+    if let Some(x) = num(&game, "MenuCursorSize").filter(|x| x.is_finite()) {
+        s.menu_cursor_size = clamp(x, 0.5, 2.0) as f32;
+    }
+    if let Some(x) = num(&game, "UIHoldActivationDelay").filter(|x| x.is_finite()) {
+        s.hold_delay = clamp(x, 0.0, 500.0);
+    }
     if let Some(x) = num(&game, "VolumeInactive").filter(|x| x.is_finite()) {
         s.inactive_volume = clamp(x, 0.0, 1.0);
     }
@@ -1175,7 +1232,7 @@ pub fn file_path() -> Option<PathBuf> {
     if let Some(p) = SETTINGS_FILE_FOR_TESTS.lock().expect("settings file lock").clone() {
         return Some(p);
     }
-    if let Some(p) = std::env::var_os("OSU_RS_SETTINGS") {
+    if !crate::edition::pure() && let Some(p) = std::env::var_os("OSU_RS_SETTINGS") {
         return Some(PathBuf::from(p));
     }
     // Test and example builds (cargo puts them in `deps` and `examples`) never use the player's file: a test that
@@ -1248,6 +1305,7 @@ fn preserve_bad_file(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
 pub fn load_from(path: &Path, lazer_dir: Option<&Path>, stable_cfg: Option<&Path>) -> Settings {
     // Set when unreadable data is at `path` and could not be preserved aside: the seeded settings below are
     // then kept in memory only, and `path` is not written.
+    let stable_cfg = stable_cfg.filter(|_| !crate::edition::pure());
     let mut leave_alone = false;
     match std::fs::read(path) {
         Ok(bytes) => {
@@ -1571,6 +1629,7 @@ pub fn save_now() {
 pub fn update_live(f: impl FnOnce(&mut Settings)) -> Settings {
     let mut g = cell().lock().expect("settings lock");
     f(&mut g);
+    crate::edition::constrain(&mut g);
     publish(&g);
     // lazer: ScalingContainer animates a changed UIScale (500 ms OutQuart)
     osu_lazer::ui_scale::set_animated(g.ui_scale);

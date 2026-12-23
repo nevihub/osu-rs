@@ -286,9 +286,9 @@ impl Cursor {
 
     /// lazer: OsuCursor `cursorScale.BindValueChanged` (`cursorScaleContainer.Scale`) and OsuCursorContainer.updateTrailScale
     /// (`CursorTrail.CursorScale`). `scale` is `OsuCursor.CalculateCursorScale`; call it only when it changed.
-    pub fn set_scale(&mut self, tree: &mut Tree, scale: f32) {
+    pub fn set_scale(&mut self, tree: &mut Tree, scale: f32, user_size: f32) {
         tree.set_scale(self.scale_container, v2(scale, scale));
-        self.trail.set_cursor_scale(v2(scale, scale));
+        self.trail.set_cursor_scale(v2(scale, scale), user_size);
         self.ripples.set_cursor_scale(scale);
     }
 

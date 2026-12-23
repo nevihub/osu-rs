@@ -137,7 +137,7 @@ impl CountTransform {
 
 /// `LegacyDefaultComboCounter`: the "103x" counter with a pop-out of the new count and a small bump of the displayed one.
 ///
-/// A combo that changes by more than one between two frames is handled as one change (lazer runs the handler once per judgement).
+/// The HUD calls `update` once per judgement, as lazer runs the handler.
 pub struct LegacyComboCounter {
     pub root: NodeId,
     counter_container: NodeId,

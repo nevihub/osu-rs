@@ -600,7 +600,7 @@ pub fn demo_profile(total_pp: f64) -> Profile {
 #[doc(hidden)]
 pub fn demo_page(scene: &mut Scene, window: (u32, u32), render: &mut dyn FnMut(&Scene)) {
     let size = [window.0 as f32, window.1 as f32];
-    crate::lazer_toolbar::set_wanted(true, size);
+    crate::lazer_toolbar::set_wanted(true, false, size);
     if !toggle(size, None) {
         return;
     }

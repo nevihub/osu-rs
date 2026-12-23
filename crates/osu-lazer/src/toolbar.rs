@@ -10,8 +10,8 @@
 //! lazer: osu.Game/Graphics/UserInterface/HotkeyDisplay.cs HotkeyDisplay (the tooltip's hotkey), osu.Game/Graphics/Containers/ConstrainedIconContainer.cs
 //!
 //! osu-rs has no online features: with `ToolbarOptions::grey_offline` the buttons that lead to them (news, wiki, rankings, beatmap
-//! listing, chat, social, music) are drawn dimmed and do nothing when clicked; the oracle compare runs without it. The
-//! changelog, user and notification buttons are osu-rs's own in that mode (undimmed, their clicks report events; the user button opens the local profile page); without it the changelog
+//! listing, chat, social, music) keep their artwork and explain unavailable actions on hover; the oracle compare runs without it. The
+//! changelog, user and notification buttons are osu-rs's own in that mode (their clicks report events; the user button opens the local profile page); without it the changelog
 //! button keeps lazer's text and does nothing, as the oracle runs it.
 //!
 //! shortcut: `HotkeyDisplay` shows fixed default key names (lazer reads the bindings from its realm), `ToolbarGlobalAction` hotkeys are not
@@ -98,6 +98,9 @@ pub enum ToolbarEvent {
     ClockMode(ClockDisplayMode),
 }
 
+/// Additional badges in the desktop toolbar, in lazer's ruleset order. Gameplay remains osu! only.
+pub const OTHER_RULESETS: [(&str, &str); 3] = [("RulesetTaiko", "osu!taiko"), ("RulesetCatch", "osu!catch"), ("RulesetMania", "osu!mania")];
+
 pub struct ToolbarGlyphs {
     pub home: Option<Texture>,
     pub settings: Option<Texture>,
@@ -142,7 +145,7 @@ impl ToolbarGlyphs {
 pub struct ToolbarOptions {
     pub glyphs: ToolbarGlyphs,
     pub playback: LastHoverPlayback,
-    /// Dim the buttons that lead to online features and make them do nothing.
+    /// Keep unavailable online actions disabled and explain them on hover.
     pub grey_offline: bool,
     pub prefer_24_hour: bool,
     pub display_mode: ClockDisplayMode,
@@ -190,10 +193,24 @@ struct Shared {
     gradient_hover: Cell<bool>,
 }
 
+/// lazer: ToolbarNotificationButton.cs CountCircle
+struct CountCircle {
+    root: NodeId,
+    circle: NodeId,
+    text: NodeId,
+    count: usize,
+}
+
 /// lazer: Toolbar (a `VisibilityContainer`)
 pub struct Toolbar {
     pub root: NodeId,
     gradient: NodeId,
+    selector: NodeId,
+    ruleset_locked: bool,
+    notification_content: NodeId,
+    notification_background: Option<NodeId>,
+    notification_open: bool,
+    notification_count: Option<CountCircle>,
     shared: Rc<Shared>,
     buttons: Vec<Button>,
     settings_background: Option<NodeId>,
@@ -202,7 +219,7 @@ pub struct Toolbar {
     /// osu-rs: the user button's overlay-open background (lit while the local profile page shows)
     profile_background: Option<NodeId>,
     /// osu-rs: the beatmap listing button's enabled flag and its content (greyed while the downloads setting is off)
-    listing: Option<(Rc<Cell<bool>>, NodeId)>,
+    listing: Option<Rc<Cell<bool>>>,
     icons: Vec<(NodeId, NodeId)>,
     clock: ClockParts,
     music_bar: Option<NodeId>,
@@ -243,6 +260,10 @@ fn circle(tree: &mut Tree, parent: NodeId, circulars: &mut Vec<NodeId>) -> NodeI
 impl Toolbar {
     /// `new Toolbar` loaded under `parent` (lazer: Toolbar.load). The toolbar starts hidden above the screen; call [`show`](Self::show).
     pub fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, opts: ToolbarOptions) -> Toolbar {
+        Self::with_badges(tree, input, parent, opts, &[])
+    }
+
+    pub fn with_badges(tree: &mut Tree, input: &mut InputManager, parent: NodeId, opts: ToolbarOptions, badges: &[(&'static str, Texture)]) -> Toolbar {
         let shared = Rc::new(Shared { events: RefCell::new(Vec::new()), gradient_hover: Cell::new(false) });
         let root = composite(tree, parent, "Toolbar");
         tree.set_relative_size_axes(root, Axes::X);
@@ -272,6 +293,12 @@ impl Toolbar {
         let mut me = Toolbar {
             root,
             gradient,
+            selector: root,
+            ruleset_locked: false,
+            notification_content: root,
+            notification_background: None,
+            notification_open: false,
+            notification_count: None,
             shared: shared.clone(),
             buttons: Vec::new(),
             settings_background: None,
@@ -335,6 +362,7 @@ impl Toolbar {
         tree.set_relative_size_axes(scroll_content, Axes::Y);
         tree.set_height(scroll_content, 1.0);
         let selector = composite(tree, scroll_content, "ToolbarRulesetSelector");
+        me.selector = selector;
         tree.set_relative_size_axes(selector, Axes::Y);
         tree.set_height(selector, 1.0);
         tree.set_auto_size_axes(selector, Axes::X);
@@ -365,6 +393,15 @@ impl Toolbar {
         tree.set_relative_size_axes(tab, Axes::Y);
         tree.set_height(tab, 1.0);
         me.add_button_in(tree, input, tab, spec("RulesetButton", g.ruleset_osu.clone(), "osu!", "play some osu!", None, false, 1.0, false, false), &playback, false, false, Some(ruleset_padding()), false);
+        // lazer: ToolbarRulesetSelector. These tabs explain their availability on hover.
+        for &(name, ref glyph) in badges {
+            let tab = composite(tree, tabs, "ToolbarRulesetTabButton");
+            tree.set_auto_size_axes(tab, Axes::X);
+            tree.set_relative_size_axes(tab, Axes::Y);
+            tree.set_height(tab, 1.0);
+            let badge = spec("InactiveRulesetButton", Some(glyph.clone()), name, "Unavailable in osu-rs", None, false, 1.0, false, true);
+            me.add_button_in(tree, input, tab, badge, &playback, true, false, Some(ruleset_padding()), false);
+        }
         let line = tree.add(selector, Kind::Container);
         tree.set_size(line, v2(HEIGHT, 3.0));
         tree.set_anchor(line, Anchor::BOTTOM_LEFT);
@@ -533,7 +570,8 @@ impl Toolbar {
         tree.set_auto_size_axes(sub, Axes::BOTH);
         at(tree, sub, anchor);
         tree.set_direction(sub, FillDirection::Horizontal);
-        osu_text(tree, sub, spec.description, osu_ui::OsuFont::default_font());
+        let description = if !enabled.get() && spec.type_name != "ToolbarBeatmapListingButton" { "Unavailable in osu-rs" } else { spec.description };
+        osu_text(tree, sub, description, osu_ui::OsuFont::default_font());
         if let Some(h) = spec.hotkey {
             hotkey_display(tree, sub, h);
         }
@@ -547,7 +585,7 @@ impl Toolbar {
         // the changelog click is reported only on the grey-offline toolbar, which passes `offline_works = grey` for it
         let changelog_live = is_changelog && offline_works;
         if is_listing {
-            self.listing = Some((enabled.clone(), flow));
+            self.listing = Some(enabled.clone());
         }
         let en = enabled.clone();
         input.set_handler(
@@ -594,9 +632,9 @@ impl Toolbar {
                 _ => false,
             }),
         );
-        if !enabled.get() {
-            // osu-rs has no feature behind it: dimmed
-            tree.set_alpha(flow, 0.35);
+        if is_notif {
+            self.notification_content = content;
+            self.notification_background = state_background;
         }
         self.buttons.push(Button { root, state_background });
         button_content
@@ -890,13 +928,68 @@ impl Toolbar {
         }
     }
 
-    /// osu-rs: the beatmap listing button works (not greyed) while the beatmap listing is available.
-    pub fn set_listing_enabled(&self, tree: &mut Tree, enabled: bool) {
-        if let Some((cell, flow)) = &self.listing
-            && cell.get() != enabled
-        {
+    // lazer: ToolbarRulesetSelector.cs ToolbarRulesetSelector.currentDisabledChanged
+    pub fn set_ruleset_locked(&mut self, tree: &mut Tree, locked: bool) {
+        if self.ruleset_locked == locked {
+            return;
+        }
+        self.ruleset_locked = locked;
+        tree.set_input(self.selector, InputProps { propagate_input: !locked, ..InputProps::DEFAULT });
+        let colour = if locked { gray_byte(128.0) } else { Color4::WHITE };
+        tree.apply_op(self.selector, Op::FadeColour { colour: col(colour), duration: 300.0, easing: Easing::None });
+    }
+
+    // lazer: ToolbarOverlayToggleButton.cs ToolbarOverlayToggleButton.stateChanged
+    pub fn set_notifications_open(&mut self, tree: &mut Tree, open: bool) {
+        if self.notification_open != open {
+            self.notification_open = open;
+            if let Some(bg) = self.notification_background {
+                tree.apply_op(bg, Op::FadeTo { alpha: if open { 1.0 } else { 0.0 }, duration: 200.0, easing: Easing::OutQuint });
+            }
+        }
+    }
+
+    // lazer: ToolbarNotificationButton.cs ToolbarNotificationButton.load and CountCircle.Count
+    pub fn set_unread_count(&mut self, tree: &mut Tree, count: usize) {
+        if self.notification_count.as_ref().map_or(0, |c| c.count) == count {
+            return;
+        }
+        let badge = self.notification_count.get_or_insert_with(|| {
+            let root = composite(tree, self.notification_content, "CountCircle");
+            tree.set_relative_position_axes(root, Axes::BOTH);
+            tree.set_position(root, v2(0.7, 0.25));
+            tree.set_origin(root, Anchor::CENTRE);
+            tree.set_height(root, 16.0);
+            tree.set_auto_size_axes(root, Axes::X);
+            tree.set_alpha(root, 0.0);
+            let circle = circle(tree, root, &mut self.circulars);
+            tree.set_relative_size_axes(circle, Axes::BOTH);
+            tree.set_colour(circle, col(from_hex("ff0000")));
+            let text = osu_text(tree, root, "", font(Typeface::Torus, 14.0, FontWeight::Bold));
+            at(tree, text, Anchor::CENTRE);
+            tree.set_y(text, -1.0);
+            tree.set_padding(text, MarginPadding::all(5.0));
+            tree.set_use_full_glyph_height(text, true);
+            CountCircle { root, circle, text, count: 0 }
+        });
+        if count == 0 {
+            tree.apply_op(badge.root, Op::FadeOut { duration: 200.0, easing: Easing::OutQuint });
+        } else {
+            if count > badge.count {
+                tree.apply_op(badge.circle, Op::FlashColour { colour: col(Color4::WHITE), duration: 600.0, easing: Easing::OutQuint });
+                let seq = tree.apply_op(badge.root, Op::ScaleTo { scale: v2(1.1, 1.1), duration: 0.0, easing: Easing::None });
+                tree.seq_append_op(seq, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 600.0, easing: Easing::OutElastic });
+            }
+            tree.set_text_fmt(badge.text, format_args!("{}", crate::hud::util::Thousands(count as i64)));
+            tree.apply_op(badge.root, Op::FadeIn { duration: 200.0, easing: Easing::OutQuint });
+        }
+        badge.count = count;
+    }
+
+    /// osu-rs: only enable the beatmap listing action while downloads are available.
+    pub fn set_listing_enabled(&self, _tree: &mut Tree, enabled: bool) {
+        if let Some(cell) = &self.listing {
             cell.set(enabled);
-            tree.set_alpha(*flow, if enabled { 1.0 } else { 0.35 });
         }
     }
 
@@ -1015,4 +1108,50 @@ fn hotkey_display(tree: &mut Tree, parent: NodeId, keys: &str) {
     let t = osu_text(tree, hb, keys, font(Typeface::Torus, 12.0, FontWeight::Bold));
     tree.set_margin(t, pad(5.0, 0.0, 5.0, 1.0));
     tree.set_colour(t, col(from_hex("aaaaaa")));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_locks_the_whole_selector_and_fades_the_actual_unread_count() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1280.0, 720.0));
+        let mut input = InputManager::new();
+        let mut bar = Toolbar::new(&mut tree, &mut input, root, ToolbarOptions {
+            glyphs: ToolbarGlyphs::load(Path::new("missing-toolbar-test-assets")),
+            playback: LastHoverPlayback::default(),
+            grey_offline: true,
+            prefer_24_hour: false,
+            display_mode: ClockDisplayMode::Full,
+            show_hotkeys: true,
+        });
+        tree.update();
+        bar.show(&mut tree);
+        bar.set_ruleset_locked(&mut tree, true);
+        bar.set_unread_count(&mut tree, 1);
+        tree.update();
+        tree.set_clock_time(ClockId(0), 650.0);
+        tree.update();
+        assert!(!tree.node(bar.selector).input.propagate_input);
+        assert_eq!(tree.node(bar.selector).colour, col(gray_byte(128.0)));
+        let badge = bar.notification_count.as_ref().unwrap();
+        let (node, text) = (badge.root, badge.text);
+        assert_eq!(tree.node(node).alpha, 1.0);
+        assert_eq!(tree.node(text).text.as_ref().unwrap().text, "1");
+        bar.set_unread_count(&mut tree, 1234);
+        assert_eq!(tree.node(text).text.as_ref().unwrap().text, "1,234");
+        bar.set_unread_count(&mut tree, 0);
+        bar.set_ruleset_locked(&mut tree, false);
+        bar.set_notifications_open(&mut tree, true);
+        tree.update();
+        tree.set_clock_time(ClockId(0), 1000.0);
+        tree.update();
+        assert!(tree.node(bar.selector).input.propagate_input);
+        assert_eq!(tree.node(bar.selector).colour, col(Color4::WHITE));
+        assert_eq!(tree.node(node).alpha, 0.0);
+        assert_eq!(tree.node(bar.notification_background.unwrap()).alpha, 1.0);
+    }
 }

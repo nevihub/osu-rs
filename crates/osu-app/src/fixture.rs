@@ -187,7 +187,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         // interpolated between the frames around each pass (`OsuFramedReplayInputHandler`).
         replay.advance(t, |f| {
             input = Replay::input_of(f);
-            let counting = pf.keys_counting(f.time);
+            let counting = pf.keys_counting(f.time, play.score_completed());
             keys.observe_counting(&input, f.time, counting);
             play.frame(f.time, &input);
             if let Some(effects) = &mut effects {
@@ -216,7 +216,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             offset_age_ms: None,
             auto: true,
             debug: false,
-            practice: PracticeView { show_ur: true, mouse_buttons: true, pitch_kept: true, ..PracticeView::default() },
+            practice: PracticeView { show_ur: true, mouse_buttons: true, ..PracticeView::default() },
             keys,
             mods: mod_list,
             board: None,

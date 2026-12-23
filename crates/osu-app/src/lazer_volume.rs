@@ -133,6 +133,27 @@ impl LazerVolume {
     }
 }
 
+/// lazer: PlayerLoader.cs PlayerLoader.showMuteWarningIfNeeded. The command-line
+/// output mute for headless runs does not change the user's volume overlay.
+pub(crate) fn is_muted() -> bool {
+    crate::hub::with(|h| h.lazer_volume.as_ref().is_some_and(|v| v.overlay.is_muted()))
+}
+
+/// lazer: PlayerLoader.cs MutedNotification.Activated
+pub(crate) fn restore_volume() {
+    crate::hub::with(|h| {
+        if let Some(v) = h.lazer_volume.as_mut()
+            && v.overlay.is_muted()
+        {
+            v.overlay.adjust(VolumeAction::ToggleMute, 1.0, false, v.now());
+        }
+    });
+    settings::update(|s| {
+        s.master = s.master.max(0.5);
+        s.music = s.music.max(0.5);
+    });
+}
+
 fn ensure(size: [f32; 2]) -> bool {
     if crate::hub::with(|h| h.lazer_volume.is_some()) {
         return true;

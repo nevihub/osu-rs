@@ -61,14 +61,14 @@ pub struct ReferenceClock {
     step: f64,
     /// The playback rate (the mods' rate; 1.0 by default).
     rate: f64,
-    /// The final (offset-applied) time of the last reading.
+    /// The interpolated track time before applying the offset.
     time: f64,
     started: bool,
     /// The rate-adjusted platform offset currently applied (15 at the seek, `15 * rate` once the track
     /// adjustments are bound; see the struct doc).
     offset: f64,
     rate_adjusted_offset: f64,
-    /// The source (track) final time once the decoupled clock has handed over to the track.
+    /// The unadjusted source time once the decoupled clock has handed over to the track.
     source: Option<f64>,
     /// Whether the interpolating clock is damping towards the source (it stops for one frame after snapping
     /// to it past the allowable error).
@@ -104,10 +104,12 @@ impl ReferenceClock {
     }
 
     fn with_offset(gameplay_start: f64, step: f64, rate: f64, offset: f64) -> Self {
-        let time = gameplay_start.min(0.0);
+        // lazer: FramedBeatmapClock.cs FramedBeatmapClock.Seek subtracts the offset
+        // before seeking the decoupled track, the source of the interpolator.
+        let time = gameplay_start.min(0.0) - offset;
         // lazer: DecouplingFramedClock.Seek. With no platform offset a seek to zero
         // succeeds immediately. Only a negative seek needs the later hand-over.
-        let source = (time >= offset).then_some(time);
+        let source = (time >= 0.0).then_some(time);
         Self { step, rate, time, started: false, offset, rate_adjusted_offset: offset * rate, source, interpolating: false }
     }
 
@@ -143,24 +145,21 @@ impl ReferenceClock {
                 self.interpolating = map_step != 0.0;
             }
         } else {
-            // The first advance also carries the platform offset's change from its rate-1 value at the seek
-            // (15 ms) to its rate-adjusted value once the track adjustments are bound (15 * rate); see the
-            // struct doc. After that the offset no longer changes, so the extra is 0.
-            let rate_adjusted_offset = self.rate_adjusted_offset;
-            let extra = rate_adjusted_offset - self.offset;
-            self.offset = rate_adjusted_offset;
-            self.time += map_step + extra;
+            self.offset = self.rate_adjusted_offset;
+            self.time += map_step;
         }
 
         // lazer: DecouplingFramedClock.ProcessFrame: when the decoupled time reaches 0 it seeks and starts the
         // track (and reports its own time that frame). The decoupled time is the final time minus the applied
         // offset. The track value starting one map step behind the crossing pass is that stall, seen next frame.
-        if self.source.is_none() && self.time - self.offset >= 0.0 {
+        if self.source.is_none() && self.time >= 0.0 {
             self.source = Some(self.time - map_step);
             self.interpolating = true;
         }
 
-        self.time
+        // lazer: FramedBeatmapClock.cs wraps InterpolatingFramedClock in OffsetCorrectionClock.
+        // Damping offset-applied times can round an update onto the next replay frame.
+        self.time + self.offset
     }
 }
 
@@ -680,6 +679,18 @@ mod tests {
         let dt2_passes: Vec<f64> = (0..65).map(|_| dt2.next_time()).collect();
         let at_crossing = dt2_passes.iter().position(|&t| t == 31.0).expect("a pass at 31 ms");
         assert!((dt2_passes[at_crossing + 1] - 58.857_618_025_475_97).abs() < 1e-9, "DT2 passes around the hand-over: {:?}", &dt2_passes[at_crossing - 1..at_crossing + 3]);
+    }
+
+    #[test]
+    fn offset_is_applied_after_drift_recovery_at_a_replay_boundary() {
+        // lazer: FramedBeatmapClock.cs FramedBeatmapClock. A real replay has a frame at
+        // 334 ms. The preceding update lands one ULP before it, so both passes are due.
+        let mut clock = ReferenceClock::with_start(-1827.0, 16.0);
+        for _ in 0..136 {
+            clock.next_time();
+        }
+        assert_eq!(clock.next_time(), 333.999_999_999_999_94);
+        assert!(clock.next_time() > 334.0);
     }
 
     #[test]

@@ -4,28 +4,131 @@ use super::*;
 use crate::rawinput::RawKind;
 use winit::event::MouseButton;
 
+/// How long a raw click may wait for the window's copy once the message queue has been emptied. The window never sends
+/// one for a click that another window covering ours took.
+// shortcut: 10 ms is a guess, upgrade if a trace shows Windows posting the window's copy later than that
+const CLICK_WAIT_MS: f64 = 10.0;
+
+/// The raw thread's view of the window's mouse buttons while high precision is off. The window alone decides whether a
+/// click counts, where it lands and which overlay takes it. The raw report only says when it happened, so a missing,
+/// extra or unmatched report can change a click's time but never lose or double it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct WindowClicks {
+    /// A raw button change whose window copy has not come: the button, down, and its stamp. Later raw input waits behind it.
+    pub(super) waiting: Option<(Button, bool, i64)>,
+    /// The stamp of the window's button event being handled.
+    pub(super) arrived: Option<i64>,
+}
+
+fn window_button(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::MouseLeft),
+        MouseButton::Right => Some(Button::MouseRight),
+        _ => None,
+    }
+}
+
 impl App {
+    pub(super) fn stamp_time(&self, qpc: i64) -> f64 {
+        self.offsets.map_time(self.clock.now_ms_at(self.qpc.instant_of(qpc)), self.rate)
+    }
+
+    fn mouse_held(&self, button: Button) -> bool {
+        if button == Button::MouseLeft { self.input.mouse_left } else { self.input.mouse_right }
+    }
+
+    /// Whether the window is about to deliver this raw button change to a live play. A press while the button is down
+    /// (or a release while it is up) is one the window has delivered already. Lazer's update timing needs no stamps.
+    fn window_click_expected(&self, button: Button, down: bool, client: [f32; 2]) -> bool {
+        self.play
+            && self.replay.is_none()
+            && self.screen == PlayPhase::Play
+            && !self.paused
+            && !self.resume_wait
+            && !self.practice_entry.holding
+            && !self.args.lazer_input_timing
+            && self.mouse_buttons
+            && self.mouse_held(button) != down
+            && !(down && crate::input_modes::cursor_outside_window(client, self.sens_bounds()))
+    }
+
+    /// The map time of the click the window still has to deliver.
+    pub(super) fn waiting_click_time(&self) -> Option<f64> {
+        self.sens.clicks.waiting.map(|(_, _, qpc)| self.stamp_time(qpc))
+    }
+
+    /// The raw stamp of the button event the window delivers now, if there is one. The window keeps the order of the
+    /// clicks, so an earlier one still waiting was never sent to it.
+    pub(super) fn take_window_click(&mut self, button: MouseButton, down: bool) -> Option<i64> {
+        let which = window_button(button)?;
+        // No raw report waits for a change to the state the play already has (the release of an overlay's click).
+        if self.mouse_held(which) == down {
+            return None;
+        }
+        loop {
+            let (b, d, qpc) = self.sens.clicks.waiting.take()?;
+            if (b, d) == (which, down) {
+                return Some(qpc);
+            }
+            self.drain_input();
+        }
+    }
+
+    /// An overlay above the play took this button event.
+    pub(crate) fn window_click_consumed(&mut self, button: MouseButton, down: bool) {
+        self.drain_input();
+        self.take_window_click(button, down);
+        self.drain_input();
+    }
+
+    /// Stops waiting for the window's clicks and judges the raw input behind them: a pause, seek or restart comes next.
+    /// Their window copies are then timed when they arrive.
+    pub(super) fn settle_window_click(&mut self) {
+        while self.sens.clicks.waiting.take().is_some() {
+            self.drain_input();
+        }
+    }
+
+    /// The message queue is empty: a click the window should have had by now is not coming.
+    pub(super) fn expire_window_click(&mut self) {
+        while let Some((_, _, qpc)) = self.sens.clicks.waiting
+            && self.qpc.ms_between(qpc, rawinput::qpc_now()) > CLICK_WAIT_MS
+        {
+            self.sens.clicks.waiting = None;
+            self.drain_input();
+        }
+    }
+
     pub(super) fn input_path(&self) -> probe::Path {
         if self.raw.is_some() { probe::Path::Raw } else { probe::Path::Winit }
     }
 
-    /// An event winit reported: stamped with the clock now (winit gives no time).
+    /// An event winit reported: stamped with the clock now (winit gives no time), or with the raw thread's stamp for a
+    /// mouse button. A move the window delivers before a waiting click happened before it.
     pub(super) fn winit_event(&mut self, kind: InputKind) {
         if matches!(kind, InputKind::Move { .. }) && self.screen != PlayPhase::Play && !self.resume_wait {
             return;
         }
-        let ev = TimedInput { time_ms: self.map_time(), kind, stamp_qpc: rawinput::qpc_now() };
+        let now = self.map_time();
+        let (time_ms, stamp_qpc) = match (kind, self.sens.clicks.arrived) {
+            (InputKind::Button { button: Button::MouseLeft | Button::MouseRight, .. }, Some(qpc)) => (self.stamp_time(qpc), qpc),
+            _ => (self.waiting_click_time().map_or(now, |click| now.min(click)), rawinput::qpc_now()),
+        };
+        let ev = TimedInput { time_ms, kind, stamp_qpc };
         self.feed_events(&[ev]);
     }
 
     /// A hit key was rebound (the settings opened during play): the button that was held on the old key never gets its release, so both
     /// hit buttons start released, also across a resume. A key held on the new binding is pressed again to count.
     pub(crate) fn release_hit_buttons(&mut self) {
+        if matches!(self.resume_hud_button, Some(Button::Z | Button::X)) {
+            self.resume_hud_button = None;
+        }
         let t = if self.feeder.fed_to().is_finite() { self.feeder.fed_to() } else { self.map_time() };
         let running = !self.paused && self.play && self.replay.is_none();
         let was = if running { self.feeder.release_hit_buttons(Some(self.judge.as_mut()), &mut self.input) } else { self.feeder.release_hit_buttons(None, &mut self.input) };
         if was {
-            let counting = self.pf.keys_counting(t);
+            let counting = self.pf.keys_counting(t, self.judge.score_completed());
             // one change of the counter at a time: one call per hit button
             self.key_overlay.observe_counting(&self.input, t, counting);
             self.key_overlay.observe_counting(&self.input, t, counting);
@@ -103,6 +206,7 @@ impl App {
                 self.hand_off_relative_cursor();
             }
             self.sens.relative = wanted;
+            self.sens.clicks = WindowClicks::default();
             self.sens.cursor.reset();
         }
     }
@@ -345,7 +449,8 @@ impl App {
     /// the keyboard hit buttons are always judged from here (their stamps are the thread's reason to run);
     /// mouse buttons and relative moves are judged from here only while high precision mouse is in force —
     /// with it off, winit's window-routed mouse moves and buttons own the mouse (`CursorMoved` /
-    /// `handle_winit_mouse_input`), including captured drags. Absolute tablet reports are unscaled
+    /// `handle_winit_mouse_input`), including captured drags, and a raw button only gives the window's copy its
+    /// time (see [`WindowClicks`]): what comes after it stays queued until that copy arrives. Absolute tablet reports are unscaled
     /// when high precision is on.
     pub(super) fn drain_input(&mut self) {
         // Before the raw-less early return: a high-precision toggle takes effect here, at the top of every
@@ -365,6 +470,10 @@ impl App {
         while !done {
             events.clear();
             while events.len() + 2 <= DRAIN_BATCH {
+                if self.sens.clicks.waiting.is_some() {
+                    done = true;
+                    break;
+                }
                 let Some(e) = self.raw.as_mut().and_then(RawInput::pop) else {
                     done = true;
                     break;
@@ -375,9 +484,13 @@ impl App {
                     RawKind::Button { button, down, client } => {
                         let os = [client[0] as f32, client[1] as f32];
                         let is_mouse = matches!(button, Button::MouseLeft | Button::MouseRight);
-                        // With high precision off the mouse buttons are winit's (see above); a raw copy here
-                        // would double every press. Keep raw keyboard timing in either mode.
+                        // With high precision off the mouse buttons are winit's (see above); judging a raw copy
+                        // here would double every press. Keep raw keyboard timing in either mode.
                         if is_mouse && !self.sens.relative {
+                            let button = rawinput::logical_button(button);
+                            if self.window_click_expected(button, down, os) {
+                                self.sens.clicks.waiting = Some((button, down, e.qpc));
+                            }
                             continue;
                         }
                         // The notification panel blocks the play's input, hit keys and mouse alike:
@@ -427,12 +540,23 @@ impl App {
                     // The menus use winit's pointer; only the play and resume overlay judge the cursor from here.
                     RawKind::Move { .. } if !in_play_or_resume || !self.sens.relative => continue,
                     RawKind::Move { client, delta } => {
+                        let prev_pointer = self.pointer;
                         let d = delta.map(|d| [d[0] as f32, d[1] as f32]);
                         let before = self.sens.cursor.virtual_position();
                         let shown = self.sens_move([client[0] as f32, client[1] as f32], d);
                         self.checks.mouse.record(d, before, shown, e.qpc);
                         let Some(r) = self.renderer.as_ref() else { continue };
-                        InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view(shown)) }
+                        let cursor = r.screen_to_playfield(osu_render::window_to_view(shown));
+                        if crate::motion_early_redraw::enabled()
+                            && self.pointer != prev_pointer
+                        {
+                            let eligible = self.early_redraw_eligible(self.args.active_cap());
+                            if eligible && crate::motion_early_redraw::adaptive() {
+                                self.early_redraw.observe_report(self.qpc.instant_of(e.qpc));
+                            }
+                            self.early_redraw.note_raw_motion(eligible);
+                        }
+                        InputKind::Move { cursor }
                     }
                 };
                 events.push(TimedInput { time_ms, kind, stamp_qpc: e.qpc });
@@ -513,11 +637,7 @@ impl App {
     }
 
     pub(super) fn handle_winit_mouse_input(&mut self, button: MouseButton, down: bool, raw_mouse_active: bool) {
-        let which = match button {
-            MouseButton::Left => Button::MouseLeft,
-            MouseButton::Right => Button::MouseRight,
-            _ => return,
-        };
+        let Some(which) = window_button(button) else { return };
         // With high precision on, the window route hit-tests the volume overlay at the hub (physical)
         // pointer, which relative mode has locked away from the drawn cursor — so its copy of a click
         // over the overlay can still arrive here. Consume it at the drawn cursor instead: a click the
@@ -646,7 +766,7 @@ impl App {
 
 impl Default for SensState {
     fn default() -> Self {
-        SensState { cursor: Default::default(), relative: false, raw_thread_active: false, os: OsCursor::default(), focused: true }
+        SensState { cursor: Default::default(), relative: false, raw_thread_active: false, clicks: WindowClicks::default(), os: OsCursor::default(), focused: true }
     }
 }
 

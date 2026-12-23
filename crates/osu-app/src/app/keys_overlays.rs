@@ -4,6 +4,9 @@ use super::*;
 
 impl App {
     pub(super) fn key(&mut self, code: KeyCode, pressed: bool, repeat: bool) {
+        if let Some(m) = self.replay_menus.as_mut() {
+            m.key_activity(pressed, repeat);
+        }
         if matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
             self.alt = pressed;
         }
@@ -172,10 +175,12 @@ impl App {
         // shortcut: stable's keyScreenshot (F12) has nothing to act on here (no screenshot);
         // keyVolumeIncrease / keyVolumeDecrease (Up, Down) stay the practice AR keys below.
         match code {
-            _ if code == keys.increase_offset => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
-            _ if code == keys.decrease_offset => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
-            KeyCode::NumpadAdd => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
-            KeyCode::NumpadSubtract => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
+            _ if code == keys.increase_offset => self.nudge_beatmap_offset(offsets::key_step_ms(self.alt)),
+            _ if code == keys.decrease_offset => self.nudge_beatmap_offset(-offsets::key_step_ms(self.alt)),
+            // Keep the bound offset keys and replay transport above, skip practice shortcuts.
+            _ if crate::edition::pure() => {}
+            KeyCode::NumpadAdd => self.nudge_beatmap_offset(offsets::key_step_ms(self.alt)),
+            KeyCode::NumpadSubtract => self.nudge_beatmap_offset(-offsets::key_step_ms(self.alt)),
             // lazer: GlobalActionContainer.cs EditorSeekToPreviousBookmark / EditorSeekToNextBookmark.
             KeyCode::ArrowLeft | KeyCode::ArrowRight if live && self.alt => {
                 if !repeat {
@@ -220,6 +225,7 @@ impl App {
 
     /// Mouse buttons hit or do not hit (stable: `keyDisableMouseButtons`; here also M).
     pub(super) fn toggle_mouse_buttons(&mut self) {
+        self.flush_frame_mouse();
         self.mouse_buttons = !self.mouse_buttons;
         // lazer: OsuGame / GlobalAction.ToggleGameplayMouseButtons flips the saved OsuSetting.MouseDisableButtons
         let disabled = !self.mouse_buttons;
@@ -250,6 +256,8 @@ impl App {
     // lazer: Player.updatePauseOnFocusLostState's focus loss: the framework releases every held key, so the hold
     // overlays abort their confirm (`HoldToConfirmContainer.AbortConfirm`) and no key stays down over the alt-tab.
     pub(super) fn forget_held_keys(&mut self) {
+        self.settle_window_click();
+        self.flush_frame_mouse();
         self.input.z = false;
         self.input.x = false;
         self.input.mouse_left = false;
@@ -265,6 +273,7 @@ impl App {
         self.resume_cursor = None;
         self.resume_left_down_balance = 0;
         self.resume_left_down_at = None;
+        self.resume_hud_button = None;
         self.feeder.clear_held_before_pause();
         if let Some(m) = self.lazer_play.as_mut() {
             m.release_held_inputs();
@@ -320,14 +329,14 @@ impl App {
     // lazer: BreakTracker.IsBreakTime (`Player.IsBreakTime`)
     pub(super) fn in_break(&mut self) -> bool {
         let t = self.map_time();
-        self.pf.is_break_time(t)
+        self.pf.break_for_score(t, self.judge.score_completed())
     }
 
     /// Whether a pause now would fall inside the cooldown after the last pause.
     // lazer: Player.PauseCooldownActive (the `Playing` state excludes breaks, replays and a failed or passed play)
     pub(super) fn pause_cooldown_active(&mut self) -> bool {
         let t = self.map_time();
-        let playing = self.screen == PlayPhase::Play && self.replay.is_none() && self.fail_at.is_none() && !self.pf.is_break_time(t);
+        let playing = self.screen == PlayPhase::Play && self.replay.is_none() && self.fail_at.is_none() && !self.pf.break_for_score(t, self.judge.score_completed());
         pause_cooldown_active_at(playing, self.last_pause_at, t)
     }
 
@@ -402,7 +411,7 @@ impl App {
         let size = self.renderer.as_ref().map(Renderer::size);
         let at = self.renderer.as_ref().map(|r| r.playfield_to_screen(self.input.cursor));
         // lazer: Player.Resume: a break resumes at once (`breakTracker.IsBreakTime` -> completeResume), without the orange cursor
-        let in_break = self.pf.is_break_time(self.map_time());
+        let in_break = self.pf.break_for_score(self.map_time(), self.judge.score_completed());
         // lazer: DrawableOsuRuleset.CreateResumeOverlay: Autopilot and Touch Device get the DelayedResumeOverlay (the
         // countdown shows wherever the cursor is and resumes by itself; the clock restarts only when it completes)
         if self.play && self.replay.is_none() && !self.args.auto && !in_break && (self.mods.assist.autopilot || self.args.extras.touch_device) && self.lazer_play.is_some() {
@@ -513,7 +522,7 @@ impl App {
         let Some(mut m) = self.replay_menus.take() else { return };
         m.sync(self.rate, self.paused);
         m.set_settings_visible(crate::settings::replay_overlay());
-        let events = m.frame(self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom()));
+        let events = m.frame_live(self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom()), self.sens.focused);
         self.replay_menus = Some(m);
         if self.screen != PlayPhase::Play {
             return;
@@ -739,7 +748,8 @@ impl App {
             let period = Duration::from_secs_f64(1.0 / cap);
             // Preserve the phase through ordinary timer jitter. If even the next
             // slot has passed, start a new cadence instead of drawing twice in a burst.
-            let cost = if self.follows_input() { self.pacing.cost(now, period) } else { period };
+            // The early-redraw experiment keeps the cap's own schedule: it only borrows against it.
+            let cost = if self.follows_input() && !self.early_redraw_eligible(Some(cap)) { self.pacing.cost(now, period) } else { period };
             let due = self.next_frame + cost;
             self.next_frame = if now >= due { now + cost } else { due };
         }

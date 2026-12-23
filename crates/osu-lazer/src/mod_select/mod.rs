@@ -9,6 +9,7 @@
 
 mod add_preset;
 pub mod attributes;
+mod button_tooltip;
 pub mod footer;
 pub mod layer;
 pub mod model;

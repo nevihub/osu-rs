@@ -6,8 +6,8 @@
 //! ([`osu_lazer::screen_fx::set_layout`], read by every screen tree before it updates), draws after the settings overlay, and queues what
 //! the player clicked ([`take_actions`]) for the window's owner.
 //!
-//! Hidden: during a play and the player loader (lazer: `OsuScreen.ShowToolbar`/`HideOverlaysOnEnter`), and when the presentation is Stable.
-//! Greyed out and unclickable: the buttons that lead to something online (news, wiki, rankings, beatmap listing, chat, the social
+//! Hidden: during a play and before opening the main menu (lazer: `OsuScreen.ShowToolbar`/`HideOverlaysOnEnter`), and when the presentation is Stable.
+//! Unavailable offline: the buttons that lead to something online (news, wiki, rankings, beatmap listing, chat, the social
 //! overlay), because osu-rs has no online side; the changelog, user and notification buttons are osu-rs's own (the
 //! releases panel, the local profile page and the notification panel), and the music button is shown too, as its overlay does not exist here (shortcut: it
 //! does nothing).
@@ -60,6 +60,7 @@ pub struct LazerToolbar {
     bank: crate::lazer_select::SampleBank,
     /// the screen wants the toolbar (lazer's own screens only; not during a play)
     wanted: bool,
+    ruleset_locked: bool,
     settings_open: bool,
     changelog_open: bool,
     profile_open: bool,
@@ -73,7 +74,10 @@ impl LazerToolbar {
         let size = v2(size[0], size[1]);
         let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let s = settings::current();
-        let toolbar = Toolbar::new(
+        let badges: Vec<_> = osu_ui::icons::IconStore::load(assets).ok().map(|mut icons| {
+            osu_lazer::toolbar::OTHER_RULESETS.iter().filter_map(|&(key, name)| icons.osu_icon(key).map(|glyph| (name, glyph))).collect()
+        }).unwrap_or_default();
+        let mut toolbar = Toolbar::with_badges(
             &mut tree,
             &mut input,
             content,
@@ -85,7 +89,9 @@ impl LazerToolbar {
                 display_mode: ClockDisplayMode::from_name(&s.clock_mode).unwrap_or(ClockDisplayMode::Full),
                 show_hotkeys: true,
             },
+            &badges,
         );
+        toolbar.set_volume(s.master);
         LazerToolbar {
             tree,
             content,
@@ -100,6 +106,7 @@ impl LazerToolbar {
             samples,
             bank: crate::lazer_select::SampleBank::new(Some(assets.to_path_buf())),
             wanted: false,
+            ruleset_locked: false,
             settings_open: false,
             changelog_open: false,
             profile_open: false,
@@ -170,6 +177,9 @@ impl LazerToolbar {
             self.toolbar.set_clock_mode(&mut self.tree, ClockDisplayMode::from_name(&s.clock_mode).unwrap_or(ClockDisplayMode::Full));
             self.toolbar.set_volume(s.master);
         }
+        self.toolbar.set_ruleset_locked(&mut self.tree, self.ruleset_locked);
+        self.toolbar.set_notifications_open(&mut self.tree, crate::updater::panel_visible());
+        self.toolbar.set_unread_count(&mut self.tree, crate::updater::unread_count());
         self.toolbar.set_listing_enabled(&mut self.tree, settings::online_downloads());
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, t, &inputs);
@@ -187,7 +197,8 @@ impl LazerToolbar {
                 }
             }
         }
-        self.toolbar.update(&mut self.tree, local_time(), t);
+        // ToolbarClock reports the whole game session, including the intro before the first toolbar.
+        self.toolbar.update(&mut self.tree, local_time(), crate::hub::since_start_ms());
         osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         self.tree.update();
         let (shift, grey) = self.fx.update(t, dt, SETTINGS_WIDTH);
@@ -212,7 +223,7 @@ fn local_time() -> TimeOfDay {
 
 // ---- the hub's copy and the window's events ----
 
-fn ensure(size: [f32; 2]) -> bool {
+pub(crate) fn ensure(size: [f32; 2]) -> bool {
     if crate::hub::with(|h| h.lazer_toolbar.is_some()) {
         return true;
     }
@@ -238,13 +249,14 @@ fn ensure(size: [f32; 2]) -> bool {
 }
 
 /// The screen on the window now wants the toolbar (or not). Builds it the first time it is wanted (`size` is the window size).
-pub fn set_wanted(wanted: bool, size: [f32; 2]) {
+pub fn set_wanted(wanted: bool, ruleset_locked: bool, size: [f32; 2]) {
     if wanted && !ensure(size) {
         return;
     }
     crate::hub::with(|h| {
         if let Some(t) = h.lazer_toolbar.as_mut() {
             t.wanted = wanted;
+            t.ruleset_locked = ruleset_locked;
         }
     });
 }

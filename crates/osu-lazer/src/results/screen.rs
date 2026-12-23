@@ -225,6 +225,14 @@ impl ResultsScreen {
         self.list.set_total_scores(tree, now, total_for);
     }
 
+    // lazer: PerformanceStatistic.setPerformanceValue receives the asynchronous answer.
+    pub fn set_calculated_pp(&mut self, now: f64, pp: f64) {
+        if self.score.pp.is_none() && pp.is_finite() {
+            Rc::make_mut(&mut self.score).pp_calculated = Some(pp);
+            self.list.set_calculated_pp(now, self.score.id, pp);
+        }
+    }
+
     /// The performance chart's calculation of the played score finished (see `ResultsScore::breakdown_pending`).
     pub fn set_performance(&mut self, tree: &mut Tree, breakdown: super::data::PerformanceBreakdown) {
         self.stats.set_performance(tree, breakdown);
@@ -403,17 +411,10 @@ impl ResultsScreen {
     /// `PlayApplause`: the previous sample is disposed, the new `PoolableSkinnableSample` is added to the screen (the sound itself is the host's).
     /// The Argon skin has only the `Results/applause-*` file; a legacy skin would put `applause` before it for a rank of B or better.
     fn play_applause(&mut self, tree: &mut Tree, rank: super::data::ScoreRank) {
-        use super::data::ScoreRank as R;
         if let Some(old) = self.applause_sound.take() {
             tree.remove(old);
         }
-        let file = match rank {
-            R::C => "Results/applause-c",
-            R::B => "Results/applause-b",
-            R::A => "Results/applause-a",
-            R::S | R::SH | R::X | R::XH => "Results/applause-s",
-            _ => "Results/applause-d",
-        };
+        let file = rank.applause_sample();
         let sample = class(tree, self.root, "PoolableSkinnableSample");
         let audio = class(tree, sample, "AudioContainer");
         rel_both(tree, audio);

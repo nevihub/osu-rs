@@ -33,11 +33,10 @@ fn extraction_matches_the_dev_assets_byte_for_byte() {
     eprintln!("lazer-classic: matched {} missing {} extra {} differing {}", classic.matched, classic.missing.len(), classic.extra.len(), classic.differing.len());
 
     assert!(main.differing.is_empty(), "differing: {:?}", main.differing);
-    // The development snapshot also includes a flag (excluded along with all national flags)
-    // and three icons absent in some releases. A missing icon which *is* in this DLL is a failure.
+    // Some releases lack three icons. A missing icon present in the DLL is a failure.
+    // The offline flag must always be available for local scores.
     let resources = lr::list_resources(&mut std::fs::File::open(install.game_dll()).unwrap()).unwrap();
     let unexplained: Vec<_> = main.missing.iter().filter(|n| match n.as_str() {
-        "Textures.Flags.__.png" => lr::game_destination(&format!("{}{n}", lr::GAME_PREFIX)).is_some(),
         "Textures.Icons.Mods.mod-rotten-fruits.png" | "Textures.Icons.multi.png" | "Textures.Icons.solo.png" =>
             resources.iter().any(|r| r.name.strip_prefix(lr::GAME_PREFIX) == Some(n.as_str())),
         _ => !OLD_DEV_LEFTOVERS.contains(&n.as_str()),

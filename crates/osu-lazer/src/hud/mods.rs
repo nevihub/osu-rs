@@ -3,8 +3,7 @@
 //! lazer: osu.Game/Screens/Play/HUD/ModDisplay.cs ModDisplay, osu.Game/Rulesets/UI/ModIcon.cs ModIcon, osu.Game/Screens/Play/HUDOverlay.cs
 //! HUDOverlay.LoadComplete (the replay-loaded fade and the expansion mode), osu.Game/Graphics/OsuColour.cs OsuColour.ForModType
 //!
-//! Shortcuts: hover expansion is not modelled (`ExpansionMode.ExpandOnHover` stays contracted; the expansion the icons' extended
-//! content follows is `ModDisplay::set_show_extended_information`). Upgrade when the host feeds pointer input to the HUD.
+//! Hover expansion changes the spacing of the icons. Their extended content follows `ModDisplay::set_show_extended_information`.
 //! The mods a display is built from carry their acronym only on the `add` path; `add_with_mods` also takes each mod's
 //! `ExtendedIconInformation` (owned: a rate mod's speed is built, not a literal) and whether it has non-default settings
 //! (lazer: `Mod.ExtendedIconInformation`, `Mod.HasNonDefaultSettings`).
@@ -18,6 +17,11 @@ use osu_ui::*;
 pub const MOD_ICON_SCALE: f32 = 0.6;
 /// `ModIcon.MOD_ICON_SIZE`
 const MOD_ICON_SIZE: f32 = 80.0;
+const EXPAND_ON_HOVER_MS: f64 = 1200.0;
+
+fn spacing_to(expanded: bool, duration: f64) -> Op {
+    Op::SpacingTo { spacing: if expanded { v2(5.0, -10.0) } else { v2(-25.0, -25.0) }, duration, easing: Easing::OutQuint }
+}
 
 /// `ModType`
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,6 +108,8 @@ pub struct ModDisplay {
     pub root: NodeId,
     pub flow: NodeId,
     icons: Vec<IconNodes>,
+    hover_start: f64,
+    hovered: bool,
 }
 
 impl ModDisplay {
@@ -139,14 +145,13 @@ impl ModDisplay {
             icons.push(nodes);
         }
 
-        // ModDisplay.LoadComplete: `updateExpansionMode(0)` with the default ExpandOnHover (not hovered): contract(0)
-        tree.apply_op(flow, Op::SpacingTo { spacing: v2(-25.0, -25.0), duration: 0.0, easing: Easing::OutQuint });
-        // HUDOverlay.LoadComplete: `ModDisplay.ExpansionMode = AlwaysExpanded` (expand(500)), then 1200 ms later `ExpandOnHover` (contract(500))
-        tree.apply_op(flow, Op::SpacingTo { spacing: v2(5.0, -10.0), duration: 500.0, easing: Easing::OutQuint });
+        // lazer: HUDOverlay.LoadComplete sets AlwaysExpanded before ModDisplay.LoadComplete
+        // calls updateExpansionMode(0). The icons fade in at their full width on the first frame.
+        tree.apply_op(flow, spacing_to(true, 0.0));
         // lazer schedules the second change with `Scheduler.AddDelayed(1200)` (`HUDOverlay.LoadComplete`, run in `Update`); a
         // delayed transform from the load is the same moment (PROVEN by `mod_display_with_two_mods_matches_the_oracle`)
-        let s = tree.delay(flow, 1200.0);
-        tree.seq_append_op(s, Op::SpacingTo { spacing: v2(-25.0, -25.0), duration: 500.0, easing: Easing::OutQuint });
+        let s = tree.delay(flow, EXPAND_ON_HOVER_MS);
+        tree.seq_append_op(s, spacing_to(false, 500.0));
 
         // replayLoaded: `ModDisplay.FadeIn(1000, FADE_EASING)` (a no-op on an alpha of 1); else `ModDisplay.Delay(2000).FadeOut(200)`
         if replay_loaded {
@@ -155,7 +160,20 @@ impl ModDisplay {
             let s = tree.delay(root, 2000.0);
             tree.seq_append_op(s, Op::FadeOut { duration: 200.0, easing: Easing::None });
         }
-        ModDisplay { root, flow, icons }
+        ModDisplay { root, flow, icons, hover_start: tree.time_of(flow) + EXPAND_ON_HOVER_MS, hovered: false }
+    }
+
+    // lazer: ModDisplay.cs ModDisplay.updateExpansionMode, OnHover and OnHoverLost.
+    // The pointer belongs to the viewer, independently of the cursor in a recorded play.
+    pub fn update_hover(&mut self, tree: &mut Tree, pointer: Option<Vec2>) {
+        if self.icons.is_empty() || (pointer.is_none() && !self.hovered) || tree.time_of(self.flow) < self.hover_start {
+            return;
+        }
+        let hovered = pointer.is_some_and(|p| tree.node(self.root).is_present() && tree.receive_positional_input_at(self.root, p));
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            tree.apply_op(self.flow, spacing_to(hovered, 500.0));
+        }
     }
 
     /// lazer: `ModDisplay.ShowExtendedInformation`'s setter, which sets it on every icon (`ModIcon.updateExtendedInformation`).
@@ -266,6 +284,32 @@ fn mod_icon(tree: &mut Tree, parent: NodeId, m: &HudMod, textures: &HudTextures,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_mod_hover_reopens_the_folded_icons_and_reverses_on_exit() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1280.0, 720.0));
+        let mut display = ModDisplay::add(&mut tree, root, &["DT", "HD"], &HudTextures::default(), true);
+        let inside = Some(v2(1260.0, 20.0));
+        let outside = Some(v2(10.0, 700.0));
+        let mut step = |time, pointer| {
+            tree.set_clock_time(ClockId(0), time);
+            display.update_hover(&mut tree, pointer);
+            tree.update();
+            tree.node(display.flow).spacing.x
+        };
+        assert_eq!(step(600.0, outside), 5.0);
+        assert_eq!(step(900.0, inside), 5.0);
+        assert_eq!(step(1199.0, outside), 5.0);
+        assert_eq!(step(1700.0, outside), -25.0);
+        assert_eq!(step(1800.0, inside), -25.0);
+        assert_eq!(step(2050.0, inside), 4.0625);
+        assert_eq!(step(2300.0, inside), 5.0);
+        assert_eq!(step(2400.0, outside), 5.0);
+        assert_eq!(step(2650.0, outside), -24.0625);
+        assert_eq!(step(2900.0, None), -25.0);
+    }
 
     #[test]
     fn mods_are_ordered_by_type_then_acronym() {

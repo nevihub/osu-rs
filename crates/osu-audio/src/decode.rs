@@ -491,11 +491,42 @@ fn wav_without_audio(bytes: &[u8]) -> bool {
     true
 }
 
+/// Some skins (e.g. Cinia) mute samples with two complete Ogg pages containing
+/// just the Vorbis identification, comment and setup packets. Never swallow a
+/// partial page or a fourth packet, even when the decoder rejects the stream.
+fn vorbis_headers_only(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"OggS\0\x02") || bytes.get(26..35) != Some(b"\x01\x1e\x01vorbis") {
+        return false;
+    }
+    // The first page has one 30-byte identification packet.
+    let Some(page) = bytes.get(58..) else { return false };
+    if page.len() < 27 || !page.starts_with(b"OggS\0\0") || page[14..18] != bytes[14..18] {
+        return false;
+    }
+    let end = 27 + usize::from(page[26]);
+    let Some(laces) = page.get(27..end) else { return false };
+    let mut data = &page[end..];
+    let mut segments = laces.iter().copied();
+    for tag in [b"\x03vorbis", b"\x05vorbis"] {
+        let mut len = 0;
+        loop {
+            let Some(n) = segments.next() else { return false };
+            len += usize::from(n);
+            if n < 255 { break; }
+        }
+        if len > data.len() || !data[..len].starts_with(tag) {
+            return false;
+        }
+        data = &data[len..];
+    }
+    data.is_empty() && segments.next().is_none()
+}
+
 /// Decodes a short sound (hit sound, skin sound). Like [`decode_audio_bytes`], but an
-/// empty file and a WAV with a header and no audio load as silence, not as an error
+/// empty file and header-only WAV or Vorbis placeholders load as silence
 /// (skins ship such placeholder files to mute a sound).
 pub(crate) fn decode_sample_bytes(bytes: Vec<u8>, gapless: bool) -> Result<DecodedAudio, AudioError> {
-    if bytes.is_empty() || wav_without_audio(&bytes) {
+    if bytes.is_empty() || wav_without_audio(&bytes) || vorbis_headers_only(&bytes) {
         return Ok(silent_audio(44_100));
     }
     // symphonia turns down some WAVs that BASS plays (GSM, MS ADPCM, odd fmt chunk, cut-off data): decode those by hand.
@@ -509,6 +540,19 @@ pub(crate) fn decode_sample_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_only_vorbis_mutes_a_skin_sample_only_at_the_page_boundary() {
+        let ogg = std::fs::read(crate::manifest_dir().join(
+            "../../reference/upstream/osu/osu.Game.Tests/Resources/Samples/test-sample.ogg",
+        )).unwrap();
+        let end = ogg.windows(4).enumerate().filter(|(_, w)| *w == b"OggS").nth(2).unwrap().0;
+        assert!(vorbis_headers_only(&ogg[..end]));
+        assert_eq!(decode_sample_bytes(ogg[..end].to_vec(), true).unwrap().frames, 0);
+        assert!(!vorbis_headers_only(&ogg[..end - 1]));
+        assert!(!vorbis_headers_only(&ogg[..end + 1]));
+        assert!(!vorbis_headers_only(&ogg));
+    }
 
     // Fixtures in `tests/data`: a 1 s tone with an onset at 20 ms, encoded by ffmpeg/LAME three ways, and what BASS
     // (osu-framework's TrackBass chain) decodes from each, made by the oracle:

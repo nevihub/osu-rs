@@ -6,6 +6,7 @@ pub(crate) fn manifest_dir() -> std::path::PathBuf {
 }
 
 
+pub mod edition;
 pub mod anim;
 #[cfg(feature = "memprof")]
 pub mod memprof;
@@ -73,6 +74,7 @@ pub mod legacy;
 mod local_time;
 pub mod menu_images;
 pub mod menu_screen;
+pub mod motion_early_redraw;
 pub mod music_gate;
 pub mod loader;
 pub mod maintenance;

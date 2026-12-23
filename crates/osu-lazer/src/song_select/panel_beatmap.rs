@@ -19,7 +19,7 @@ pub struct BeatmapPanel {
     difficulty_text: NodeId,
     author_text: NodeId,
     star_rating: StarRatingDisplay,
-    local_rank: LocalRankDisplay,
+    pub(super) local_rank: LocalRankDisplay,
     main_fill: NodeId,
     background_border: NodeId,
     background_tint: NodeId,

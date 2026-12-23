@@ -638,7 +638,7 @@ impl LazerSettings {
             PanelOptions {
                 glyphs,
                 version: env!("CARGO_PKG_VERSION").into(),
-                app_extras: true,
+                app_extras: !crate::edition::pure(),
                 playback: LastHoverPlayback::default(),
                 shown: false,
             },

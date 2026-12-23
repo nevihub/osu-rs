@@ -208,6 +208,8 @@ fn replay_controls_keep_their_own_pointer_through_a_screenshot() {
     assert!(menus.draws_menu_cursor());
     assert!(!frame(&mut menus));
     menus.mouse_move(88.0, 120.0);
+    assert!(!frame(&mut menus), "the first fade-in frame starts transparent");
+    std::thread::sleep(std::time::Duration::from_millis(1));
     assert!(frame(&mut menus));
     menus.draw(&mut Scene::new(), false);
     assert!(!menu_cursor::paint(&mut Scene::new(), [0.0, 0.0]), "a paused replay defers to the pause overlay");

@@ -139,7 +139,7 @@ impl TrailParams {
     pub fn legacy(disjoint: bool, centre: bool, rotate: bool) -> TrailParams {
         TrailParams {
             fade_exponent: 1.0,
-            // `1 / Math.Max(cursorSize.Value, 1)`: the gameplay cursor size is 1
+            // Updated from GameplayCursorSize independently of automatic CS scaling.
             interval_multiplier: 1.0,
             fade_duration: if disjoint { 150.0 } else { 500.0 },
             avoid_near_cursor: !disjoint,
@@ -220,8 +220,13 @@ impl CursorTrail {
     /// lazer: CursorTrail.OnMouseMove (`LegacyCursorTrail.OnMouseMove` for a disjoint trail: it only keeps the position). `screen` is the
     /// mouse's position in window pixels of the tree's root.
     /// lazer: `CursorTrail.CursorScale`
-    pub fn set_cursor_scale(&mut self, scale: Vec2) {
+    pub fn set_cursor_scale(&mut self, scale: Vec2, user_size: f32) {
         self.cursor_scale = scale;
+        // lazer: LegacyCursorTrail.cs LegacyCursorTrail.IntervalMultiplier
+        // Only continuous legacy trails leave a gap near the cursor. Disjoint trails use a timer.
+        if self.params.avoid_near_cursor {
+            self.params.interval_multiplier = 1.0 / user_size.max(1.0);
+        }
     }
 
     pub fn on_mouse_move(&mut self, tree: &Tree, screen: Vec2) {
@@ -426,6 +431,27 @@ fn rotate_around(input: Vec2, origin: Vec2, sin: f32, cos: f32) -> Vec2 {
 mod tests {
     use super::*;
     use osu_ui::v2;
+
+    #[test]
+    fn continuous_legacy_spacing_uses_user_size_and_keeps_turns() {
+        let mut tree = Tree::new();
+        let node = tree.add(tree.root(), osu_ui::Kind::Quads);
+        let texture = Texture::from_rgba("cursortrail", "test", vec![255; 40], 10, 1, 1.0).unwrap();
+        let mut trail = CursorTrail::new(&mut tree, node, texture, TrailParams::legacy(false, true, false));
+        // Automatic sizing brings a 2x cursor down to 1x, so parts are 10 / 2.5 / 2 = 2 units apart.
+        trail.set_cursor_scale(Vec2::ONE, 2.0);
+        for p in [v2(0.5, 0.0), v2(12.5, 0.0), v2(12.5, 12.0)] {
+            trail.on_mouse_move(&tree, p);
+        }
+        assert_eq!(trail.parts[0].position, v2(2.5, 0.0));
+        assert_eq!(trail.parts[3].position, v2(8.5, 0.0));
+        assert!(trail.parts[4].position.y > 0.0);
+        trail.set_cursor_scale(Vec2::ONE, 0.69);
+        assert_eq!(trail.params.interval_multiplier, 1.0);
+        trail.params = TrailParams::skinned(false);
+        trail.set_cursor_scale(Vec2::ONE, 2.0);
+        assert_eq!(trail.params.interval_multiplier, 0.4);
+    }
 
     /// The corners the sprite run forms are the ones `TrailDrawNode.Draw` computes, to the last digit.
     #[test]

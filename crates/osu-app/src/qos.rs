@@ -69,6 +69,25 @@ pub fn report() -> Report {
     REPORT.get().cloned().unwrap_or_default()
 }
 
+/// Optional Windows timing experiment. Only the window/render thread is
+/// pinned. The CPU number is relative to the thread's processor group.
+#[cfg(windows)]
+pub(crate) fn apply_window_cpu() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+    let Some(cpu) = std::env::var_os("OSU_EXPERIMENTAL_WINDOW_CPU") else { return };
+    let Some(mask) = cpu.to_str().and_then(|s| s.parse::<u32>().ok()).and_then(|n| 1usize.checked_shl(n)) else {
+        crate::say!("qos: invalid window CPU, leaving affinity unchanged");
+        return;
+    };
+    // SAFETY: current-thread pseudo-handle, one nonzero bit. Windows rejects
+    // processors outside the allowed set without changing affinity.
+    if unsafe { SetThreadAffinityMask(GetCurrentThread(), mask) } == 0 {
+        crate::say!("qos: window CPU unavailable: {}", std::io::Error::last_os_error());
+    } else {
+        crate::say!("qos: window CPU mask {mask:#x}");
+    }
+}
+
 /// Puts the calling thread (the window thread) in the multimedia class "Games". Returns whether it worked. The
 /// registration lasts as long as the thread.
 #[cfg(windows)]

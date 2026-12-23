@@ -1,6 +1,7 @@
 //! The play's frame pacing: when the next frame is drawn, occluded or not (see `crate::pacing`).
 
 use super::*;
+use crate::pacing::PlayWait;
 use winit::event_loop::ControlFlow;
 
 /// Final spin for fresh input that must keep its distance from the last frame.
@@ -72,11 +73,105 @@ fn wake_at(deadline: Instant) {
 }
 
 impl App {
+    /// Use the remaining part of an adaptive wait after acquiring the image.
+    /// Input can bring the deadline forward. Never extend the wait or yield
+    /// to the event loop with an acquired image outstanding.
+    pub(super) fn wait_after_acquire(&mut self, mut target: Instant) {
+        #[cfg(windows)]
+        if target.saturating_duration_since(Instant::now()) > Duration::from_micros(550)
+            && let Some(raw) = &self.raw
+        {
+            raw.wait_for_input(target);
+        }
+        while Instant::now() < target {
+            if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
+                self.drain_input();
+                if let Some(earlier) = self.early_redraw.adaptive_target(Instant::now(), self.next_frame, true) {
+                    target = target.min(earlier);
+                }
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    /// `None`: no confirmed report rate, so the usual pacing decides.
+    fn adaptive_frame(&mut self, el: &ActiveEventLoop) -> Option<PlayWait> {
+        let start = Instant::now();
+        let input_wait = crate::motion_early_redraw::input_wait_enabled();
+        loop {
+            let now = Instant::now();
+            let target = self.early_redraw.adaptive_target(now, self.next_frame, input_wait)?;
+            if now >= target {
+                if !self.early_redraw_eligible(self.args.active_cap()) { return None; }
+                el.set_control_flow(ControlFlow::Poll);
+                return Some(PlayWait::DrawNow);
+            }
+            if now.duration_since(start) >= Duration::from_millis(1) {
+                el.set_control_flow(ControlFlow::Poll);
+                return Some(PlayWait::Sleep);
+            }
+            // Acquire even in a short wait so the swap chain can be ready
+            // when motion arrives. Only wait_after_acquire decides whether
+            // there is enough time left to sleep on the input event.
+            if input_wait
+                && self.early_redraw.may_wait_for_report(target)
+                && self.raw.is_some()
+            {
+                el.set_control_flow(ControlFlow::Poll);
+                self.frame_at(Some(target));
+                return Some(PlayWait::Drawn);
+            }
+            if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) { self.drain_input(); }
+            std::hint::spin_loop();
+        }
+    }
+
+    pub(super) fn disarm_motion_wake(&self) {
+        if crate::motion_early_redraw::enabled() && let Some(raw) = self.raw.as_ref() {
+            raw.arm_motion_wake(false);
+        }
+    }
+
+    pub(super) fn clear_early_redraw(&mut self) {
+        self.early_redraw.reset();
+        self.disarm_motion_wake();
+    }
+
+    pub(super) fn early_redraw_eligible(&self, cap: Option<f64>) -> bool {
+        if !crate::motion_early_redraw::enabled() {
+            return false;
+        }
+        crate::motion_early_redraw::Eligibility {
+            opt_in: true,
+            focused: self.sens.focused && self.window.as_ref().is_some_and(|w| w.has_focus()),
+            occluded: self.occluded,
+            in_play: self.play,
+            play_phase: self.screen == PlayPhase::Play,
+            paused: self.paused,
+            resume_wait: self.resume_wait,
+            over_or_done: self.over || self.done,
+            failed: self.fail_at.is_some() || self.judge.is_failed(),
+            auto_or_replay: self.args.auto || self.replay.is_some(),
+            offscreen: self.args.offscreen(),
+            practice_holding: self.practice_entry.holding,
+            raw_relative: self.raw.is_some() && self.sens.relative,
+            overlay_open: crate::updater::panel_visible()
+                || crate::lazer_settings::is_open()
+                || crate::hub::with(|h| h.options.is_open()),
+            cap_hz: cap,
+            lowest_latency: self.args.present_for(crate::settings::frame_limit()) == osu_render::PresentPreference::LowestLatency,
+        }
+        .allowed()
+    }
+
     /// The window cannot be seen (the window owner tracks it, see [`crate::pacing::Visibility`]).
     pub(crate) fn set_occluded(&mut self, occluded: bool) {
         // The hidden ticks moved the frame deadline on a period each: shown again, the next frame is due now.
         if self.occluded && !occluded {
             self.next_frame = Instant::now();
+        }
+        if occluded {
+            self.clear_early_redraw();
         }
         self.occluded = occluded;
     }
@@ -98,16 +193,81 @@ impl App {
     /// due or input comes (see [`crate::input_pacing`]), spins the last stretch (taking in input the whole time) and then asks for the redraw. Occluded,
     /// nothing is drawn: a slow tick keeps the update running (judging by audio time) and the redraw is ready
     /// at once when the window is uncovered again.
-    /// Returns `true` when the loop is going back to sleep (`WaitUntil` or occluded), `false` when the frame is due: on Windows
-    /// the caller draws it, elsewhere a redraw is requested.
-    pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) -> bool {
+    pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) -> PlayWait {
+        self.expire_window_click();
         self.drain_input();
         if self.window.is_none() || crate::pacing::occluded_wait(el, &self.window, &mut self.occluded_tick, self.occluded) {
-            return true;
+            self.clear_early_redraw();
+            return PlayWait::Sleep;
         }
         if let Some(cap) = self.args.active_cap() {
             let spin = spin_margin(cap);
             let period = Duration::from_secs_f64(1.0 / cap);
+            let eligible = self.early_redraw_eligible(Some(cap));
+            if eligible && crate::motion_early_redraw::adaptive() {
+                if let Some(wait) = self.adaptive_frame(el) { return wait; }
+            } else if eligible {
+                for attempt in 0..2 {
+                    let now = Instant::now();
+                    match self.early_redraw.decide(true, now, self.next_frame, period, spin) {
+                        crate::motion_early_redraw::PacingAction::Normal => break,
+                        crate::motion_early_redraw::PacingAction::AlreadyRequested | crate::motion_early_redraw::PacingAction::RequestRedrawNow => {
+                            self.disarm_motion_wake();
+                            el.set_control_flow(ControlFlow::Poll);
+                            return PlayWait::DrawNow;
+                        }
+                        crate::motion_early_redraw::PacingAction::WaitUntil { deadline, arm_motion_wake } => {
+                            let need_retry = if arm_motion_wake
+                                && attempt == 0
+                                && let Some(raw) = self.raw.as_ref()
+                            {
+                                raw.arm_motion_wake(true);
+                                // Catch an event queued just before the wake was armed.
+                                if !raw.is_empty() {
+                                    raw.arm_motion_wake(false);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                self.disarm_motion_wake();
+                                false
+                            };
+                            if need_retry {
+                                self.drain_input();
+                                continue;
+                            }
+                            #[cfg(windows)]
+                            crate::wake_clock::hold();
+                            el.set_control_flow(ControlFlow::WaitUntil(deadline));
+                            return PlayWait::Sleep;
+                        }
+                        crate::motion_early_redraw::PacingAction::SpinUntil { target, allow_early_break } => {
+                            self.disarm_motion_wake();
+                            while Instant::now() < target {
+                                self.drain_input();
+                                if allow_early_break
+                                    && self.early_redraw.can_break_spin(
+                                        true,
+                                        Instant::now(),
+                                        self.next_frame,
+                                        period,
+                                    )
+                                {
+                                    break;
+                                }
+                                std::hint::spin_loop();
+                            }
+                            self.early_redraw.mark_redraw_requested();
+                            el.set_control_flow(ControlFlow::Poll);
+                            return PlayWait::DrawNow;
+                        }
+                    }
+                }
+            }
+            if !eligible || !crate::motion_early_redraw::adaptive() {
+                self.clear_early_redraw();
+            }
             let follow = self.follows_input();
             let due = |app: &App| if follow { app.pacing.target(Instant::now(), app.next_frame, period) } else { app.next_frame };
             let mut target = due(self);
@@ -120,7 +280,7 @@ impl App {
                     if wake && !raw.is_empty() {
                         // A report came just before: look again at once.
                         el.set_control_flow(ControlFlow::Poll);
-                        return true;
+                        return PlayWait::Sleep;
                     }
                 }
                 #[cfg(target_os = "macos")]
@@ -130,7 +290,7 @@ impl App {
                 #[cfg(windows)]
                 crate::wake_clock::hold();
                 el.set_control_flow(ControlFlow::WaitUntil(target - margin));
-                return true;
+                return PlayWait::Sleep;
             }
             #[cfg(windows)]
             let window_input = self.raw.is_none() || !self.sens.relative;
@@ -138,7 +298,7 @@ impl App {
                 #[cfg(windows)]
                 if window_input && window_input_waiting() {
                     el.set_control_flow(ControlFlow::Poll);
-                    return true;
+                    return PlayWait::Sleep;
                 }
                 // The event loop cannot change modes here. Check only the producer's
                 // queue until an event arrives, avoiding an atomic swap on every spin.
@@ -148,12 +308,14 @@ impl App {
                 }
                 std::hint::spin_loop();
             }
+        } else {
+            self.clear_early_redraw();
         }
         el.set_control_flow(ControlFlow::Poll);
         // On Windows the caller draws at once: a requested redraw comes as `WM_PAINT`, which Windows hands out only when no
         // other message waits, so the messages of a fast mouse would hold the frame back.
         if !cfg!(windows) && let Some(w) = &self.window { w.request_redraw(); }
-        false
+        PlayWait::DrawNow
     }
 
 }

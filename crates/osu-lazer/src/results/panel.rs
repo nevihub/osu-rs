@@ -53,8 +53,6 @@ struct ContractedMiddle {
     avatar: Avatar,
     total: NodeId,
     cover: Cover,
-    /// the difficulty icon's circle fill (its colour follows the star rating)
-    icon_bg: super::widgets::IconFill,
 }
 
 enum TopContent {
@@ -77,13 +75,12 @@ impl TopContent {
 }
 
 impl MiddleContent {
-    fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64, stars: f64) {
+    fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
         match self {
             Self::Expanded(m) => m.update(tree, env, now),
             Self::Contracted(m) => {
                 m.avatar.update(tree, env);
                 m.cover.update(tree, env.circulars.elapsed());
-                m.icon_bg.set(tree, crate::song_select::theme::for_star_difficulty(stars));
             }
         }
     }
@@ -240,17 +237,21 @@ impl ScorePanel {
         }
     }
 
-    /// The score's star rating arrived after the panel was built (the host calculates the played score's in the background): the stored
-    /// rating the panel shows is replaced, expanded and contracted alike.
+    pub(super) fn set_calculated_pp(&mut self, now: f64, pp: f64) {
+        Rc::make_mut(&mut self.score).pp_calculated = Some(pp);
+        if let Some(MiddleContent::Expanded(middle)) = self.middle.as_mut() {
+            middle.set_calculated_pp(now, Rc::clone(&self.score), pp);
+        }
+    }
+
+    /// The modded rating arrived after the panel was built. Keep it for the expanded star display.
     pub(super) fn set_stars(&mut self, tree: &mut Tree, now: f64, stars: f64) {
         if self.score.beatmap.stars == stars {
             return;
         }
         Rc::make_mut(&mut self.score).beatmap.stars = stars;
-        match self.middle.as_mut() {
-            Some(MiddleContent::Expanded(middle)) => middle.set_stars(tree, now, Rc::clone(&self.score)),
-            Some(MiddleContent::Contracted(middle)) => middle.icon_bg.set(tree, crate::song_select::theme::for_star_difficulty(stars)),
-            None => {}
+        if let Some(MiddleContent::Expanded(middle)) = self.middle.as_mut() {
+            middle.set_stars(tree, now, Rc::clone(&self.score));
         }
     }
 
@@ -400,7 +401,7 @@ impl ScorePanel {
             }
             self.fading.retain_mut(|(until, content)| {
                 if now < *until {
-                    content.update(tree, env, now, self.score.beatmap.stars);
+                    content.update(tree, env, now);
                     true
                 } else {
                     // Release layout callbacks before a new widget can reuse any of these ids.
@@ -410,7 +411,7 @@ impl ScorePanel {
                 }
             });
             if let Some(content) = &mut self.middle {
-                content.update(tree, env, now, self.score.beatmap.stars);
+                content.update(tree, env, now);
             }
         }
         click
@@ -495,7 +496,7 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     anchor_origin(tree, icons, Anchor::TOP_CENTRE);
     tree.set_relative_size_axes(icons, Axes::X);
     tree.set_spacing(icons, v2(3.0, 3.0));
-    let (di, icon_bg) = difficulty_icon(tree, icons, env.circulars, env.textures, 20.0, crate::song_select::theme::for_star_difficulty(score.beatmap.stars));
+    let di = difficulty_icon(tree, icons, env.circulars, env.textures, 20.0, crate::song_select::theme::for_star_difficulty(score.beatmap.base_stars));
     anchor_origin(tree, di, Anchor::TOP_CENTRE);
     tree.set_margin(di, MarginPadding { right: 2.0, ..MarginPadding::ZERO });
     // lazer: ContractedPanelMiddleContent: `score.Mods.AsOrdered().Select(m => new ModIcon(m) { TopCentre, Scale 0.3, Margin.Top = -6 })`
@@ -523,7 +524,7 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     tree.set_padding(rc, MarginPadding { top: 2.0, ..MarginPadding::ZERO });
     let rank = DrawableRank::new(tree, rc, score.rank, env.circulars);
     centre(tree, rank.root);
-    ContractedMiddle { root, avatar, total: st, cover, icon_bg }
+    ContractedMiddle { root, avatar, total: st, cover }
 }
 
 fn is_bonus(s: &HitResultDisplayStatistic) -> bool {

@@ -23,7 +23,7 @@ use osu_lazer::playfield::flashlight::{self, Flashlight, LiveSlider};
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::icons::{fa, IconStore};
-use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, ClockId, Easing, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, ClockId, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -189,7 +189,7 @@ pub struct LazerField {
     extras: ModExtras,
     /// The Flashlight mod's light (`OsuFlashlight`): lives as long as the play, not as long as one built field.
     light: Option<Flashlight>,
-    /// The mouse moves since the last `update`, for Classic particles and Flashlight.
+    /// The mouse moves since the last `update`, for continuous trails, Classic particles and Flashlight.
     cursor_moves: Vec<[f32; 2]>,
     /// The last live position handed to the Flashlight: a sample at the same place is no move.
     last_move: Option<[f32; 2]>,
@@ -361,15 +361,7 @@ impl LazerField {
                     b.playfield.start_fail(&mut self.tree, fail_time);
                 }
                 self.fail_active = true;
-                let p = (ms / 2500.0).clamp(0.0, 1.0);
-                let e = Easing::OutQuart.apply(p) as f32;
-                self.tree.set_masking(host, true);
-                self.tree.set_scale(host, v2(1.0 + (0.85 - 1.0) * e, 1.0 + (0.85 - 1.0) * e));
-                self.tree.set_rotation(host, e);
-                // lazer: `Content.FadeColour(Color4.Gray, duration)`; Color4.Gray is (128, 128, 128), and the framework's colour interpolation
-                // goes through linear space (PROVEN: `ui/fail.json` at 392 ms reads 0.9439, the sRGB-linear mix is 0.922)
-                let grey = Color4::new(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0);
-                self.tree.set_colour(host, ColourInfo::from_color4(osu_ui::colour::lerp_color4(ms, Color4::WHITE, grey, 0.0, 2500.0, |t| t)));
+                crate::frame::set_fail_transform(&mut self.tree, host, Some(ms));
                 self.tree.set_alpha(black, 1.0);
                 // redFlashLayer.FadeOutFromOne(1000): the layer's alpha 1 -> 0 over its Red 0.6 colour
                 // lazer: `if (config.Get<bool>(OsuSetting.FadePlayfieldWhenHealthLow)) redFlashLayer.FadeOutFromOne(1000)`
@@ -378,10 +370,7 @@ impl LazerField {
             }
             None if self.fail_active => {
                 self.fail_active = false;
-                self.tree.set_masking(host, false);
-                self.tree.set_scale(host, v2(1.0, 1.0));
-                self.tree.set_rotation(host, 0.0);
-                self.tree.set_colour(host, ColourInfo::from_color4(Color4::WHITE));
+                crate::frame::set_fail_transform(&mut self.tree, host, None);
                 self.tree.set_alpha(black, 0.0);
                 self.tree.set_alpha(flash, 0.0);
             }
@@ -476,7 +465,7 @@ impl LazerField {
                 b.playfield.set_show_cursor_trail(&mut self.tree, s.cursor_trail);
                 b.playfield.set_show_cursor_ripples(s.cursor_ripples);
                 b.playfield.set_map_colours(crate::settings::beatmap_colours(), s.combo_norm);
-                b.playfield.set_cursor_scale(&mut self.tree, Playfield::cursor_scale_for(s.cursor_size, s.auto_cursor_size, v.map.difficulty.cs));
+                b.playfield.set_cursor_size(&mut self.tree, s.cursor_size, s.auto_cursor_size, v.map.difficulty.cs);
                 // lazer: DrawableOsuRuleset binds ReplayCursorHideEnabled (only with a ReplayPlayer) and the analysis bindables to the config
                 let hide = self.replay_frames.is_some() && crate::settings::replay_hide_cursor();
                 if b.hide_cursor != hide {
@@ -543,7 +532,9 @@ impl LazerField {
 
     /// Whether an effect needs unmerged positions, in input order.
     pub fn wants_cursor_moves(&self) -> bool {
-        self.extras.flashlight.is_some() || self.legacy_skin().is_some_and(|s| s.cursor.particles.is_some())
+        self.extras.flashlight.is_some() || self.legacy_skin().is_none_or(|s| {
+            s.cursor.particles.is_some() || s.cursor.trail.is_none() || !s.cursor.disjoint_trail
+        })
     }
 
     /// One move in playfield coordinates. At most `2 * MAX_CURSOR_MOVES - 1` wait for the next frame; a flood past

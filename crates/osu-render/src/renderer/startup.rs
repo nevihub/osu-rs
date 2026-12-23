@@ -47,7 +47,7 @@ pub(super) fn ui_pipeline_thread(backend: wgpu::Backend, window: bool) -> bool {
 }
 
 /// Backends to try in order. `WGPU_BACKEND` (for example `vulkan`, `dx12`, `vulkan,dx12`) overrides: then only that
-/// set is tried. Otherwise the preference's first choice (on Windows `Auto` is Vulkan, see the shortcut below; `Dx12`
+/// set is tried. Otherwise the preference's first choice (on Windows `Auto` tries DX12 first; `Dx12`
 /// gives DXGI's `FLIP_DISCARD` swap chain with a frame-latency waitable object and `ALLOW_TEARING` for `Immediate`),
 /// then every backend when that gives no adapter.
 ///
@@ -141,7 +141,7 @@ fn without_vulkan(list: &mut Vec<Attempt>) {
 
 /// Whether every hardware GPU DXGI lists is Intel's. Intel's Vulkan driver (igvk64.dll) crashed the very first start
 /// on a T480s (UHD 620, 2026-12-08: the process died before its first frame, and only the next start fell back to DX12
-/// through `gpu_guard`), so `Auto` starts such PCs on DX12. A PC with any other GPU keeps Vulkan first. Asked once per
+/// through `gpu_guard`), so the fallback list omits Vulkan on Intel-only PCs by default. Asked once per
 /// process; DXGI's list needs no Vulkan driver loaded.
 fn only_intel_gpus() -> bool {
     static ONCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -326,10 +326,10 @@ fn backend_attempts_with(pref: BackendPreference, adapter_env: Option<&str>) -> 
 
 fn hardware_attempts_for(pref: BackendPreference) -> Vec<wgpu::Backends> {
     match pref {
-        // On Windows, DX12 gets a flip-model swap chain (PresentMon: Composed: Flip in borderless and
-        // Hardware: Legacy Flip in exclusive fullscreen, where Vulkan borderless falls back to Composed: Copy)
-        // and runs the background UI pipeline warmer; 16-run Windows PresentMon measurements (2026-12-13)
-        // confirmed 8.81 ms P99 present-to-display and 194.4 MiB working set on DX12.
+        // DX12 gets a flip-model swap chain and runs the background UI pipeline warmer. Windows may
+        // still compose fullscreen frames (see docs/LAZER-FIRST-RELEASE.md). The 16-run Windows
+        // PresentMon measurements (2026-12-13) recorded 8.81 ms P99 present-to-display and
+        // 194.4 MiB working set on DX12.
         BackendPreference::Auto if cfg!(windows) => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
         BackendPreference::Auto | BackendPreference::Any => vec![wgpu::Backends::all()],
         BackendPreference::Dx12 => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
@@ -505,13 +505,15 @@ impl Renderer {
                 continue;
             };
             let mut present_mode = pick_present_mode(cfg.present, &caps.present_modes);
+            #[cfg(windows)]
+            { present_mode = dxgi_exclusive::compatible_mode(adapter.get_info().backend, present_mode); }
             config.format = format;
             let mut capture_ok = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
             if capture_ok {
                 config.usage |= wgpu::TextureUsages::COPY_SRC;
             }
             config.present_mode = present_mode;
-            config.desired_maximum_frame_latency = frame_latency(adapter.get_info().backend, present_mode, cfg.present);
+            config.desired_maximum_frame_latency = wanted_frame_latency(adapter.get_info().backend, present_mode, cfg.present);
             trace.lap("caps");
             trace.lap("device");
             let device_lost = super::watch_device_lost(&device);
@@ -566,7 +568,11 @@ impl Renderer {
             }
             let (w, h) = (config.width, config.height);
             trace.lap("configure");
-            let target = Target::Window { surface, config, _window: window.clone() };
+            let target = Target::Window {
+                surface, config, _window: window.clone(),
+                #[cfg(windows)]
+                exclusive: dxgi_exclusive::enabled(adapter.get_info().backend).then(|| std::sync::atomic::AtomicBool::new(false)),
+            };
             let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), Some(device_lost), pipelines);
             r.supported_present = caps.present_modes;
             r.capture_ok = capture_ok;

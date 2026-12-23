@@ -74,6 +74,7 @@ struct Inner {
     exit_delay: Cell<f64>,
     last_activity: Cell<f64>,
     is_idle: Cell<bool>,
+    allow_idle: Cell<bool>,
     last_time: Cell<Option<f64>>,
     /// the side flashes' delayed fade-in on resume
     side_fade_in_at: Cell<Option<f64>>,
@@ -152,6 +153,7 @@ impl MainMenuScreen {
             exit_delay: Cell::new(3000.0),
             last_activity: Cell::new(0.0),
             is_idle: Cell::new(false),
+            allow_idle: Cell::new(true),
             last_time: Cell::new(None),
             side_fade_in_at: Cell::new(None),
         });
@@ -328,6 +330,14 @@ impl MainMenuScreen {
         i.is_idle.set(false);
     }
 
+    // lazer: GameIdleTracker.cs GameIdleTracker.AllowIdle
+    pub fn set_idle_allowed(&self, allowed: bool) {
+        self.0.allow_idle.set(allowed);
+        if !allowed {
+            self.0.is_idle.set(false);
+        }
+    }
+
     /// `MainMenu.OnExiting`: the exit request of the exit button or of a full hold (a host without its own quit path may call it too).
     pub fn request_exit(&self, tree: &mut Tree, rep: &mut dyn Reporter, via_hold_or_click: bool, time: f64) {
         let i = &self.0;
@@ -423,9 +433,11 @@ impl MainMenuScreen {
             i.side_fade_in_at.set(None);
             tree.apply_op(i.side.node(), Op::FadeIn { duration: 64.0, easing: Easing::InQuint });
         }
+        // lazer: IdleTracker.cs IdleTracker.Update
         if let Some(timeout) = i.config.idle_timeout
+            && i.allow_idle.get()
             && !i.is_idle.get()
-            && time - i.last_activity.get() >= timeout
+            && time - i.last_activity.get() > timeout
         {
             // `isIdle.ValueChanged`: true
             i.is_idle.set(true);

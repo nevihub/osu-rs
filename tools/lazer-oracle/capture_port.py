@@ -16,7 +16,7 @@ FLASH_TIMES = ("0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,30
 BLINDS_TIMES = ("80256,81384,81388,81392,81488,81640,81888,82136,82384,82388,82488,89756,97220,97224,"
                 "97472,97476,97576,97876,98276,98380,98676,98976,99276,99576,99972,99976,100256")
 SIDEBAR_Y = (161.71875, 226.40625, 291.09375, 349.3125, 407.53125, 472.21875, 536.90625)
-GROUPS = ("metadata", "random", "screenshots", "clock", "frame-sync", "flashlight", "blinds", "audio", "clicks", "blur", "collections", "panels", "statistics", "scroll", "scores", "deletion", "music", "hitsounds", "backgrounds", "particles", "settings")
+GROUPS = ("metadata", "random", "screenshots", "clock", "frame-sync", "flashlight", "blinds", "audio", "clicks", "blur", "flow-dim", "loader-logo", "toast-dismiss", "collections", "panels", "mod-hover", "hud-hddt", "hud-mod-entry", "statistics", "scroll", "scores", "deletion", "music", "hitsounds", "backgrounds", "particles", "settings")
 
 
 def sample_set(folder):
@@ -35,6 +35,31 @@ def sample_set(folder):
 def probes(scratch):
     yield "metadata", "metadata-language/metadata-language.json", ["metadata-language"]
     yield "random", "song-select-probe/random-selection.json", ["random-selection"]
+    # Observe the entry gate and every score update, including mid-roll retargets.
+    for filename, times in (("legacy-hddt-entry", range(0, 753, 4)),
+                            ("legacy-hddt", range(4000, 10001, 4))):
+        yield "hud-hddt", f"score-display/{filename}.json", [
+            "ui-tree", "player", "--map", str(ROOT / "reference/maps/linear.osu"),
+            "--size", "1920x1080", "--step-ms", "4", "--skin", "classic",
+            "--mods", "HD+DT", "--max-depth", "0", "--times", ",".join(map(str, times))]
+    # Observe HUDOverlay.LoadComplete before the first note, including the end of AlwaysExpanded.
+    yield "hud-mod-entry", "hud-mods-two/entry.json", [
+        "ui-tree", "player", "--map", str(ROOT / "reference/maps/linear.osu"),
+        "--size", "1920x1080", "--step-ms", "4", "--skin", "argon", "--mods", "HD",
+        "--max-depth", "11", "--times", "252,256,260,284,300,360,420,500,552,1000,1452,1456,1500,1580,1700,1952,6200"]
+    yield "loader-logo", "ui/player-loader/logo.json", [
+        "ui-tree", "player-loader", "--map", str(ROOT / "reference/maps/linear.osu"),
+        "--freeze-player-load", "--size", "1280x720", "--step-ms", "4", "--max-depth", "0",
+        "--times", "0,4,20,48,80,100,148,180,204,244,248,252,256,268,288,300,320,352,380,400,432,460,484,500,508,524,548,568,588,612,648,680,712,748,752,800,880,1000,1200,1500,1800,1820,1852,1900,1952,2000,2200,2400"]
+    yield "toast-dismiss", "notification-toast/dismiss.json", [
+        "ui-tree", "notification", "--only-present", "--size", "1280x720", "--step-ms", "4",
+        "--times", "796,996,1000,1004,1008,1012,1020,1060,1100,1200,1300,1400,1500,1596,1600,1604,1608,1612,1700",
+        "--script", str(HERE / "scripts/notification-dismiss.json")]
+    yield "mod-hover", "mod-select-panels/hover.json", [
+        "ui-tree", "mod-select", "--map", str(ROOT / "reference/maps/linear.osu"),
+        "--size", "1920x1080", "--step-ms", "4",
+        "--times", "1100,1300,1996,2100,2200,2240,2300,2440,2520,2576,2652,2700,2860,2996,3040,3300,3580,3996,4040,4100,4216,4340,4400,4500,4800,4940,5160,5296,5460,5552,5700,6000",
+        "--script", str(HERE / "scripts/mod-select-hover.json")]
     yield "panels", "results-panels/results.json", [
         "ui-tree", "results", "--map", str(ROOT / "reference/maps/linear.osu"),
         "--size", "1280x720", "--step-ms", "4", "--results-flair", "--results-panels",
@@ -111,6 +136,9 @@ def probes(scratch):
     yield "audio", "overlays/gameplay-wheel.json", ["gameplay-wheel"]
     yield "clicks", "overlays/gameplay-clicks.json", ["gameplay-clicks"]
     yield "blur", "overlays/gameplay-blur.json", ["gameplay-blur"]
+    yield "flow-dim", "break-dim/restore-select.json", [
+        "ui-tree", "break-dim", "--step-ms", "4", "--size", "1280x720", "--pause-at", "1500",
+        "--times", "1496,1500,1504,1516,1540,1580,1624,1700,1748,1752,1800,1900,2100,2296,2300,2320"]
     yield "audio", "overlays/audio-gains.json", ["audio-gains"]
     yield "audio", "overlays/menu-voice.json", ["menu-voice"]
     yield "settings", "settings-b/settings-b.json", ["settings-b"]
@@ -195,6 +223,12 @@ def capture(oracle, dotnet, output, groups, verify):
         for group, rel, args in probes(scratch):
             if group in groups:
                 run_env = dict(env, ORACLE_CURSOR_PARTICLES="1") if rel.endswith("/kiai-gameplay.json") else env
+                if group == "loader-logo":
+                    run_env = dict(env, ORACLE_LOADER_LOGO="1")
+                if group == "flow-dim":
+                    run_env = dict(env, ORACLE_DIM="0.7", ORACLE_DIM_WHEN_IGNORED="0.1")
+                if group == "mod-hover":
+                    run_env = dict(env, ORACLE_MOD_TOOLTIPS="1")
                 files[rel] = repeat(scratch, rel, [dotnet, str(oracle.resolve()), *args], run_env)
         if verify:
             changed = [rel for rel, src in files.items()

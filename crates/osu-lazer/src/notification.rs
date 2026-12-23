@@ -12,8 +12,8 @@
 //! A toast that was not clicked moves into the notification panel (`panel.rs`, after `attach_panel`), where it waits unread; with no panel
 //! attached it is gone. A notification with `sticky` stays where it is until it is clicked or closed (the "update ready" one), a progress notification
 //! slides away after its 2.5 s like any toast and goes on in the background, and the rest slide away after 12 s (important) or 2.5 s.
-//! The sounds of the close button's `HoverClickSounds` are not played, nor is the drag-to-dismiss and fling of `DragContainer`
-//! ported; the pulsing `NotificationLight` (it shows only in the panel) and the sound debounce's real clock are left out too. A toast that slides away leaves the flow when it starts to, as
+//! The close button and right-click fling a toast away. Dragging by hand, the close button's `HoverClickSounds` and the sound
+//! debounce's real clock are left out. A toast that slides away leaves the flow when it starts to, as
 //! lazer's does (`forwardNotification`: it moves into the tray).
 //!
 //! PROVEN against the oracle target `notification-panel` (`tests/it/notification_panel.rs`): the open panel with two simple notifications and an
@@ -83,6 +83,7 @@ pub enum NotificationEvent {
 #[derive(Clone, Default)]
 pub struct NotificationGlyphs {
     pub info_circle: Option<Texture>,
+    pub volume_mute: Option<Texture>,
     pub check: Option<Texture>,
     pub check_circle: Option<Texture>,
     pub times: Option<Texture>,
@@ -96,6 +97,7 @@ impl NotificationGlyphs {
     pub fn load(assets: &Path) -> NotificationGlyphs {
         let Ok(mut s) = IconStore::load(assets) else { return NotificationGlyphs::default() };
         NotificationGlyphs {
+            volume_mute: s.solid('\u{f6a9}'),
             info_circle: s.solid('\u{f05a}'),
             check: s.solid('\u{f00c}'),
             check_circle: s.solid('\u{f058}'),
@@ -136,6 +138,13 @@ pub struct NotificationSpec {
 }
 
 impl NotificationSpec {
+    // lazer: PlayerLoader.cs MutedNotification.load
+    pub fn muted(glyphs: &NotificationGlyphs) -> Self {
+        let mut spec = Self::simple("Your game volume is too low to hear anything! Click here to restore it.", glyphs.volume_mute.clone());
+        spec.icon_colour = Some(col(from_hex("ba0011")));
+        spec
+    }
+
     /// `new SimpleNotification { Text, Icon }`: important, closes when clicked, `UI/notification-default`.
     pub fn simple(text: &str, icon: Option<Texture>) -> NotificationSpec {
         NotificationSpec { kind: NotifKind::Simple, text: text.to_string(), icon, icon_colour: None, important: true, close_on_activate: true, sticky: false, state: ProgressState::Queued, progress: 0.0, pop_in_sample: "UI/notification-default" }
@@ -189,6 +198,8 @@ enum Place {
 struct Item {
     id: NotificationId,
     root: NodeId,
+    drag: NodeId,
+    fling_velocity: Cell<Option<Vec2>>,
     main: NodeId,
     background: NodeId,
     close_button: NodeId,
@@ -250,14 +261,34 @@ fn gray(v: f32) -> Color4 {
     Color4::new(v, v, v, 1.0)
 }
 
-/// `Notification.Close`: it fades out in 100 ms and leaves the tree after.
+/// lazer: Notification.cs Notification.Close. Only a manual dismissal in the tray flings.
 fn close_item(tree: &mut Tree, events: &Events, item: &Item, time: f64) {
     if item.closed.replace(true) {
         return;
     }
     events.borrow_mut().push(NotificationEvent::Closed(item.id));
-    tree.apply_op(item.root, Op::FadeOut { duration: 100.0, easing: Easing::None });
-    item.remove_at.set(Some(time + 100.0));
+    let (duration, easing) = if item.fling_velocity.get().is_some() { (600.0, Easing::In) } else { (100.0, Easing::None) };
+    tree.apply_op(item.root, Op::FadeOut { duration, easing });
+    item.remove_at.set(Some(time + duration));
+}
+
+// lazer: Notification.cs DragContainer.UpdateAfterChildren and DragContainer.BoundingBox
+fn update_fling(tree: &mut Tree, item: &Item, mut velocity: Vec2, elapsed: f32) {
+    let mut position = tree.node(item.drag).position;
+    tree.set_rotation(item.drag, (position.x * 0.1).min(0.0));
+    velocity.y += elapsed * 0.005;
+    position = position + velocity * elapsed;
+    item.fling_velocity.set(Some(velocity));
+    tree.set_position(item.drag, position);
+
+    // Keep the tray's shrinking slot independent of the rotating box. The first child's
+    // bounds include the top padding, and each scale acts on both Y and height.
+    let mut bounds = tree.bounding_box(item.main);
+    for scale in [(1.0 + position.x / 300.0).clamp(0.0, 1.0), (1.0 - position.y / 200.0).clamp(0.0, 1.0)] {
+        bounds.y *= scale;
+        bounds.h *= scale;
+    }
+    tree.set_height(item.root, bounds.y + bounds.h);
 }
 
 /// `ProgressNotification.updateState`
@@ -597,6 +628,8 @@ impl NotificationOverlay {
         let item = Item {
             id,
             root,
+            drag,
+            fling_velocity: Cell::new(None),
             main,
             background,
             close_button,
@@ -723,6 +756,10 @@ impl NotificationOverlay {
     /// The toasts that slide away on their own, and the closed ones leaving the tree. Call once a frame after setting the clock to `time`.
     pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, time: f64) {
         for i in &self.items {
+            if let Some(velocity) = i.fling_velocity.get() {
+                let elapsed = self.last_update.map_or(0.0, |last| (time - last).max(0.0)) as f32;
+                update_fling(tree, i, velocity, elapsed);
+            }
             // `scheduleDismissal`: a hovered toast waits another round
             if let Some(d) = i.deadline.get()
                 && time >= d
@@ -833,6 +870,12 @@ impl NotificationOverlay {
         self.items.iter().all(|i| i.place.get() == Place::Panel) && self.shadow_height < 0.05
     }
 
+    // lazer: NotificationOverlayToastTray.cs NotificationOverlayToastTray.ReceivePositionalInputAt
+    /// The flow intercepts hover until its slot shrinks past the pointer, even during a fling.
+    pub fn tray_contains(&self, tree: &Tree, screen: Vec2) -> bool {
+        self.items.iter().any(|i| i.place.get() == Place::Toast) && tree.contains(self.flow, screen)
+    }
+
     /// Whether `screen` is over a notification that takes the press (`ReceivePositionalInputAt` of the tray: its toasts only).
     pub fn contains(&self, tree: &Tree, screen: Vec2) -> bool {
         self.items.iter().any(|i| !i.closed.get() && i.place.get() == Place::Toast && tree.contains(i.main, screen))
@@ -883,6 +926,12 @@ fn close_or_cancel(tree: &mut Tree, events: &Events, item: &Item, time: f64) {
         p.state.set(ProgressState::Cancelled);
         apply_state(tree, p, ProgressState::Cancelled);
         return;
+    }
+    // lazer: Notification.cs DragContainer.FlingLeft. A stationary toast starts at a random leftward speed.
+    if item.place.get() == Place::Toast && !item.closed.get() {
+        item.fling_velocity.set(Some(v2(-0.3 - 0.5 * crate::rng::next_single(), 0.0)));
+        tree.clear_transforms(item.drag, None);
+        tree.set_auto_size_axes(item.root, Axes::NONE);
     }
     close_item(tree, events, item, time);
 }

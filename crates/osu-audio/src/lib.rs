@@ -49,6 +49,7 @@ pub use crate::filter::{FILTER_Q, FILTER_SLOTS, MAX_LOWPASS_CUTOFF, MIN_HIGHPASS
 pub use crate::levels::{FFT_SIZE, FREQUENCY_BINS, MusicLevels};
 pub use crate::latency::{HitLatency, HitLatencyBuckets, HitStamps, LATENCY_BUCKET_NS, LATENCY_BUCKETS, PartStats, Percentile, qpc_freq, qpc_now};
 pub use crate::resample::SpeedMode;
+pub use crate::samples::PreparedUiSample;
 pub use crate::stats::AudioStats;
 pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LOOPS};
 

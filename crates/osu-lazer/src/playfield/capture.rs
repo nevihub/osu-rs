@@ -382,10 +382,7 @@ fn stage(map: &str, playable: &Arc<osu_core::PlayableBeatmap>, [width, height]: 
     playfield.set_show_cursor_trail(&mut tree, cfg.cursor_trail);
     playfield.set_show_cursor_ripples(cfg.cursor_ripples);
     // `OsuCursor.CalculateCursorScale` (the app sets it each frame from the settings; lazer applies it at load)
-    let cursor_scale = Playfield::cursor_scale_for(cfg.cursor_size, cfg.auto_cursor_size, playable.difficulty.cs);
-    if cursor_scale != 1.0 {
-        playfield.set_cursor_scale(&mut tree, cursor_scale);
-    }
+    playfield.set_cursor_size(&mut tree, cfg.cursor_size, cfg.auto_cursor_size, playable.difficulty.cs);
     let breaks = BreakTracker::new(gameplay_start_time(Some((first.start_time, first.time_preempt))), playable.breaks.iter().map(|b| (b.start_time, b.end_time)));
     (tree, playfield, breaks)
 }
