@@ -437,9 +437,10 @@ impl Model {
     pub fn new_with(lib: &Library, collections: &[osu_library::Collection]) -> Self {
         let mut sets = Vec::with_capacity(lib.sets().len());
         let mut text = String::with_capacity(lib.sets().len() * 64);
-        let mut names = String::new();
-        let mut diffs = Vec::new();
-        let mut by_stars = Vec::new();
+        let count = lib.sets().iter().map(|s| s.difficulties.len()).sum();
+        let mut names = String::with_capacity(lib.sets().iter().flat_map(|s| &s.difficulties).map(|d| d.name.len() + 1).sum());
+        let mut diffs = Vec::with_capacity(count);
+        let mut by_stars = Vec::with_capacity(count);
         let md5_coll = Self::memberships(collections);
         for s in lib.sets() {
             let mut coll = u32::MAX;

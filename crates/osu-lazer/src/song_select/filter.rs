@@ -32,7 +32,7 @@ pub const FIELD_COUNT: usize = 7;
 impl SetText {
     fn new(s: &SetInfo) -> SetText {
         let fields = [&s.creator, &s.artist, &s.artist_unicode, &s.title, &s.title_unicode, &s.source, &s.tags];
-        let mut hay = String::new();
+        let mut hay = String::with_capacity(fields.iter().map(|f| f.len() + 1).sum());
         let mut off = [0u32; 8];
         for (i, f) in fields.iter().enumerate() {
             off[i] = hay.len() as u32;
@@ -40,7 +40,7 @@ impl SetText {
             hay.push('\0');
         }
         off[7] = hay.len() as u32;
-        let mut diff_hay = String::new();
+        let mut diff_hay = String::with_capacity(s.difficulties.iter().map(|d| d.name.len() + 1).sum());
         let mut diff_ends = Vec::with_capacity(s.difficulties.len());
         for d in &s.difficulties {
             diff_hay.extend(d.name.chars().map(fold));
@@ -530,7 +530,7 @@ mod tests {
         let mut flat = 0usize;
         for s in sets {
             let fields = [&s.creator, &s.artist, &s.artist_unicode, &s.title, &s.title_unicode, &s.source, &s.tags];
-            let mut hay = String::new();
+            let mut hay = String::with_capacity(fields.iter().map(|f| f.len() + 1).sum());
             for f in fields {
                 hay.extend(f.chars().map(fold));
                 hay.push('\0');

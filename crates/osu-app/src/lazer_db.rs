@@ -59,7 +59,7 @@ pub fn index_from_database(d: osu_library::LazerSkins) -> SkinIndex {
                 delete_pending: s.delete_pending,
                 selected: s.selected,
                 class: s.class,
-                files: SkinFiles::Owned(s.files),
+                files: SkinFiles::compact(s.files),
             })
             .collect(),
     }

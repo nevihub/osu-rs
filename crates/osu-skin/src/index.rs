@@ -5,6 +5,7 @@ use crate::skin::{Skin, SkinOptions};
 use crate::SkinError;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +18,8 @@ pub enum SkinFiles {
     Owned(Vec<(String, String)>),
     /// `count` items of (u32 length, name bytes, u32 length, hash bytes) in `blob[start..end]`.
     Packed { blob: Arc<Vec<u8>>, start: usize, end: usize, count: usize },
+    /// `count` items of (u32 length, name bytes, the 32 bytes of the sha256), see [`SkinFiles::compact`].
+    Compact { blob: Box<[u8]>, count: usize },
 }
 
 impl Default for SkinFiles {
@@ -26,10 +29,35 @@ impl Default for SkinFiles {
 }
 
 impl SkinFiles {
+    /// The list in one block, about 60 bytes a file where two strings take 160: a database with a few hundred skins has about
+    /// 100 000 files, and the index stays for the whole session. A list with a hash that is not 64 lowercase hex digits
+    /// stays as it is.
+    pub fn compact(files: Vec<(String, String)>) -> SkinFiles {
+        let mut blob = Vec::with_capacity(files.iter().map(|(name, _)| name.len() + 36).sum());
+        for (name, hash) in &files {
+            blob.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            blob.extend_from_slice(name.as_bytes());
+            let digit = |c: u8| match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                _ => None,
+            };
+            let (pairs, rest) = hash.as_bytes().as_chunks::<2>();
+            if pairs.len() != 32 || !rest.is_empty() {
+                return SkinFiles::Owned(files);
+            }
+            for &[a, b] in pairs {
+                let (Some(a), Some(b)) = (digit(a), digit(b)) else { return SkinFiles::Owned(files) };
+                blob.push(a << 4 | b);
+            }
+        }
+        SkinFiles::Compact { blob: blob.into_boxed_slice(), count: files.len() }
+    }
+
     pub fn len(&self) -> usize {
         match self {
             SkinFiles::Owned(v) => v.len(),
-            SkinFiles::Packed { count, .. } => *count,
+            SkinFiles::Packed { count, .. } | SkinFiles::Compact { count, .. } => *count,
         }
     }
 
@@ -41,12 +69,13 @@ impl SkinFiles {
         match self {
             SkinFiles::Owned(v) => SkinFilesIter::Owned(v.iter()),
             SkinFiles::Packed { blob, start, end, count } => SkinFilesIter::Packed { rest: &blob[*start..*end], left: *count },
+            SkinFiles::Compact { blob, count } => SkinFilesIter::Compact { rest: blob, left: *count },
         }
     }
 }
 
 impl<'a> IntoIterator for &'a SkinFiles {
-    type Item = (&'a str, &'a str);
+    type Item = (&'a str, Cow<'a, str>);
     type IntoIter = SkinFilesIter<'a>;
     fn into_iter(self) -> SkinFilesIter<'a> {
         self.iter()
@@ -56,13 +85,14 @@ impl<'a> IntoIterator for &'a SkinFiles {
 pub enum SkinFilesIter<'a> {
     Owned(std::slice::Iter<'a, (String, String)>),
     Packed { rest: &'a [u8], left: usize },
+    Compact { rest: &'a [u8], left: usize },
 }
 
 impl<'a> Iterator for SkinFilesIter<'a> {
-    type Item = (&'a str, &'a str);
+    type Item = (&'a str, Cow<'a, str>);
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            SkinFilesIter::Owned(it) => it.next().map(|(a, b)| (a.as_str(), b.as_str())),
+            SkinFilesIter::Owned(it) => it.next().map(|(a, b)| (a.as_str(), Cow::Borrowed(b.as_str()))),
             SkinFilesIter::Packed { rest, left } => {
                 if *left == 0 {
                     return None;
@@ -77,7 +107,17 @@ impl<'a> Iterator for SkinFilesIter<'a> {
                 };
                 let name = take()?;
                 let hash = take()?;
-                Some((name, hash))
+                Some((name, Cow::Borrowed(hash)))
+            }
+            SkinFilesIter::Compact { rest, left } => {
+                *left = left.checked_sub(1)?;
+                let (n, tail) = rest.split_first_chunk::<4>()?;
+                let (name, tail) = tail.split_at_checked(u32::from_le_bytes(*n) as usize)?;
+                let (sha, tail) = tail.split_first_chunk::<32>()?;
+                *rest = tail;
+                let digit = |d: u8| char::from(b"0123456789abcdef"[usize::from(d)]);
+                let hash: String = sha.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect();
+                Some((std::str::from_utf8(name).ok()?, Cow::Owned(hash)))
             }
         }
     }
@@ -277,7 +317,7 @@ impl SkinIndex {
         }
         let mut files = FileSet::new();
         for (name, hash) in &entry.files {
-            files.insert_path(name, hash_path(&self.files_root, hash)?);
+            files.insert_path(name, hash_path(&self.files_root, &hash)?);
         }
         let options = SkinOptions {
             is_classic_default: entry.class.ends_with("DefaultLegacySkin"),
@@ -304,4 +344,24 @@ pub(crate) fn hash_path(root: &Path, h: &str) -> Result<PathBuf, SkinError> {
         return Err(SkinError::BadHash(h.to_string()));
     }
     Ok(root.join(&h[0..1]).join(&h[0..2]).join(h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compact_list_reads_back_the_same() {
+        let sha = "00ff".repeat(16);
+        let files = vec![("skin.ini".to_string(), sha.clone()), ("Sounds/é.wav".to_string(), "9a".repeat(32)), (String::new(), sha)];
+        let packed = SkinFiles::compact(files.clone());
+        assert!(matches!(packed, SkinFiles::Compact { .. }));
+        assert_eq!(packed.len(), 3);
+        assert!(packed.iter().eq(files.iter().map(|(name, hash)| (name.as_str(), Cow::Borrowed(hash.as_str())))));
+        // a hash that would not read back letter for letter stays text
+        for odd in ["22cc".to_string(), "AB".repeat(32), "0g".repeat(32)] {
+            let files = vec![("a.png".to_string(), odd.clone())];
+            assert!(SkinFiles::compact(files).iter().eq([("a.png", Cow::Owned(odd))]));
+        }
+    }
 }

@@ -1340,6 +1340,7 @@ fn build_panel(size: [f32; 2], assets: &SettingsAssets) -> Result<(), String> {
     // Do not apply the names here: that built every hidden skin-dropdown row at startup. They stay in
     // `pending_skins` (or the warm receiver) and materialize in `prepare_open` when settings is first opened.
     built.tree.update();
+    built.tree.shrink_to_fit();
     crate::hub::with(|h| h.lazer_options = Some(built));
     Ok(())
 }

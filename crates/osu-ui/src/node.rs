@@ -454,7 +454,7 @@ pub struct Node {
     /// The quads of a `Kind::Quads` leaf, in window pixels, put by its owner each frame.
     pub quads: Vec<osu_render::UiQuad>,
     /// A run of sprites of a `Kind::Quads` leaf, drawn after its quads (`Tree::sprite_run_mut`).
-    pub sprite_run: Option<osu_render::UiSpriteRun>,
+    pub sprite_run: Option<Box<osu_render::UiSpriteRun>>,
     /// A `CircularProgress`'s arc (`Kind::CircularProgress`).
     pub circular: Option<ProgressState>,
     /// The glow a `CircularProgress` draws behind its arc (see [`ProgressGlow`]).

@@ -128,7 +128,7 @@ fn encode(stamp: Stamp, ix: &SkinIndex) -> Option<Vec<u8>> {
         o.u32(s.files.len() as u32);
         for (name, hash) in &s.files {
             o.str(name);
-            o.str(hash);
+            o.str(&hash);
         }
     }
     let sum = checksum(&o.0);
@@ -332,7 +332,7 @@ mod tests {
         let cached = read(&cache, &json, stamp).expect("cache reads back");
         assert!(same(&from_json, &first));
         assert!(same(&from_json, &cached));
-        assert_eq!(cached.skins[0].files.iter().nth(2), Some(("Sounds/a.wav", "22cc")));
+        assert_eq!(cached.skins[0].files.iter().nth(2), Some(("Sounds/a.wav", "22cc".into())));
         assert!(matches!(cached.skins[0].files, SkinFiles::Packed { .. }));
         assert!(cached.skins[1].protected && cached.skins[1].delete_pending && !cached.skins[1].selected);
     }

@@ -394,6 +394,7 @@ impl Library {
                     stable_sets += 1;
                 }
             }
+            sets.shrink_to_fit();
         }
         stable_sets
     }

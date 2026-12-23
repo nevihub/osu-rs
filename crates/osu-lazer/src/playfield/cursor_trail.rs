@@ -346,7 +346,7 @@ impl CursorTrail {
         let time = self.time;
         let exponent = self.params.fade_exponent;
         let slot = tree.sprite_run_mut(self.node);
-        let run = slot.get_or_insert_with(|| UiSpriteRun { geom, parts: Vec::with_capacity(MAX_SPRITES) });
+        let run = slot.get_or_insert_with(|| Box::new(UiSpriteRun { geom, parts: Vec::with_capacity(MAX_SPRITES) }));
         run.geom = geom;
         run.parts.clear();
         if !self.enabled {

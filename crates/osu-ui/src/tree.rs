@@ -185,6 +185,16 @@ impl Tree {
         &mut self.nodes[id.0 as usize]
     }
 
+    /// Gives back the spare room of the node lists: for a tree whose whole content was just built (a list grows by doubling, and
+    /// a settings panel's spare half is several MB).
+    pub fn shrink_to_fit(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.hot.shrink_to_fit();
+        self.draw_cache.shrink_to_fit();
+        self.recs.shrink_to_fit();
+        self.mask_bounds.shrink_to_fit();
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len() - self.free.len()
     }
@@ -298,7 +308,7 @@ impl Tree {
 
     /// The sprite run a `Kind::Quads` leaf draws after its quads: many sprites that share their texture, colours and transform, as
     /// cheap as the owner can make them (`osu_render::UiSpriteRun`). Like the quads, it is read at emit time and refilled each frame.
-    pub fn sprite_run_mut(&mut self, id: NodeId) -> &mut Option<osu_render::UiSpriteRun> {
+    pub fn sprite_run_mut(&mut self, id: NodeId) -> &mut Option<Box<osu_render::UiSpriteRun>> {
         let n = &mut self.nodes[id.0 as usize];
         assert!(n.kind == Kind::Quads, "not a Quads node");
         &mut n.sprite_run

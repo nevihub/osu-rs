@@ -294,6 +294,7 @@ impl SongSelectHost {
         tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
         tree.set_alpha(cursor, 0.0);
         tooltips.set_cursor(Some(cursor));
+        tree.shrink_to_fit();
         SongSelectHost {
             tree,
             input,
