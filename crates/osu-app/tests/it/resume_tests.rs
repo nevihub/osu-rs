@@ -106,6 +106,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         start: now,
         last_frame: now,
         next_frame: now,
+        pacing: Default::default(),
         occluded: false,
         occluded_tick: now,
         stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },

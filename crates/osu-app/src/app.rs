@@ -121,6 +121,8 @@ struct Stats {
     present_frames: u64,
     /// The oldest button stamp (QPC) not yet followed by a presented frame.
     pending_stamp: Option<i64>,
+    /// Raw stamp of the oldest cursor report no presented frame has shown yet.
+    pending_motion: Option<i64>,
     /// The numbers the diagnostics log keeps (see [`crate::diag`]).
     d: crate::diag::PlayDiag,
 }
@@ -367,6 +369,8 @@ pub(crate) struct App {
     start: Instant,
     last_frame: Instant,
     next_frame: Instant,
+    /// Draws a capped play's frames when input comes (see [`crate::input_pacing`]).
+    pacing: crate::input_pacing::InputPacing,
     /// The window cannot be seen (minimised or fully covered): no image is acquired and nothing is presented.
     occluded: bool,
     /// When the next occluded update tick is due.
@@ -734,6 +738,7 @@ impl App {
         }
         let entered = Instant::now();
         self.schedule_next_frame(entered);
+        self.pacing.frame_entered(entered);
         self.checks.frame(entered, !self.paused && !self.occluded && self.screen == PlayPhase::Play);
         // The swap chain's wait (frame latency, vsync) happens here, before input and the
         // clock are read: the frame is then drawn from data as fresh as it can be and presented as soon as it is
@@ -781,6 +786,7 @@ impl App {
         crate::track_fx::set_volumes(&self.audio, &self.settings);
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
         self.drain_input();
+        self.pacing.input_taken();
         // The pen reports this frame's input took (the stats overlay's pen timing).
         crate::hub::feed_tablet(rawinput::qpc_now());
         let now = Instant::now();
@@ -1023,6 +1029,7 @@ impl App {
         if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
             self.stats.d.skip_present();
             self.stats.pending_stamp = None;
+            self.stats.pending_motion = None;
             return;
         }
         self.sync_replay_timeline(crate::settings::replay_timeline_marks());
@@ -1213,6 +1220,11 @@ impl App {
                 self.stats.d.render_return(entered, after_acquire, returned, s);
             }
             let stamp = self.stats.pending_stamp.take();
+            if let Some(moved) = self.stats.pending_motion.take()
+                && rendered.as_ref().is_ok_and(|s| s.presented)
+            {
+                self.stats.d.motion.record_ms(self.qpc.ms_between(moved, presented));
+            }
             if rendered.as_ref().is_ok_and(|s| s.presented) && let Some(stamp) = stamp {
                 let d = self.qpc.ms_between(stamp, presented);
                 self.stats.present_frames += 1;

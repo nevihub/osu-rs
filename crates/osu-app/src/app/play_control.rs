@@ -83,6 +83,15 @@ impl App {
             return;
         }
         let events = &events[start..];
+        for ev in events {
+            match ev.kind {
+                InputKind::Move { .. } => {
+                    self.pacing.report(self.qpc.instant_of(ev.stamp_qpc));
+                    self.stats.pending_motion.get_or_insert(ev.stamp_qpc);
+                }
+                InputKind::Button { .. } => self.pacing.press(),
+            }
+        }
         // lazer: OsuFlashlight and LegacyCursorParticleSpewer receive every OnMouseMove before judge input merging.
         // Autopilot moves the cursor itself (lazer: OsuModAutopilot disables the mouse's position input), so the light follows that.
         if !self.mods.assist.autopilot

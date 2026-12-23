@@ -79,7 +79,7 @@ pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
 mod imp {
     use super::{push_event, Overflow, RawEvent, RawKind, QUEUE_CAPACITY};
     use crate::timed::Button;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{fence, AtomicBool, AtomicIsize, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -172,6 +172,8 @@ mod imp {
     }
 
     struct Shared {
+        /// The game thread sleeps and wants the next cursor move to wake it (once: an 8 kHz mouse must not flood it).
+        wake_on_move: AtomicBool,
         /// The game window; events are kept only while it is the foreground window.
         hwnd: AtomicIsize,
         over: Overflow,
@@ -197,7 +199,7 @@ mod imp {
         /// Windows refuses the window or the registration.
         pub fn start(wake: impl Fn() + Send + 'static) -> Result<RawInput, String> {
             let (producer, queue) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
-            let shared = Arc::new(Shared { hwnd: AtomicIsize::new(0), over: Overflow::default() });
+            let shared = Arc::new(Shared { wake_on_move: AtomicBool::new(false), hwnd: AtomicIsize::new(0), over: Overflow::default() });
             let (tx, rx) = mpsc::channel::<Result<u32, String>>();
             let thread_shared = Arc::clone(&shared);
             let thread = std::thread::Builder::new()
@@ -220,6 +222,13 @@ mod imp {
             self.shared.hwnd.store(hwnd, Ordering::Release);
         }
 
+        /// Whether the next cursor move calls `wake`, as every button does. Check [`RawInput::is_empty`] after turning it on:
+        /// a move just before it woke nobody.
+        pub fn wake_on_move(&self, on: bool) {
+            self.shared.wake_on_move.store(on, Ordering::SeqCst);
+            fence(Ordering::SeqCst);
+        }
+
         /// The next event in the order Windows reported them.
         pub fn pop(&mut self) -> Option<RawEvent> {
             self.queue.pop().ok()
@@ -238,7 +247,7 @@ mod imp {
             for ev in events {
                 producer.push(ev).expect("test queue capacity");
             }
-            RawInput { queue, shared: Arc::new(Shared { hwnd: AtomicIsize::new(0), over: Overflow::default() }), thread: None, thread_id: 0, base: QpcBase::new() }
+            RawInput { queue, shared: Arc::new(Shared { wake_on_move: AtomicBool::new(false), hwnd: AtomicIsize::new(0), over: Overflow::default() }), thread: None, thread_id: 0, base: QpcBase::new() }
         }
 
         /// Events dropped because the queue was full (moves first).
@@ -368,7 +377,7 @@ mod imp {
         }
         // SAFETY: GetRawInputData filled `buf` (aligned to 8 bytes, like RAWINPUT) with a RAWINPUT of `n` bytes.
         let ri: &RAWINPUT = unsafe { &*(buf.as_ptr().cast::<RAWINPUT>()) };
-        let mut woke = false;
+        let (mut woke, mut moved_on) = (false, false);
         if ri.header.dwType == RIM_TYPEKEYBOARD.0 {
             // SAFETY: the header says this report is a keyboard one, so the `keyboard` member is the one that was written.
             let kb = unsafe { ri.data.keyboard };
@@ -406,6 +415,7 @@ mod imp {
             let Some(client) = cursor_client(shared) else { return };
             // MOUSE_MOVE_ABSOLUTE is bit 0 of usFlags: an absolute report's lastX/lastY are coordinates, not a movement.
             let absolute = u32::from(m.usFlags.0) & 1 != 0;
+            moved_on = moved;
             if moved {
                 // Pen timing (tablet_view): one stamp per report that moved the cursor.
                 crate::tablet_view::RING.note(qpc, absolute);
@@ -419,7 +429,8 @@ mod imp {
                 }
             }
         }
-        if woke {
+        fence(Ordering::SeqCst);
+        if (moved_on && shared.wake_on_move.swap(false, Ordering::SeqCst)) || woke {
             wake();
         }
     }
@@ -496,6 +507,7 @@ mod imp {
             Err("raw input is not available on Linux: events are stamped when the window handles them (winit)".into())
         }
         pub fn set_window(&self, _hwnd: isize) {}
+        pub fn wake_on_move(&self, _on: bool) {}
         /// Test-only queue preloaded with `events` (no thread), as on Windows.
         #[cfg(test)]
         pub fn test_queue(events: Vec<RawEvent>) -> RawInput {

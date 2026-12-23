@@ -325,6 +325,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         start: now,
         last_frame: now,
         next_frame: now,
+        pacing: Default::default(),
         occluded: false,
         occluded_tick: now,
         // No clock reading yet. (Starting at 0.0 flagged every map whose lead-in is negative as a clock that

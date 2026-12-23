@@ -1,0 +1,275 @@
+//! When a capped play draws its next frame: as soon as there is fresh input to show, at the cap's average rate.
+//!
+//! A plain cap draws at fixed times, so a cursor report or a press waits up to a whole period before a frame shows it
+//! (half on average). Here fresh input draws at once and borrows the time from the frames after it; frames without input
+//! pay it back. The rule knows nothing about the device: a mouse at 125 Hz or 8 kHz, a tablet's absolute reports and the
+//! window's own cursor events all go through it.
+//!
+//! - Fresh input: draw now, but not sooner than [`MIN_GAP`] of a period after the last frame, nor more than [`LEAD`]
+//!   periods ahead of the cap's own schedule.
+//! - Nothing new: draw at the cap's schedule. Borrowed time is paid back by frames at most [`REPAY`] of a period apart, so
+//!   a cursor that stops leaves no visible gap.
+//! - Reports that come at a steady rate can be predicted, and the frames then keep step with them: the frames between two
+//!   reports are spread evenly, and the one that would come just before a report waits for it, to show the new position
+//!   instead of the old one.
+//!
+//! Pure arithmetic on times. `App::about_to_wait` does the waiting.
+
+use std::time::{Duration, Instant};
+
+/// Shortest distance between two frames, in periods.
+const MIN_GAP: f64 = 0.4;
+/// How far fresh input may run ahead of the cap's schedule, in periods.
+const LEAD: f64 = 2.0;
+/// Longest distance between frames without input while borrowed time is paid back, in periods.
+const REPAY: f64 = 1.25;
+/// Longest distance between frames in step with the reports, in periods: past it one more frame goes between two reports.
+const STRETCH: f64 = 1.35;
+/// How far keeping step may exceed the cap. A 1000 Hz mouse whose clock runs a little fast still gets a frame for each
+/// report at a 1000 fps cap, instead of slipping slowly out of step, and a 133 Hz tablet gets two even frames a report at
+/// a 240 fps cap (266 fps), instead of losing one of them now and then, which shows as a stutter.
+const OVERRUN: f64 = 1.15;
+/// How far keeping step may fall behind the cap before one more frame goes between two reports.
+const SHORT: f64 = 1.03;
+/// Longest wait for a report that is late by its usual jitter, in periods.
+const SLACK: f64 = 0.3;
+/// Report intervals looked at to predict the next report.
+const INTERVALS: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InputPacing {
+    last_frame: Option<Instant>,
+    last_report: Option<Instant>,
+    /// The latest report intervals in seconds, newest at `at - 1`.
+    intervals: [f64; INTERVALS],
+    at: usize,
+    /// Input came since the last frame looked.
+    fresh: bool,
+}
+
+impl InputPacing {
+    /// A cursor report the device sent at `stamp`.
+    pub fn report(&mut self, stamp: Instant) {
+        if let Some(last) = self.last_report {
+            // Two reports read in one go (the window's events) carry no rate.
+            let gap = stamp.saturating_duration_since(last).as_secs_f64();
+            if gap < 20e-6 {
+                self.fresh = true;
+                return;
+            }
+            self.intervals[self.at % INTERVALS] = gap;
+            self.at = self.at % INTERVALS + 1;
+        }
+        self.last_report = Some(stamp);
+        self.fresh = true;
+    }
+
+    /// A press or release: worth a frame, no report rate.
+    pub fn press(&mut self) {
+        self.fresh = true;
+    }
+
+    /// A frame starts.
+    pub fn frame_entered(&mut self, now: Instant) {
+        self.last_frame = Some(now);
+    }
+
+    /// More than half a period late: something other than this schedule holds the frame back.
+    pub fn is_overdue(&self, now: Instant, period: Duration) -> bool {
+        self.last_frame.is_some_and(|last| now.saturating_duration_since(last) > period.mul_f64(1.5))
+    }
+
+    /// The frame took all the input there was.
+    pub fn input_taken(&mut self) {
+        self.fresh = false;
+    }
+
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
+    /// The report interval in seconds and how far single ones stray from it, when the last ones agree. The mean, as the
+    /// jitter of the reports in between cancels out.
+    fn steady(&self) -> Option<(f64, f64)> {
+        let mean = self.intervals.iter().sum::<f64>() / INTERVALS as f64;
+        let stray = self.intervals.iter().map(|i| (i - mean).abs()).fold(0.0, f64::max);
+        (stray < mean * 0.25).then_some((mean, stray))
+    }
+
+    /// Frames from one report to the next when each report gets a frame, for a report interval of `m` periods.
+    fn frames_per_report(m: f64) -> f64 {
+        let under = m.floor().max(1.0);
+        let fit = if m > under * SHORT && under + 1.0 <= m * OVERRUN { under + 1.0 } else { under };
+        if m > fit * STRETCH { fit + 1.0 } else { fit }
+    }
+
+    /// The time the cap's schedule moves on for one frame: a period, or slightly less while frames keep step with reports
+    /// that come slightly too fast for the cap (see [`OVERRUN`]).
+    pub fn cost(&self, period: Duration) -> Duration {
+        let Some((m, _)) = self.steady() else { return period };
+        let p = period.as_secs_f64();
+        let step = if m * OVERRUN >= p {
+            m / Self::frames_per_report(m / p)
+        } else {
+            (p / m).round() * m
+        };
+        if step < p && step * OVERRUN >= p { Duration::from_secs_f64(step) } else { period }
+    }
+
+    /// When to draw, seen from `now`. `next` is the cap's schedule. A time that has passed means now.
+    pub fn target(&self, now: Instant, next: Instant, period: Duration) -> Instant {
+        let Some(last) = self.last_frame else { return next };
+        let p = period.as_secs_f64();
+        let secs = Duration::from_secs_f64;
+        let earliest = next.checked_sub(period.mul_f64(LEAD)).unwrap_or(last).max(last + secs(p * MIN_GAP)).min(next);
+        let idle = next.min((last + secs(p * REPAY)).max(now));
+        let steady = self.steady().zip(self.last_report).filter(|&((m, _), report)| now.saturating_duration_since(report).as_secs_f64() < m * 1.5);
+        let Some(((m, stray), report)) = steady else {
+            return if self.fresh { earliest } else { idle };
+        };
+        // Room for the report's own jitter; its arrival ends the wait, so this costs only when it does not come.
+        let slack = (m * 0.1).min(p * 0.15).max(stray.min(p * SLACK));
+        if m * OVERRUN >= p {
+            // A frame for every report, and even steps between them.
+            if self.fresh {
+                return earliest;
+            }
+            let step = m / Self::frames_per_report(m / p);
+            let done = (last.saturating_duration_since(report).as_secs_f64() / step).round();
+            let at = report + secs((done + 1.0) * step);
+            let expected = report + secs(m);
+            // The frame before the report is left out when the cap has no room for it.
+            let full = step * OVERRUN < p && next > at + period;
+            return if at + secs(step * 0.5) > expected || full { at.max(expected + secs(slack)) } else { at };
+        }
+        // More reports than frames: at the cap's rate, each frame right after a report.
+        let due = if self.fresh { earliest } else { idle };
+        let since = due.max(now).saturating_duration_since(report).as_secs_f64();
+        let expected = report + secs((since / m).floor() * m + m + slack);
+        if (!self.fresh || since > m * 0.5) && expected <= last + secs(p * STRETCH) { due.max(expected) } else { due }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Input-to-frame delays (ms, sorted), frame gaps (ms, sorted) and frames per second of a simulated play.
+    struct Run {
+        delay: Vec<f64>,
+        gaps: Vec<f64>,
+        fps: f64,
+    }
+
+    fn at(v: &[f64], q: f64) -> f64 {
+        v[((v.len() - 1) as f64 * q) as usize]
+    }
+
+    /// Ten seconds at `cap` with a device at `hz` that jitters by up to `jitter` ms, moving during `moving` of each second.
+    /// Waits end up to 60 us late and a frame takes `work` ms.
+    fn simulate(cap: f64, hz: f64, jitter: f64, moving: f64, adaptive: bool) -> Run {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let work = 0.25;
+        let t0 = Instant::now();
+        let ms = |t: f64| t0 + Duration::from_secs_f64(t / 1000.0);
+        let reports: Vec<f64> = (0..(hz * 10.0) as usize)
+            .map(|i| 0.37 + i as f64 * 1000.0 / hz + (rnd() - 0.5) * 2.0 * jitter)
+            .filter(|t| (t / 1000.0).fract() < moving)
+            .collect();
+        let period = Duration::from_secs_f64(1.0 / cap);
+        let mut pacing = InputPacing::default();
+        let (mut now, mut next, mut read) = (0.0f64, t0, 0usize);
+        let (mut delay, mut frames) = (Vec::new(), Vec::new());
+        let mut waiting: Vec<f64> = Vec::new();
+        while now < 10_000.0 {
+            while read < reports.len() && reports[read] <= now {
+                pacing.report(ms(reports[read]));
+                waiting.push(reports[read]);
+                read += 1;
+            }
+            let target = if adaptive { pacing.target(ms(now), next, period) } else { next };
+            if ms(now) < target {
+                let due = target.duration_since(t0).as_secs_f64() * 1000.0 + rnd() * 0.06;
+                // a report ends the wait
+                now = match reports.get(read) {
+                    Some(&r) if adaptive && r + 0.02 < due => (r + 0.02).max(now),
+                    _ => due.max(now + 1e-6),
+                };
+                continue;
+            }
+            pacing.frame_entered(ms(now));
+            let cost = if adaptive { pacing.cost(period) } else { period };
+            let due = next + cost;
+            next = if ms(now) >= due { ms(now) + cost } else { due };
+            pacing.input_taken();
+            delay.extend(waiting.drain(..).map(|r| now - r));
+            frames.push(now);
+            now += work;
+        }
+        let mut gaps: Vec<f64> = frames.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_unstable_by(f64::total_cmp);
+        delay.sort_unstable_by(f64::total_cmp);
+        Run { delay, gaps, fps: frames.len() as f64 / 10.0 }
+    }
+
+    #[test]
+    fn fresh_input_is_shown_at_once_at_every_report_rate_without_beating_the_cap() {
+        for cap in [240.0, 480.0, 1000.0, 1120.0] {
+            let p = 1000.0 / cap;
+            for hz in [125.0, 133.0, 200.0, 250.0, 300.0, 500.0, 999.5, 1000.0, 1000.6, 2000.0, 4000.0, 8000.0] {
+                for moving in [1.0, 0.55] {
+                    let plain = simulate(cap, hz, 0.04, moving, false);
+                    let run = simulate(cap, hz, 0.04, moving, true);
+                    let what = format!("cap {cap} reports {hz} moving {moving}");
+                    eprintln!(
+                        "{what}: delay p50 {:.3} p95 {:.3} max {:.3} (plain {:.3} {:.3} {:.3}), gap p99 {:.3} max {:.3}, fps {:.1}",
+                        at(&run.delay, 0.5), at(&run.delay, 0.95), at(&run.delay, 1.0),
+                        at(&plain.delay, 0.5), at(&plain.delay, 0.95), at(&plain.delay, 1.0),
+                        at(&run.gaps, 0.99), at(&run.gaps, 1.0), run.fps
+                    );
+                    assert!(run.fps <= cap * 1.155 && run.fps >= cap.min(if hz > cap { cap } else { (cap / hz * OVERRUN).floor() * hz }) * 0.965, "{what}: {} fps", run.fps);
+                    // Between 1.35 and 1.92 periods a report, now and then a report interval has no frame of its own inside.
+                    let longest = if (STRETCH..2.0).contains(&(cap / hz)) { 2.0 } else { 1.6 };
+                    assert!(at(&run.gaps, 1.0) <= p * longest + 0.15, "{what}: a gap of {} ms", at(&run.gaps, 1.0));
+                    // Reports at or under the cap's rate are each drawn at once.
+                    if hz <= cap * 1.001 {
+                        assert!(at(&run.delay, 0.95) < (0.12 * p).max(0.15), "{what}: p95 {}", at(&run.delay, 0.95));
+                    }
+                    assert!(at(&run.delay, 0.95) <= at(&plain.delay, 0.95) + 0.1, "{what}: worse than a plain cap");
+                }
+            }
+        }
+    }
+
+    /// A jittery report clock (a busy PC, a Bluetooth tablet) must not cost evenness: no more doubled frames than one in 200.
+    #[test]
+    fn jittery_reports_leave_the_frames_even() {
+        for (cap, hz) in [(240.0f64, 125.0f64), (240.0, 133.0), (240.0, 1000.0), (480.0, 125.0), (1000.0, 125.0), (1000.0, 133.0), (1000.0, 1000.0)] {
+            let p = 1000.0 / cap;
+            let jitter = (100.0 / hz).min(0.5);
+            let plain = simulate(cap, hz, jitter, 1.0, false);
+            let run = simulate(cap, hz, jitter, 1.0, true);
+            let what = format!("cap {cap} reports {hz} jitter {jitter}");
+            eprintln!(
+                "{what}: delay p50 {:.3} p95 {:.3} (plain {:.3} {:.3}), gap p99 {:.3} p99.5 {:.3} max {:.3}, fps {:.1}",
+                at(&run.delay, 0.5), at(&run.delay, 0.95), at(&plain.delay, 0.5), at(&plain.delay, 0.95),
+                at(&run.gaps, 0.99), at(&run.gaps, 0.995), at(&run.gaps, 1.0), run.fps
+            );
+            assert!(at(&run.gaps, 0.995) <= p * 1.5 + 0.1, "{what}: a gap of {} ms", at(&run.gaps, 0.995));
+            // A plain cap out of step with the reports: up to a period, evenly spread.
+            assert!(at(&run.delay, 0.5) <= p * 0.5 && at(&run.delay, 0.95) <= p * 0.95, "{what}: worse than a plain cap");
+        }
+    }
+
+    #[test]
+    fn a_play_without_input_keeps_the_plain_cap() {
+        let run = simulate(1000.0, 0.0, 0.0, 0.0, true);
+        assert!((run.fps - 1000.0).abs() < 1.0 && at(&run.gaps, 1.0) < 1.1, "{} fps, longest gap {}", run.fps, at(&run.gaps, 1.0));
+    }
+}

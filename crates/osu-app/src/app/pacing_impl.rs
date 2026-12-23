@@ -12,6 +12,9 @@ use winit::event_loop::ControlFlow;
 /// CPU 65.3 % vs 55.5 % of one core.)
 const SPIN: Duration = Duration::from_micros(300);
 
+/// The same for fresh input that must keep its distance from the last frame.
+const FRESH_SPIN: Duration = Duration::from_micros(400);
+
 fn spin_override() -> Option<Duration> {
     static OVERRIDE: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     *OVERRIDE.get_or_init(|| {
@@ -70,39 +73,66 @@ impl App {
         self.occluded = occluded;
     }
 
+    /// The event loop empties its message queue before it asks for a frame, and a fast mouse can keep that queue filled: then
+    /// the cursor messages themselves let the frame through.
+    #[cfg(windows)]
+    pub(crate) fn frame_overdue(&self) -> bool {
+        let period = self.args.active_cap().map_or(Duration::from_millis(1), |cap| Duration::from_secs_f64(1.0 / cap));
+        !self.occluded && self.pacing.is_overdue(Instant::now(), period)
+    }
+
     /// Decides when the next frame is drawn. The event thread never sleeps inside a handler: with a frame-rate
     /// cap it waits in the event loop (`WaitUntil`, which any event cuts short) until just before the frame is
-    /// due, spins up to 0.3 ms (taking in input the whole time) and then asks for the redraw. Occluded,
+    /// due or input comes (see [`crate::input_pacing`]), spins up to 0.3 ms (taking in input the whole time) and then asks for the redraw. Occluded,
     /// nothing is drawn: a slow tick keeps the update running (judging by audio time) and the redraw is ready
     /// at once when the window is uncovered again.
-    /// Returns `true` when the loop is going back to sleep (`WaitUntil` or occluded) without requesting a redraw.
+    /// Returns `true` when the loop is going back to sleep (`WaitUntil` or occluded), `false` when the frame is due: on Windows
+    /// the caller draws it, elsewhere a redraw is requested.
     pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) -> bool {
         self.drain_input();
         if self.window.is_none() || crate::pacing::occluded_wait(el, &self.window, &mut self.occluded_tick, self.occluded) {
             return true;
         }
         if let Some(cap) = self.args.active_cap() {
-            let now = Instant::now();
             let spin = spin_margin(cap);
-            if self.next_frame > now + spin {
+            let period = Duration::from_secs_f64(1.0 / cap);
+            // VSync paces the frames itself: drawing early would only queue them.
+            let follow = self.args.present_for(crate::settings::frame_limit()) == osu_render::PresentPreference::LowestLatency;
+            let due = |app: &App| if follow { app.pacing.target(Instant::now(), app.next_frame, period) } else { app.next_frame };
+            let mut target = due(self);
+            // Fresh input waits a fraction of a period at most: too short for a timer.
+            let margin = if self.pacing.is_fresh() { spin.max(FRESH_SPIN) } else { spin };
+            if target > Instant::now() + margin {
+                let wake = follow && self.sens.relative;
+                if let Some(raw) = self.raw.as_ref() {
+                    raw.wake_on_move(wake && !self.pacing.is_fresh());
+                    if wake && !raw.is_empty() {
+                        // A report came just before: look again at once.
+                        el.set_control_flow(ControlFlow::Poll);
+                        return true;
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 if spin.is_zero() {
-                    wake_at(self.next_frame);
+                    wake_at(target);
                 }
-                el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - spin));
+                el.set_control_flow(ControlFlow::WaitUntil(target - margin));
                 return true;
             }
-            while Instant::now() < self.next_frame {
+            while Instant::now() < target {
                 // The event loop cannot change modes here. Check only the producer's
                 // queue until an event arrives, avoiding an atomic swap on every spin.
                 if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
                     self.drain_input();
+                    target = target.min(due(self));
                 }
                 std::hint::spin_loop();
             }
         }
         el.set_control_flow(ControlFlow::Poll);
-        if let Some(w) = &self.window { w.request_redraw(); }
+        // On Windows the caller draws at once: a requested redraw comes as `WM_PAINT`, which Windows hands out only when no
+        // other message waits, so the messages of a fast mouse would hold the frame back.
+        if !cfg!(windows) && let Some(w) = &self.window { w.request_redraw(); }
         false
     }
 

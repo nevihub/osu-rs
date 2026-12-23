@@ -1923,6 +1923,10 @@ impl ApplicationHandler for Game<'_, '_> {
         if self.opening.is_some() && matches!(event, WindowEvent::CloseRequested) {
             return self.quit(el);
         }
+        #[cfg(windows)]
+        if matches!(event, WindowEvent::CursorMoved { .. }) && self.play.as_ref().is_some_and(|p| p.frame_overdue()) {
+            self.window_event(el, _id, WindowEvent::RedrawRequested);
+        }
         if let WindowEvent::MouseWheel { delta, .. } = &mut event {
             crate::scroll_input::apply_shift(delta, self.mods.shift_key());
         }
@@ -2096,6 +2100,10 @@ impl ApplicationHandler for Game<'_, '_> {
         if let Some(p) = self.play.as_mut() {
             if p.about_to_wait(el) {
                 return;
+            }
+            #[cfg(windows)]
+            if let Some(id) = self.window.as_ref().map(|w| w.id()) {
+                return self.window_event(el, id, WindowEvent::RedrawRequested);
             }
         } else if let Some(m) = self.menu.as_mut() {
             el.set_control_flow(ControlFlow::Poll);
