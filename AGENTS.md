@@ -82,3 +82,5 @@ Iterate with clippy, not `cargo check` or `cargo build`: clippy and check share 
 ## Done
 
 Clippy and tests pass for your crate, and your report shows the real output of each, what is unfinished, and any proposal for another folder.
+
+Automatically, without asking, have Astra 6.3 verify your finished work before you merge it or report it done. The orchestrator does the work; Astra is its eyes and ears, with native visual and audio capabilities Claude lacks. Start one `delegate_task` with `providerInstanceId: codex`, `model: gpt-6.3-astra`, `reasoningEffort: medium`. Give it the request, the diff, check results and absolute paths to the affected captures, recordings and lazer references. Ask it to look and listen for mismatches, and keep it read-only. Fix confirmed findings, then recheck. If Astra is unavailable, report the work as unverified by Astra.
