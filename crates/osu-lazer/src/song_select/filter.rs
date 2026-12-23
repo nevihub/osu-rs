@@ -9,7 +9,7 @@
 //! per set instead of seven per difficulty, and the difficulty names are folded once. Results are the same as lazer's per-field checks.
 
 use super::criteria::{fold, fold_str, FilterCriteria, MatchMode, OptionalTextFilter, SortMode};
-use super::data::SetInfo;
+use super::data::{DifficultyInfo, SetInfo};
 use std::cmp::Ordering;
 
 /// Folded searchable text of one set and its difficulty names.
@@ -90,25 +90,29 @@ fn spans_junction(finder: &memchr::memmem::Finder<'_>, hay: &[u8], diff_hay: &[u
 
 impl SearchIndex {
     pub fn new(sets: &[SetInfo]) -> SearchIndex {
-        let mut diff_names = Vec::new();
-        let mut diff_authors = Vec::new();
-        let mut diff_base = Vec::with_capacity(sets.len() + 1);
-        for s in sets {
-            diff_base.push(diff_names.len() as u32);
-            for d in &s.difficulties {
-                diff_names.push(fold_str(&d.name));
-                diff_authors.push(fold_str(d.author_of(s)));
+        // Folding the text of a big library takes 100 ms on one core, with the window waiting: a thread for every part of the sets.
+        let threads = if sets.len() < 1000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) };
+        let fold = |sets: &[SetInfo]| {
+            let of = |f: fn(&SetInfo, &DifficultyInfo) -> String| sets.iter().flat_map(|s| s.difficulties.iter().map(move |d| f(s, d))).collect::<Vec<_>>();
+            (sets.iter().map(SetText::new).collect::<Vec<_>>(), of(|_, d| fold_str(&d.name)), of(|s, d| fold_str(d.author_of(s))))
+        };
+        let (mut texts, mut diff_names, mut diff_authors) = (Vec::with_capacity(sets.len()), Vec::new(), Vec::new());
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = sets.chunks(sets.len().div_ceil(threads).max(1)).map(|part| scope.spawn(move || fold(part))).collect();
+            for part in parts {
+                let (t, n, a) = part.join().expect("fold the search text");
+                texts.extend(t);
+                diff_names.extend(n);
+                diff_authors.extend(a);
             }
-        }
-        diff_base.push(diff_names.len() as u32);
-        SearchIndex {
-            sets: sets.iter().map(SetText::new).collect(),
-            diff_names,
-            diff_authors,
-            diff_base,
-            cache: Default::default(),
-            cache_order: Default::default(),
-        }
+        });
+        let mut diff_base = Vec::with_capacity(sets.len() + 1);
+        diff_base.push(0);
+        diff_base.extend(sets.iter().scan(0, |end, s| {
+            *end += s.difficulties.len() as u32;
+            Some(*end)
+        }));
+        SearchIndex { sets: texts, diff_names, diff_authors, diff_base, cache: Default::default(), cache_order: Default::default() }
     }
 
     fn diff_author(&self, set: usize, diff: usize) -> &str {

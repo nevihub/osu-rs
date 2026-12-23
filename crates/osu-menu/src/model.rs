@@ -507,37 +507,47 @@ impl Model {
         &self.diffs[(self.sets[set as usize].first + di as u32) as usize]
     }
 
-    /// Set indices in the order of `mode`, computed once per mode.
-    fn ensure_order(&mut self, mode: SortMode) {
-        let slot = mode.index();
-        if self.orders[slot].is_none() {
-            let mut v: Vec<u32> = (0..self.sets.len() as u32).collect();
-            let sets = &self.sets;
-            let text = self.text.as_str();
-            let cmp = |a: &u32, b: &u32| -> Ordering {
-                let (x, y) = (&sets[*a as usize], &sets[*b as usize]);
-                let (xt, yt) = (x.text.title(text), y.text.title(text));
-                let primary = match mode {
-                    SortMode::Title => xt.cmp(yt),
-                    SortMode::Artist => x.text.artist(text).cmp(y.text.artist(text)).then_with(|| xt.cmp(yt)),
-                    SortMode::Creator => x.text.creator(text).cmp(y.text.creator(text)),
-                    SortMode::Stars | SortMode::Rank => xt.cmp(yt),
-                    SortMode::Length => x.max_len.total_cmp(&y.max_len),
-                    SortMode::Bpm => x.max_bpm.total_cmp(&y.max_bpm),
-                    SortMode::SetId => y.date_added.cmp(&x.date_added).then_with(|| y.online_id.unwrap_or(0).cmp(&x.online_id.unwrap_or(0))),
-                    SortMode::LastPlayed => y.last_played.cmp(&x.last_played),
-                };
-                primary.then_with(|| xt.cmp(yt)).then_with(|| a.cmp(b))
+    /// Set indices in the order of `mode`.
+    fn order(&self, mode: SortMode) -> Vec<u32> {
+        let mut v: Vec<u32> = (0..self.sets.len() as u32).collect();
+        let sets = &self.sets;
+        let text = self.text.as_str();
+        let cmp = |a: &u32, b: &u32| -> Ordering {
+            let (x, y) = (&sets[*a as usize], &sets[*b as usize]);
+            let (xt, yt) = (x.text.title(text), y.text.title(text));
+            let primary = match mode {
+                SortMode::Title => xt.cmp(yt),
+                SortMode::Artist => x.text.artist(text).cmp(y.text.artist(text)).then_with(|| xt.cmp(yt)),
+                SortMode::Creator => x.text.creator(text).cmp(y.text.creator(text)),
+                SortMode::Stars | SortMode::Rank => xt.cmp(yt),
+                SortMode::Length => x.max_len.total_cmp(&y.max_len),
+                SortMode::Bpm => x.max_bpm.total_cmp(&y.max_bpm),
+                SortMode::SetId => y.date_added.cmp(&x.date_added).then_with(|| y.online_id.unwrap_or(0).cmp(&x.online_id.unwrap_or(0))),
+                SortMode::LastPlayed => y.last_played.cmp(&x.last_played),
             };
-            v.sort_by(cmp);
-            self.orders[slot] = Some(v);
+            primary.then_with(|| xt.cmp(yt)).then_with(|| a.cmp(b))
+        };
+        v.sort_by(cmp);
+        v
+    }
+
+    /// [`Self::order`], computed once per mode.
+    fn ensure_order(&mut self, mode: SortMode) {
+        if self.orders[mode.index()].is_none() {
+            self.orders[mode.index()] = Some(self.order(mode));
         }
     }
 
-    /// All sets' orders, computed now (the menu does it off the UI thread before it swaps a new model in).
+    /// All sets' orders, computed now, a thread each (the menu does it off the UI thread before it swaps a new model in).
     pub fn warm_orders(&mut self) {
-        for m in SortMode::ALL {
-            self.ensure_order(m);
+        let model = &*self;
+        let missing = SortMode::ALL.into_iter().filter(|m| model.orders[m.index()].is_none());
+        let made: Vec<(usize, Vec<u32>)> = std::thread::scope(|s| {
+            let jobs: Vec<_> = missing.map(|m| s.spawn(move || (m.index(), model.order(m)))).collect();
+            jobs.into_iter().map(|j| j.join().expect("sort the sets")).collect()
+        });
+        for (slot, order) in made {
+            self.orders[slot] = Some(order);
         }
     }
 

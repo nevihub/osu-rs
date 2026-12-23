@@ -342,7 +342,8 @@ struct SelectionPending {
     generation: u64,
     sel: (u32, u16),
     path: PathBuf,
-    stamp: MapFileStamp,
+    /// The revision asked for; `None`: whichever the worker finds.
+    stamp: Option<MapFileStamp>,
 }
 
 /// The window-thread half of the selection loader: the cache, the request in flight and the channel
@@ -406,7 +407,7 @@ impl SelectionInner {
         self.invalidate();
     }
 
-    fn schedule(&mut self, sel: (u32, u16), path: &Path, stamp: MapFileStamp) {
+    fn schedule(&mut self, sel: (u32, u16), path: &Path, stamp: Option<MapFileStamp>) {
         self.generation += 1;
         self.latest.store(self.generation, Ordering::Release);
         self.pending = Some(SelectionPending { generation: self.generation, sel, path: path.to_path_buf(), stamp });
@@ -427,15 +428,16 @@ impl SelectionInner {
             if pending.generation != done.generation || pending.path != done.path {
                 continue;
             }
-            let (sel, path, stamp) = (pending.sel, pending.path.clone(), pending.stamp);
+            let (sel, path, asked) = (pending.sel, pending.path.clone(), pending.stamp);
             self.pending = None;
             let Some((md5, at, details)) = done.result else { continue };
             if self.map.borrow().of != Some(sel) {
                 continue;
             }
+            let stamp = asked.unwrap_or(at);
             let changed = at != stamp || md5_at_stamp(&path, stamp).as_deref() != Some(md5.as_str());
             if changed && let Some(now) = MapFileStamp::read(&path) {
-                self.schedule(sel, &path, now);
+                self.schedule(sel, &path, Some(now));
                 continue;
             }
             if changed {
@@ -479,6 +481,14 @@ impl SelectionInner {
             self.invalidate();
             return None;
         };
+        // A map not read before goes to the worker without a look at its file here: on a hard disk that look alone took 40 ms, and
+        // 480 ms at the first start after boot, with the window waiting.
+        if self.worker_alive && !self.cache.by_path.contains_key(&path) {
+            if self.pending.as_ref().is_none_or(|p| p.sel != sel || p.path != path) {
+                self.schedule(sel, &path, None);
+            }
+            return None;
+        }
         let Some(stamp) = MapFileStamp::read(&path) else {
             self.invalidate();
             return None;
@@ -493,7 +503,7 @@ impl SelectionInner {
             m.md5 = Some(md5.into());
             return m.numbers;
         }
-        if self.pending.as_ref().is_some_and(|p| p.sel == sel && p.path == path && p.stamp == stamp) {
+        if self.pending.as_ref().is_some_and(|p| p.sel == sel && p.path == path && p.stamp == Some(stamp)) {
             return None;
         }
         if !self.worker_alive {
@@ -514,7 +524,7 @@ impl SelectionInner {
                 }
             }
         }
-        self.schedule(sel, &path, stamp);
+        self.schedule(sel, &path, Some(stamp));
         None
     }
 }
@@ -969,11 +979,13 @@ impl LazerSelect {
     /// a preparation made from another library is refused and the data is made
     /// here, as `new` always did.
     pub fn new_prepared(lib: Arc<Library>, fonts: FontStore, assets: PathBuf, size: [f32; 2], prepared: Option<PreparedSelect>) -> LazerSelect {
+        let mut lap = std::time::Instant::now();
         let (sets, prepared_collections) = match prepared.and_then(|p| p.for_library(&lib)) {
             Some(p) => (p.sets, Some((p.collections, p.collections_version))),
             None => (sets_of(&lib), None),
         };
         let mut host = SongSelectHost::new(fonts, &assets, size, sets);
+        crate::hub::startup_lap("song select: host", &mut lap);
         host.take_cursor_out();
         host.set_collection_filter(&crate::settings::song_select_collection_filter());
         let (min_stars, max_stars) = crate::settings::display_stars_bounds();

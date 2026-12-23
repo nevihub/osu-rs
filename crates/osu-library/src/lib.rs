@@ -240,6 +240,9 @@ fn md5_key(s: &str) -> Option<u128> {
     Some(k)
 }
 
+/// Lazer's data folder, sets, collections and themed intro sets, and where they were read from.
+type LazerParts = (Option<PathBuf>, Vec<BeatmapSet>, Vec<Collection>, Vec<ThemedSet>, IndexSource);
+
 /// One start-up phase of [`Library::open_from`], printed only with `OSU_RS_STARTUP_TRACE` (the bench reads them).
 fn trace_lap(what: &str, t: &mut std::time::Instant) {
     if std::env::var_os("OSU_RS_STARTUP_TRACE").is_some() {
@@ -309,6 +312,39 @@ impl Library {
         stable_songs: Option<&Path>,
     ) -> Result<Self, LibraryError> {
         let mut trace_t = std::time::Instant::now();
+        // Three caches that know nothing of each other: read side by side.
+        let (lazer, stable, ratings) = std::thread::scope(|scope| {
+            let stable = stable_songs.zip(cache_dir).map(|(songs, dir)| (songs, scope.spawn(move || stable::load_cached(songs, dir))));
+            let ratings = cache_dir.map(|dir| scope.spawn(move || stars::load_any(dir)));
+            let lazer = Self::load_lazer(lazer, cache_dir);
+            let stable = stable.map(|(songs, read)| (songs, read.join().expect("read the stable cache")));
+            (lazer, stable, ratings.map(|read| read.join().expect("read the star ratings")))
+        });
+        let (lazer_root, mut sets, collections, themed, index_source) = lazer?;
+        trace_lap("library: caches or realm parse", &mut trace_t);
+        import::sweep_stale_import_dirs(songs_dir);
+        sets.extend(import::scan_songs_dir_cached(songs_dir, cache_dir)?);
+        trace_lap("library: own songs scan", &mut trace_t);
+        let stable_sets = stable.map_or(0, |(songs, recs)| Self::merge_stable(&mut sets, songs, recs));
+        trace_lap("library: stable sets merged", &mut trace_t);
+        if let Some(ratings) = ratings {
+            stars::fill(&mut sets, &ratings);
+        }
+        trace_lap("library: star ratings filled in", &mut trace_t);
+        Ok(Library {
+            stable_sets,
+            lazer_root,
+            songs_dir: songs_dir.to_path_buf(),
+            sets,
+            themed,
+            themed_extra: Default::default(),
+            collections,
+            haystacks: OnceLock::new(),
+            index_source,
+        })
+    }
+
+    fn load_lazer(lazer: LazerSource<'_>, cache_dir: Option<&Path>) -> Result<LazerParts, LibraryError> {
         // A cache hit and a fresh parse must install the same sets, collections and
         // protected tracks together. The Realm source only caches large files.
         let file = match lazer {
@@ -316,7 +352,7 @@ impl Library {
             LazerSource::Data(dir) => Some(dir.join("client.realm")),
             LazerSource::None => None,
         };
-        let (lazer_root, mut sets, collections, themed, index_source) = if let Some(file) = file {
+        let parts = if let Some(file) = file {
             let cache = cache_dir.zip(cache::Stamp::of(&file))
                 .filter(|(_, s)| matches!(lazer, LazerSource::Index(_)) || s.len >= CACHE_MIN_INDEX_BYTES);
             let (loaded, source) = if let Some(hit) = cache.and_then(|(dir, stamp)| cache::read(dir, &file, stamp)) {
@@ -336,36 +372,12 @@ impl Library {
         } else {
             (None, Vec::new(), Vec::new(), Vec::new(), IndexSource::None)
         };
-        trace_lap("library: lazer part (cache or realm parse)", &mut trace_t);
-        import::sweep_stale_import_dirs(songs_dir);
-        sets.extend(import::scan_songs_dir_cached(songs_dir, cache_dir)?);
-        trace_lap("library: own songs scan", &mut trace_t);
-        let stable_sets = match (stable_songs, cache_dir) {
-            (Some(songs), Some(dir)) => Self::merge_stable(&mut sets, songs, dir),
-            _ => 0,
-        };
-        trace_lap("library: stable sets from cache", &mut trace_t);
-        if let Some(dir) = cache_dir {
-            stars::fill_from_cache(&mut sets, dir);
-        }
-        trace_lap("library: star ratings from cache", &mut trace_t);
-        Ok(Library {
-            stable_sets,
-            lazer_root,
-            songs_dir: songs_dir.to_path_buf(),
-            sets,
-            themed,
-            themed_extra: Default::default(),
-            collections,
-            haystacks: OnceLock::new(),
-            index_source,
-        })
+        Ok(parts)
     }
 
-    fn merge_stable(sets: &mut Vec<BeatmapSet>, songs: &Path, dir: &Path) -> usize {
+    fn merge_stable(sets: &mut Vec<BeatmapSet>, songs: &Path, recs: Option<Vec<stable::FolderRec>>) -> usize {
         let mut stable_sets = 0;
-        if let Some(recs) = stable::load_cached(songs, dir)
-        {
+        if let Some(recs) = recs {
             // Dedupe by the parsed md5 (a u128): cloning every lazer md5 string here cost tens of ms of the start.
             // A difficulty without an md5 (or with one that is not 32 hex digits) is always kept, as before.
             let mut seen: std::collections::HashSet<u128> = sets
@@ -388,11 +400,11 @@ impl Library {
     /// Add another installation before exposing the library to song select.
     pub fn add_stable_cache(&mut self, songs: &Path, dir: &Path, ratings: &Path) {
         let start = self.sets.len();
-        let added = Self::merge_stable(&mut self.sets, songs, dir);
+        let added = Self::merge_stable(&mut self.sets, songs, stable::load_cached(songs, dir));
         if added != 0 {
             self.stable_sets += added;
             self.haystacks.take();
-            stars::fill_from_cache(&mut self.sets[start..], ratings);
+            stars::fill(&mut self.sets[start..], &stars::load_any(ratings));
         }
     }
 

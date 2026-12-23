@@ -519,13 +519,20 @@ pub fn run(args: Args) -> Result<(), String> {
     // so the window thread pays none of them first.
     let opening = {
         let args = args.clone();
-        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args).map(Arc::new).map(|lib| {
-            let model = loader::prepared_model(&lib);
-            let prepared = loader::prepared_select(&lib);
+        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args).map(|lib| {
+            crate::say!("startup: library read at {:.0} ms", hub::since_start_ms());
+            let lib = Arc::new(lib);
+            // Two passes over every set that share nothing: side by side.
+            let (model, prepared) = std::thread::scope(|s| {
+                let model = s.spawn(|| loader::prepared_model(&lib));
+                let prepared = loader::prepared_select(&lib);
+                (model.join().expect("prepare the stable menu's model"), prepared)
+            });
             (model, prepared, lib)
         })).map_err(|e| e.to_string())?
     };
     let mut prep = prepare_run(&args);
+    crate::lazer_settings::prepare_panel_until(|| opening.is_finished());
     let (model, prepared, lib) = opening.join().map_err(|_| "the library thread stopped".to_string())??;
     // The open's transients (index parsing, the prepared model) are freed by now; hand their pages back.
     crate::app::trim_heap();
@@ -1821,6 +1828,7 @@ impl ApplicationHandler for Game<'_, '_> {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
         };
+        crate::say!("startup: window made at {:.0} ms", crate::hub::since_start_ms());
         feed_display_modes(&window);
         crate::fps_view::refresh_monitor(&window);
         // The renderer waits for the GPU driver (started in `warm_up`); the lazer screens are built meanwhile.

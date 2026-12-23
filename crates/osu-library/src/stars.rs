@@ -64,7 +64,7 @@ pub(crate) fn load(cache_dir: &Path) -> HashMap<Md5, f64> {
 }
 
 /// Like [`load`], but also takes ratings an older calculator wrote: shown until the worker has rated the map again.
-fn load_any(cache_dir: &Path) -> HashMap<Md5, f64> {
+pub(crate) fn load_any(cache_dir: &Path) -> HashMap<Md5, f64> {
     let mut m = std::fs::read(old_star_cache_file(cache_dir)).ok().and_then(|b| decode(&b, false)).unwrap_or_default();
     m.extend(load(cache_dir));
     m
@@ -93,9 +93,8 @@ fn save(cache_dir: &Path, m: &HashMap<Md5, f64>) -> bool {
     write_atomic(cache_dir, &star_cache_file(cache_dir), &bytes)
 }
 
-/// Fills `star_rating` from the cache file for every difficulty that has none. Returns how many were filled.
-pub(crate) fn fill_from_cache(sets: &mut [crate::BeatmapSet], cache_dir: &Path) -> usize {
-    let m = load_any(cache_dir);
+/// Fills `star_rating` from the cached ratings for every difficulty that has none. Returns how many were filled.
+pub(crate) fn fill(sets: &mut [crate::BeatmapSet], m: &HashMap<Md5, f64>) -> usize {
     if m.is_empty() {
         return 0;
     }

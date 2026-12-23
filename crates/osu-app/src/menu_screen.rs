@@ -1351,10 +1351,12 @@ impl<'r, 's> MenuApp<'r, 's> {
                 } else if self.screens.screen() == Shown::SongSelect {
                     l.transition(true, true, false);
                 }
+                lap("ensure_lazer: stars, random start", &mut t);
                 let highlight = self.list.menu.selection();
                 if let Some(d) = highlight {
                     l.select(d.set.0 as u32, d.index as u16);
                 }
+                lap("ensure_lazer: select", &mut t);
                 if startup && (crate::settings::menu_music() || highlight.is_none()) && let Some(track) = self.themed_track(kind) {
                     self.preview.selected_lazer(track, true);
                     // Fast mode skips IntroStarted. The theme still starts at the beginning.

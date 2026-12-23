@@ -1401,8 +1401,24 @@ pub fn prepare_panel(window: (u32, u32)) {
     }
 }
 
-/// Whether the warmed assets are in (tests poll this instead of building the panel to find out).
-#[cfg(test)]
+/// [`prepare_panel`] on the start-up's window thread while it waits for the library anyway: builds the panel once its assets are in,
+/// and gives up when `library_ready` says so first (the attach builds it then). The size is the default window's, like the main
+/// menu's: opening the panel sets the real one.
+pub fn prepare_panel_until(library_ready: impl Fn() -> bool) {
+    if crate::settings::presentation() != crate::settings::Presentation::Lazer {
+        return;
+    }
+    while !assets_ready() {
+        if library_ready() || SETTINGS_ASSETS.get().is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    prepare_panel((1280, 720));
+    crate::say!("startup: settings panel built at {:.0} ms", crate::hub::since_start_ms());
+}
+
+/// Whether the warmed assets are in.
 pub(crate) fn assets_ready() -> bool {
     matches!(SETTINGS_ASSETS.get(), Some(Ok(_)))
 }
