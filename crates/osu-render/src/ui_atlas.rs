@@ -22,6 +22,7 @@
 use crate::builder::UiRect;
 use crate::registry::UiImageData;
 use crate::ui::Wrap;
+use crate::upload::write_pixels;
 use crate::ui_place::{keeps_alpha, PAD, STANDALONE};
 use std::collections::HashMap;
 
@@ -310,12 +311,7 @@ impl UiAtlas {
     fn write_region(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, rect: Rect, block: &[u8]) {
         let page = self.pages[slot].as_ref().expect("page");
         let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &page.texture, mip_level: 0, origin: wgpu::Origin3d { x: rect[0] as u32, y: rect[1] as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
-            block,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
-            wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
-        );
+        write_pixels(queue, &page.texture, 0, [rect[0] as u32, rect[1] as u32], block, w as u32, h as u32);
         self.dirty.push((slot, rect));
         if self.dirty.len() >= DIRTY_FLUSH_EVERY {
             self.flush(device, queue);
@@ -441,14 +437,7 @@ impl UiAtlas {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let upload = |level: u32, lw: u32, lh: u32, px: &[u8]| {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                px,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(lw * 4), rows_per_image: Some(lh) },
-                wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
-            );
-        };
+        let upload = |level: u32, lw: u32, lh: u32, px: &[u8]| write_pixels(queue, &texture, level, [0; 2], px, lw, lh);
         upload(0, w, h, &data.rgba);
         // level 1 reads the registry's pixels in place: a copy of a big picture would double the peak memory of its upload
         let (mut lw, mut lh, mut kept) = (w as usize, h as usize, Vec::new());

@@ -11,6 +11,7 @@ use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
 use crate::slider::{SliderInst, SliderMesh, SliderVertex};
 use crate::text::{TextAtlas, make_texture};
 use crate::ui_gpu::UiGpu;
+use crate::upload::write_pixels;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -816,12 +817,7 @@ impl Renderer {
 
     fn write_picture(&mut self, id: crate::PictureId, rgba: &[u8]) {
         let Some(p) = self.pictures.get(id.0 as usize).and_then(Option::as_ref) else { return };
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &p.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            rgba,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.size[0] * 4), rows_per_image: Some(p.size[1]) },
-            wgpu::Extent3d { width: p.size[0], height: p.size[1], depth_or_array_layers: 1 },
-        );
+        write_pixels(&self.queue, &p.texture, 0, [0; 2], rgba, p.size[0], p.size[1]);
     }
 
     /// Frees a picture; drawing its id draws nothing. Returns false for an id that is not a live picture.
@@ -978,17 +974,7 @@ impl Renderer {
             buf.extend_from_slice(line);
             buf.extend_from_slice(&line[(w - 1) * 4..]);
         }
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.image_pages[(r.page - 1) as usize].as_ref().expect("live image page").texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            buf,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: Some(ph) },
-            wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
-        );
+        write_pixels(&self.queue, &self.image_pages[(r.page - 1) as usize].as_ref().expect("live image page").texture, 0, [x, y], buf, pw, ph);
         // A big picture (a 2840 x 1333 menu background is 15 MB) must not leave its staging copy behind for the whole run.
         if self.image_scratch.capacity() > IMAGE_SCRATCH_KEEP {
             self.image_scratch = Vec::new();

@@ -270,6 +270,12 @@ pub(crate) fn ui_image_data(i: u32) -> Option<Arc<UiImageData>> {
     ui_images().lock().ok()?.get(i as usize).cloned().flatten()
 }
 
+/// The pixels and size of a registered UI picture while the registry still has them (see [`release_ui_pixels_after_upload`]), to
+/// register the same picture again without a second copy.
+pub fn ui_image_pixels(img: crate::UiImage) -> Option<(Arc<[u8]>, u32, u32)> {
+    ui_image_data(img.0).map(|d| (Arc::clone(&d.rgba), d.w, d.h))
+}
+
 /// A font registered with [`register_font`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub(crate) u16);

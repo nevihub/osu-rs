@@ -294,13 +294,16 @@ async fn pick_adapter(instance: &wgpu::Instance, attempt: Attempt, surface: Opti
 /// - sampled textures per stage: as many as the adapter allows, at most 64, so the two bind-group systems (the
 ///   shape pages in group 0 and the UI pages in group 1, counted together by the limit) can show many atlas pages
 ///   per set (`Renderer::assemble` splits the budget between them; a device allowing only the downlevel 16 gets
-///   exactly the old 8-and-7 sets).
+///   exactly the old 8-and-7 sets);
+/// - bindings alive at once: wgpu's DX12 backend keeps a table of this many descriptors resident, 30.5 MB on an RTX 2060 for the
+///   default of a million. Here it is 4 MB there: room for 2000 groups of 64 pages, where a frame needs a few.
 ///
 /// Everything is then clamped to what the adapter offers.
 fn required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
     let mut l = wgpu::Limits::downlevel_defaults();
     l.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(8192);
     l.max_sampled_textures_per_shader_stage = adapter_limits.max_sampled_textures_per_shader_stage.min(64);
+    l.max_non_sampler_bindings = 1 << 17;
     l.or_worse_values_from(adapter_limits)
 }
 
