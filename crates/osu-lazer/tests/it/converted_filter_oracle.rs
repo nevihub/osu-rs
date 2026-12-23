@@ -31,8 +31,8 @@ fn converted_beatmaps_filter_matches_lazer() {
     for (i, e) in entries.iter().enumerate() {
         let mut s = SetInfo::new(i as u64 + 1, e["id"].as_str().unwrap(), "", "");
         s.difficulties.push(DifficultyInfo {
-            name: e["difficulty_name"].as_str().unwrap_or("").to_string(),
-            md5: e["md5"].as_str().unwrap_or("").to_string(),
+            name: e["difficulty_name"].as_str().unwrap_or("").into(),
+            md5: e["md5"].as_str().unwrap_or("").into(),
             ruleset: e["online_id"].as_i64().expect("online_id") as i32,
             ..Default::default()
         });

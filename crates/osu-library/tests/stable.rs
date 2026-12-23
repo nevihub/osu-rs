@@ -96,7 +96,7 @@ fn refresh_reads_only_changed_new_and_drops_deleted() {
     let s = refresh_stable_cache(&songs, &cache).unwrap();
     assert_eq!((s.folders, s.rescanned, s.removed, s.written), (3, 2, 1, true));
     let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
-    let mut got: Vec<(String, usize)> = lib.sets().iter().map(|s| (s.title.clone(), s.difficulties.len())).collect();
+    let mut got: Vec<(String, usize)> = lib.sets().iter().map(|s| (s.title.to_string(), s.difficulties.len())).collect();
     got.sort();
     assert_eq!(got, [("Change".into(), 2), ("Fresh".into(), 1), ("Keep".into(), 1)]);
     assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0);
@@ -133,7 +133,7 @@ fn a_map_in_both_libraries_shows_once_and_lazer_wins() {
     let (set, d) = lib.difficulty(*shared_hits[0]).unwrap();
     assert_eq!((set.source, d.star_rating), (Source::Lazer, Some(5.5)), "lazer's entry wins");
     // Stable keeps its own difficulty of that set; the set that was only a duplicate is gone; the other set stays.
-    let names: Vec<String> = all.iter().map(|r| lib.difficulty(*r).unwrap().1.name.clone()).collect();
+    let names: Vec<String> = all.iter().map(|r| lib.difficulty(*r).unwrap().1.name.to_string()).collect();
     assert!(names.contains(&"StableOnly".to_string()) && names.contains(&"E".to_string()));
     assert_eq!(lib.stable_set_count(), 2);
     assert_eq!(all.len(), 3);

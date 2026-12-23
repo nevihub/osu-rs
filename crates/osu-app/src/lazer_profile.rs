@@ -83,7 +83,7 @@ pub fn names_by_md5(lib: &Library, unicode: bool) -> HashMap<String, MapNames> {
         };
         for d in &set.difficulties {
             let Some(md5) = d.md5.as_deref() else { continue };
-            out.entry(md5.to_ascii_lowercase()).or_insert_with(|| MapNames { title: title.clone(), artist: artist.clone(), difficulty: d.name.clone() });
+            out.entry(md5.to_ascii_lowercase()).or_insert_with(|| MapNames { title: title.to_string(), artist: artist.to_string(), difficulty: d.name.to_string() });
         }
     }
     out

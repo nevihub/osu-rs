@@ -173,11 +173,11 @@ fn unicode_sets() -> Vec<super::data::SetInfo> {
     a.artist_unicode = "元のアーティストAAA".into();
     a.difficulties = vec![diff()];
     let mut b = SetInfo::new(2, "PlainTitleBBB", "PlainArtistBBB", "mapperB");
-    b.title_unicode = String::new();
-    b.artist_unicode = String::new();
+    b.title_unicode = "".into();
+    b.artist_unicode = "".into();
     b.difficulties = vec![diff()];
     let mut c = SetInfo::new(3, "RomTitleCCC", "RomArtistCCC", "mapperC");
-    c.title_unicode = String::new();
+    c.title_unicode = "".into();
     c.artist_unicode = "元のアーティストCCC".into();
     c.difficulties = vec![diff()];
     vec![a, b, c]

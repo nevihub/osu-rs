@@ -9,6 +9,7 @@
 //! ([`SampleBank`]).
 
 use osu_audio::{AudioEngine, SampleId};
+use osu_core::Text;
 use osu_library::{DifficultyRef, Library, SetId, Source};
 use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
 use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
@@ -68,13 +69,13 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut set = SetInfo::new(i as u64, &s.title, &s.artist, &s.creator);
+            let mut set = SetInfo::new(i as u64, s.title.clone(), s.artist.clone(), s.creator.clone());
             set.can_delete = s.imported_dir().and_then(Path::parent).is_some_and(|p| Some(p) == own.as_deref());
             // An original identical to the romanisation needs no second copy: `preferred_text` falls back to the
             // romanised side when the original is empty, and the search fields already carry the romanised text, so
             // display and `title=`/`artist=` filters read the same (the differing original is kept, as before).
-            set.title_unicode = if s.title_unicode == s.title { String::new() } else { s.title_unicode.clone() };
-            set.artist_unicode = if s.artist_unicode == s.artist { String::new() } else { s.artist_unicode.clone() };
+            set.title_unicode = if s.title_unicode == s.title { Text::default() } else { s.title_unicode.clone() };
+            set.artist_unicode = if s.artist_unicode == s.artist { Text::default() } else { s.artist_unicode.clone() };
             set.online_id = s.online_id.map_or(-1, |o| o as i32);
             set.date_added_ms = s.date_added_ms.unwrap_or(0);
             // lazer: BeatmapMetadata.Tags, Source and UserTags: what the search and `tag=` / `source=` filters read
@@ -720,7 +721,7 @@ impl Background {
     fn want(&mut self, lib: &Arc<Library>, s: u32, d: u16) {
         let Some((set, diff)) = lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }) else { return };
         // the difficulty's picture, else the first picture of the set
-        let file = if diff.background_file.is_empty() { set.difficulties.iter().map(|x| x.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("").to_string() } else { diff.background_file.clone() };
+        let file = if diff.background_file.is_empty() { set.difficulties.iter().map(|x| x.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("").to_string() } else { diff.background_file.to_string() };
         let key = (s as usize, file.clone());
         if self.shown.as_ref() == Some(&key) || self.asked.as_ref() == Some(&key) {
             return;
@@ -1056,7 +1057,7 @@ impl LazerSelect {
             let diff = set.difficulties.get(d as usize)?;
             Some(OptionsBeatmap {
                 set_text: format!("{} - {} ({})", set.artist, set.title, set.creator),
-                difficulty_name: diff.name.clone(),
+                difficulty_name: diff.name.to_string(),
                 online_id: set.online_id.map_or(-1, |i| i.min(i32::MAX as u64) as i32),
                 played: diff.last_played_ms.is_some(),
                 // lazer: `BeatmapManager.CanHide`; nothing hides here
@@ -1192,7 +1193,7 @@ impl LazerSelect {
 
     /// What the cache calls the beatmap of `(set, difficulty)`: its md5 (the same beatmap keeps its ratings when the library is opened again).
     fn star_id(&self, s: u32, d: u16) -> String {
-        self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }).and_then(|(_, x)| x.md5.clone()).unwrap_or_else(|| format!("{s}:{d}"))
+        self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }).and_then(|(_, x)| x.md5.as_deref().map(str::to_string)).unwrap_or_else(|| format!("{s}:{d}"))
     }
 
     /// Once per frame: asks `BeatmapDifficultyCache` for the difficulties on show (the selected one first and at once, the others after
@@ -1564,7 +1565,7 @@ impl LazerSelect {
             let file = if diff.background_file.is_empty() {
                 set.difficulties.iter().map(|x| x.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("").to_string()
             } else {
-                diff.background_file.clone()
+                diff.background_file.to_string()
             };
             Some((s as usize, file))
         });

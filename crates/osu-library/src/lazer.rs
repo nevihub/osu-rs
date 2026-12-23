@@ -126,28 +126,28 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
         .sets
         .into_iter()
         .map(|s| BeatmapSet {
-            title_unicode: crate::distinct_unicode(s.title_unicode, &s.title),
-            title: s.title,
-            artist_unicode: crate::distinct_unicode(s.artist_unicode, &s.artist),
-            artist: s.artist,
-            creator: s.creator,
+            title_unicode: crate::distinct_unicode(s.title_unicode, &s.title).into(),
+            title: s.title.into(),
+            artist_unicode: crate::distinct_unicode(s.artist_unicode, &s.artist).into(),
+            artist: s.artist.into(),
+            creator: s.creator.into(),
             online_id: s.online_id,
             date_added_ms: s.date_added_ms,
             source: Source::Lazer,
-            tags: s.tags,
-            song_source: s.song_source,
+            tags: s.tags.into(),
+            song_source: s.song_source.into(),
             user_tags: s.user_tags,
             difficulties: s
                 .difficulties
                 .into_iter()
                 .map(|d| Difficulty {
-                    name: d.difficulty_name,
-                    audio_file: d.audio_file,
-                    background_file: d.background_file,
+                    name: d.difficulty_name.into(),
+                    audio_file: d.audio_file.into(),
+                    background_file: d.background_file.into(),
                     length_ms: d.length_ms,
                     bpm: d.bpm,
                     star_rating: d.star_rating,
-                    md5: Some(d.md5),
+                    md5: Some(d.md5.into()),
                     last_played_ms: d.last_played_ms,
                     preview_time_ms: d.preview_time_ms,
                     approach_rate: d.approach_rate,

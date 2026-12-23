@@ -10,7 +10,7 @@ use osu_lazer::song_select::grouping::NO_GROUP;
 fn set(id: u64, title: &str, artist: &str, creator: &str, diffs: &[(&str, f64)]) -> SetInfo {
     let mut s = SetInfo::new(id, title, artist, creator);
     for (n, stars) in diffs {
-        s.difficulties.push(DifficultyInfo { name: n.to_string(), star_rating: *stars, ..DifficultyInfo::default() });
+        s.difficulties.push(DifficultyInfo { name: (*n).into(), star_rating: *stars, ..DifficultyInfo::default() });
     }
     s
 }
@@ -65,7 +65,7 @@ fn random_spin_stays_silent_without_a_prior_selection() {
 }
 
 fn titles(c: &Carousel) -> Vec<String> {
-    c.items.iter().filter_map(|i| if let Model::Set(s, _) = i.model { Some(c.sets[s as usize].title.clone()) } else { None }).collect()
+    c.items.iter().filter_map(|i| if let Model::Set(s, _) = i.model { Some(c.sets[s as usize].title.to_string()) } else { None }).collect()
 }
 
 #[test]

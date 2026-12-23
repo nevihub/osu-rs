@@ -22,13 +22,13 @@ pub fn synthetic_library(sets: usize, diffs_per_set: usize) -> Vec<SetInfo> {
             let title = format!("{} {} {}", WORDS[next() as usize % 24], WORDS[next() as usize % 24], next() % 1000);
             let artist = format!("{} {}", WORDS[next() as usize % 24], WORDS[next() as usize % 24]);
             let creator = format!("mapper{}", next() % 3000);
-            let mut s = SetInfo::new(i as u64 + 1, &title, &artist, &creator);
-            s.tags = format!("{} {} tag{}", WORDS[next() as usize % 24].to_lowercase(), WORDS[next() as usize % 24].to_lowercase(), next() % 50);
+            let mut s = SetInfo::new(i as u64 + 1, title, artist, creator);
+            s.tags = format!("{} {} tag{}", WORDS[next() as usize % 24].to_lowercase(), WORDS[next() as usize % 24].to_lowercase(), next() % 50).into();
             s.date_added_ms = (next() % 1_000_000_000) as i64;
             s.online_id = (i + 1) as i32;
             for d in 0..diffs_per_set {
                 s.difficulties.push(DifficultyInfo {
-                    name: NAMES[(next() as usize + d) % 12].to_string(),
+                    name: NAMES[(next() as usize + d) % 12].into(),
                     star_rating: 1.0 + d as f64 * 1.1 + (next() % 100) as f64 / 100.0,
                     length_ms: 90_000.0 + (next() % 120_000) as f64,
                     bpm: 120.0 + (next() % 100) as f64,

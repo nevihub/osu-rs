@@ -260,7 +260,7 @@ fn library_and_profile(test: &str) -> (Arc<osu_library::Library>, String, osu_ap
     std::fs::create_dir_all(songs.join("a")).unwrap();
     std::fs::copy(crate::common::root().join("reference/maps/linear.osu"), songs.join("a/map.osu")).unwrap();
     let lib = Arc::new(osu_library::Library::open(None, &songs).unwrap());
-    let md5 = lib.sets()[0].difficulties[0].md5.clone().expect("md5");
+    let md5 = lib.sets()[0].difficulties[0].md5.as_deref().expect("md5").to_string();
     let mut p = sample_profile(620.5);
     p.best_performance[0].record.md5 = md5.to_uppercase();
     p.recent[0].record.md5 = md5.clone();

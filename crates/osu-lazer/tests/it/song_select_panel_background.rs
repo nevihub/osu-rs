@@ -17,7 +17,7 @@ use osu_ui::*;
 fn sets() -> Vec<SetInfo> {
     (0..24)
         .map(|i| {
-            let mut s = SetInfo::new(i as u64 + 1, &format!("Set {i:02}"), "Artist", "mapper");
+            let mut s = SetInfo::new(i as u64 + 1, format!("Set {i:02}"), "Artist", "mapper");
             let mut d = DifficultyInfo { name: "Hard".into(), star_rating: 3.0, ..DifficultyInfo::default() };
             // set 5 has no picture at all; the rest share one file name
             if i != 5 {

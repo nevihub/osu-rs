@@ -721,13 +721,13 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 let stars = maps_t.cell(ml, m_stars)?.f64(mr)?;
                 let played = timestamp(&maps_t.cell(ml, m_played)?, file, mr)?;
                 diffs.push(Difficulty {
-                    name: maps_t.strings(ml, m_name)?.string(mr)?,
-                    audio_file: meta_t.strings(dl, d_audio)?.string(dr)?,
-                    background_file: meta_t.strings(dl, d_bg)?.string(dr)?,
+                    name: maps_t.strings(ml, m_name)?.string(mr)?.into(),
+                    audio_file: meta_t.strings(dl, d_audio)?.string(dr)?.into(),
+                    background_file: meta_t.strings(dl, d_bg)?.string(dr)?.into(),
                     length_ms: maps_t.cell(ml, m_length)?.f64(mr)?,
                     bpm: maps_t.cell(ml, m_bpm)?.f64(mr)?,
                     star_rating: (stars >= 0.0).then_some(stars),
-                    md5: Some(maps_t.strings(ml, m_md5)?.string(mr)?),
+                    md5: Some(maps_t.strings(ml, m_md5)?.string(mr)?.into()),
                     last_played_ms: played,
                     preview_time_ms: Some(meta_t.cell(dl, d_preview)?.get(dr)?),
                     approach_rate: diff_t.cell(bl, b_ar)?.f32(br)?,
@@ -759,16 +759,16 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
             let title = title.unwrap_or_default();
             let artist = artist.unwrap_or_default();
             let set = BeatmapSet {
-                title_unicode: crate::distinct_unicode(title_unicode.unwrap_or_default(), &title),
-                title,
-                artist_unicode: crate::distinct_unicode(artist_unicode.unwrap_or_default(), &artist),
-                artist,
-                creator: creator.unwrap_or_default(),
+                title_unicode: crate::distinct_unicode(title_unicode.unwrap_or_default(), &title).into(),
+                title: title.into(),
+                artist_unicode: crate::distinct_unicode(artist_unicode.unwrap_or_default(), &artist).into(),
+                artist: artist.into(),
+                creator: creator.unwrap_or_default().into(),
                 online_id: u64::try_from(online_id).ok().filter(|&i| i > 0),
                 date_added_ms: timestamp(&added, file, row)?,
                 source: Source::Lazer,
-                tags,
-                song_source,
+                tags: tags.into(),
+                song_source: song_source.into(),
                 user_tags,
                 difficulties: diffs,
                 files: SetFiles::Lazer(LazerFiles::from_blob(blob)),

@@ -26,7 +26,7 @@ fn both_algorithms_and_rewind_pick_the_same_maps_as_lazer() {
             for id in ids.as_array().unwrap() {
                 let online_id = id.as_i64().unwrap() as i32;
                 set.difficulties.push(DifficultyInfo {
-                    name: format!("Level {online_id}"),
+                    name: format!("Level {online_id}").into(),
                     star_rating: f64::from(online_id),
                     online_id,
                     ..Default::default()

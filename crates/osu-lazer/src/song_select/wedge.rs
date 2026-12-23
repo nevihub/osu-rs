@@ -50,7 +50,7 @@ impl WedgeData {
             title: set.display_title(prefer_unicode).to_string(),
             artist: set.display_artist(prefer_unicode).to_string(),
             mapper: d.author_of(set).to_string(),
-            difficulty_name: d.name.clone(),
+            difficulty_name: d.name.to_string(),
             status: "UNKNOWN".to_string(),
             length_ms: d.length_ms,
             bpm: d.bpm,

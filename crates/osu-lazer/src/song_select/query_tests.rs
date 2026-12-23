@@ -407,8 +407,8 @@ fn difficulty_search() {
         .iter()
         .enumerate()
         .map(|(i, (title, diff))| {
-            let mut s = SetInfo::new(i as u64 + 1, title, "", "");
-            s.difficulties.push(DifficultyInfo { name: diff.to_string(), ..Default::default() });
+            let mut s = SetInfo::new(i as u64 + 1, *title, "", "");
+            s.difficulties.push(DifficultyInfo { name: (*diff).into(), ..Default::default() });
             s
         })
         .collect();

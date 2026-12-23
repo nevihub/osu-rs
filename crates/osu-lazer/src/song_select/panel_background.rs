@@ -250,9 +250,9 @@ mod tests {
         set.difficulties = vec![d1, d2];
         assert_eq!(set_background_file(&set).as_deref(), Some("early.jpg"));
         // the lowest-id difficulty has no picture: the first that has one
-        set.difficulties[1].background_file.clear();
+        set.difficulties[1].background_file = "".into();
         assert_eq!(set_background_file(&set).as_deref(), Some("late.jpg"));
-        set.difficulties[0].background_file.clear();
+        set.difficulties[0].background_file = "".into();
         assert_eq!(set_background_file(&set), None);
         let none = SetInfo::new(2, "t", "a", "c");
         assert_eq!(set_background_file(&none), None);

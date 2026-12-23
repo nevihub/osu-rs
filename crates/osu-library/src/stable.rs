@@ -7,8 +7,9 @@
 //! changed (saving a `.osu` in place does not change its folder's time on NTFS), and is meant to run on a
 //! background thread.
 
-use crate::cache::{In, Out, checked_body, decode_diff, encode_diff, many, mtime_ns};
+use crate::cache::{In, Out, checked_body, decode_diffs, encode_diff, many, mtime_ns};
 use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
+use osu_core::Text;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -36,16 +37,16 @@ pub(crate) struct FolderRec {
     pub mtime_ns: u64,
     /// Size and modified time of each `.osu` file read, in file-name order.
     pub osu_stamps: Vec<OsuStamp>,
-    pub title: String,
+    pub title: Text,
     /// `[Metadata] TitleUnicode:` of the first osu!standard difficulty, normalized as in `osu_header`
     /// (empty when absent or the same text as `title`).
-    pub title_unicode: String,
-    pub artist: String,
+    pub title_unicode: Text,
+    pub artist: Text,
     /// `[Metadata] ArtistUnicode:`, normalized against `artist` as `title_unicode` against `title`.
-    pub artist_unicode: String,
-    pub creator: String,
-    pub tags: String,
-    pub song_source: String,
+    pub artist_unicode: Text,
+    pub creator: Text,
+    pub tags: Text,
+    pub song_source: Text,
     pub online_id: Option<u64>,
     /// osu!standard difficulties only (empty for a folder without any); `osu_ref` is the `.osu` file name.
     pub diffs: Vec<Difficulty>,
@@ -122,7 +123,7 @@ pub fn stable_cache_file(cache_dir: &Path) -> PathBuf {
 /// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
 fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: &[OsuStamp]) -> FolderRec {
     let dir = songs.join(name);
-    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), title: String::new(), title_unicode: String::new(), artist: String::new(), artist_unicode: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() };
+    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), title: Text::default(), title_unicode: Text::default(), artist: Text::default(), artist_unicode: Text::default(), creator: Text::default(), tags: Text::default(), song_source: Text::default(), online_id: None, diffs: Vec::new() };
     rec.osu_stamps.extend_from_slice(files);
     for stamp in files {
         let f = stamp.name.clone();
@@ -132,23 +133,23 @@ fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: &[OsuStamp
             continue;
         }
         if rec.diffs.is_empty() {
-            rec.title = h.title;
-            rec.title_unicode = h.title_unicode;
-            rec.artist = h.artist;
-            rec.artist_unicode = h.artist_unicode;
-            rec.creator = h.creator;
-            rec.tags = h.tags;
-            rec.song_source = h.song_source;
+            rec.title = h.title.into();
+            rec.title_unicode = h.title_unicode.into();
+            rec.artist = h.artist.into();
+            rec.artist_unicode = h.artist_unicode.into();
+            rec.creator = h.creator.into();
+            rec.tags = h.tags.into();
+            rec.song_source = h.song_source.into();
             rec.online_id = h.set_id;
         }
         rec.diffs.push(Difficulty {
-            name: h.version,
-            audio_file: h.audio,
-            background_file: h.background,
+            name: h.version.into(),
+            audio_file: h.audio.into(),
+            background_file: h.background.into(),
             length_ms: h.length_ms,
             bpm: h.bpm,
             star_rating: None,
-            md5: Some(format!("{:x}", md5::compute(&bytes))),
+            md5: Some(format!("{:x}", md5::compute(&bytes)).into()),
             last_played_ms: None,
             preview_time_ms: h.preview_time_ms,
             approach_rate: h.approach_rate,
@@ -364,10 +365,10 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
         let mtime_ns = i.u64()?;
         let [title, title_unicode, artist, artist_unicode, creator, tags, song_source] = if version == 4 {
             let [title, artist, creator, tags, source] = i.strs()?;
-            [title, String::new(), artist, String::new(), creator, tags, source]
+            [title, Text::default(), artist, Text::default(), creator, tags, source]
         } else { i.strs()? };
         let online_id = i.opt(|i| i.u64())?;
-        let diffs = many(&mut *i, 30, |i| decode_diff(i, false))?;
+        let diffs = decode_diffs(&mut *i, false)?;
         // One loop for both paths: without stamps the name bytes are consumed without validating or allocating.
         let ns = i.count(20)?;
         let mut osu_stamps = Vec::with_capacity(if with_stamps { ns } else { 0 });

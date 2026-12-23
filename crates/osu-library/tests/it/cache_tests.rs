@@ -2,13 +2,13 @@ use super::*;
 
 fn diff(name: &str) -> Difficulty {
     Difficulty {
-        name: name.to_string(),
-        audio_file: "audio.mp3".to_string(),
-        background_file: String::new(),
+        name: name.into(),
+        audio_file: "audio.mp3".into(),
+        background_file: "".into(),
         length_ms: 1234.5,
         bpm: 180.0,
         star_rating: Some(6.25),
-        md5: Some("0123456789abcdef0123456789abcdef".to_string()),
+        md5: Some("0123456789abcdef0123456789abcdef".into()),
         last_played_ms: Some(-1),
         preview_time_ms: None,
         approach_rate: 9.0,
@@ -21,16 +21,16 @@ fn diff(name: &str) -> Difficulty {
 
 fn set(title: &str) -> BeatmapSet {
     BeatmapSet {
-        title: title.to_string(),
-        title_unicode: format!("{title}\u{8a9e}"),
-        artist: "Artist".to_string(),
-        artist_unicode: "\u{6b4c}\u{624b}".to_string(),
-        creator: "Creator".to_string(),
+        title: title.into(),
+        title_unicode: format!("{title}\u{8a9e}").into(),
+        artist: "Artist".into(),
+        artist_unicode: "\u{6b4c}\u{624b}".into(),
+        creator: "Creator".into(),
         online_id: Some(42),
         date_added_ms: Some(1_700_000_000_000),
         source: Source::Lazer,
-        tags: "alpha beta".to_string(),
-        song_source: "Some Game".to_string(),
+        tags: "alpha beta".into(),
+        song_source: "Some Game".into(),
         user_tags: vec!["speed".to_string()],
         difficulties: vec![diff("Hard"), diff("Insane")],
         files: SetFiles::Lazer(LazerFiles::from_blob("a.osu\0hash-a\0audio.mp3\0hash-b\0".to_string())),

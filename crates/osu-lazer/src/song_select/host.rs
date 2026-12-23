@@ -1327,8 +1327,8 @@ mod transition_tests {
             .iter()
             .enumerate()
             .map(|(i, artist)| {
-                let mut s = SetInfo::new(i as u64 + 1, &format!("Title {i}"), artist, "Creator");
-                s.difficulties = vec![DifficultyInfo { name: "Normal".into(), md5: format!("md5-{i}"), star_rating: 1.0, ..DifficultyInfo::default() }];
+                let mut s = SetInfo::new(i as u64 + 1, format!("Title {i}"), *artist, "Creator");
+                s.difficulties = vec![DifficultyInfo { name: "Normal".into(), md5: format!("md5-{i}").into(), star_rating: 1.0, ..DifficultyInfo::default() }];
                 s
             })
             .collect();

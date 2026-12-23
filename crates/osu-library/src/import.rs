@@ -1,7 +1,8 @@
 //! `.osz` unpacking and scanning of the songs folder.
 
-use crate::cache::{In, Out, checked_body, decode_diff, encode_diff, many, mtime_ns, write_atomic};
+use crate::cache::{In, Out, checked_body, decode_diffs, encode_diff, many, mtime_ns, write_atomic};
 use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
+use osu_core::Text;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -314,13 +315,13 @@ struct ImportedRec {
     names: Vec<String>,
     /// (file name, size, modified time in ns) of each `.osu` file directly in the folder, in name order.
     stamps: Vec<(String, u64, u64)>,
-    title: String,
-    title_unicode: String,
-    artist: String,
-    artist_unicode: String,
-    creator: String,
-    tags: String,
-    song_source: String,
+    title: Text,
+    title_unicode: Text,
+    artist: Text,
+    artist_unicode: Text,
+    creator: Text,
+    tags: Text,
+    song_source: Text,
     online_id: Option<u64>,
     /// osu!standard difficulties only (empty for a folder without any).
     diffs: Vec<Difficulty>,
@@ -416,7 +417,7 @@ pub(crate) fn scan_songs_dir_cached(songs_dir: &Path, cache_dir: Option<&Path>) 
             }
             None => {
                 if let Some(st) = &stamps {
-                    recs.push(ImportedRec { dir_name: dir_name.clone(), names, stamps: st.clone(), title: String::new(), title_unicode: String::new(), artist: String::new(), artist_unicode: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() });
+                    recs.push(ImportedRec { dir_name: dir_name.clone(), names, stamps: st.clone(), title: Text::default(), title_unicode: Text::default(), artist: Text::default(), artist_unicode: Text::default(), creator: Text::default(), tags: Text::default(), song_source: Text::default(), online_id: None, diffs: Vec::new() });
                 }
             }
         }
@@ -472,7 +473,7 @@ fn decode_imported(b: &[u8], songs_dir: &Path) -> Option<Vec<ImportedRec>> {
         let stamps = many(i, 20, |i| Some((i.str()?, i.u64()?, i.u64()?)))?;
         let [title, title_unicode, artist, artist_unicode, creator, tags, song_source] = i.strs()?;
         let online_id = i.opt(|i| i.u64())?;
-        let diffs = many(i, 30, |i| decode_diff(i, false))?;
+        let diffs = decode_diffs(i, false)?;
         Some(ImportedRec { dir_name, names, stamps, title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, diffs })
     })?;
     (i.at == i.b.len()).then_some(recs)
@@ -540,16 +541,16 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
     list_files(dir, dir, &mut names)?;
     names.sort();
     let mut set = BeatmapSet {
-        title: String::new(),
-        title_unicode: String::new(),
-        artist: String::new(),
-        artist_unicode: String::new(),
-        creator: String::new(),
+        title: Text::default(),
+        title_unicode: Text::default(),
+        artist: Text::default(),
+        artist_unicode: Text::default(),
+        creator: Text::default(),
         online_id: None,
         date_added_ms: None,
         source: Source::Imported,
-        tags: String::new(),
-        song_source: String::new(),
+        tags: Text::default(),
+        song_source: Text::default(),
         user_tags: Vec::new(),
         difficulties: Vec::new(),
         files: SetFiles::Dir { dir: dir.to_path_buf(), names: Vec::new() },
@@ -563,24 +564,24 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
             continue;
         }
         if set.difficulties.is_empty() {
-            set.title = h.title;
-            set.title_unicode = h.title_unicode;
-            set.artist = h.artist;
-            set.artist_unicode = h.artist_unicode;
-            set.creator = h.creator;
+            set.title = h.title.into();
+            set.title_unicode = h.title_unicode.into();
+            set.artist = h.artist.into();
+            set.artist_unicode = h.artist_unicode.into();
+            set.creator = h.creator.into();
             set.online_id = h.set_id;
-            set.tags = h.tags;
-            set.song_source = h.song_source;
+            set.tags = h.tags.into();
+            set.song_source = h.song_source.into();
         }
         set.difficulties.push(Difficulty {
-            name: h.version,
-            audio_file: h.audio,
-            background_file: h.background,
+            name: h.version.into(),
+            audio_file: h.audio.into(),
+            background_file: h.background.into(),
             length_ms: h.length_ms,
             bpm: h.bpm,
             star_rating: None,
             // lazer's `MD5Hash` of the file: the star rater and the md5 lookups (collections, scores) need it
-            md5: Some(format!("{:x}", md5::compute(&bytes))),
+            md5: Some(format!("{:x}", md5::compute(&bytes)).into()),
             last_played_ms: None,
             preview_time_ms: h.preview_time_ms,
             approach_rate: h.approach_rate,

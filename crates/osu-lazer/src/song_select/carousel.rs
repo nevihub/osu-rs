@@ -732,7 +732,7 @@ impl Carousel {
         keys.reserve(total);
         for s in &self.sets {
             for d in &s.difficulties {
-                let rank = if self.group_mode == GroupMode::RankAchieved { self.local_ranks.get(&d.md5).copied() } else { None };
+                let rank = if self.group_mode == GroupMode::RankAchieved { self.local_ranks.get(&*d.md5).copied() } else { None };
                 let key = match define_group(self.group_mode, s, d, rank, &ctx) {
                     None => NO_GROUP,
                     Some(def) => {

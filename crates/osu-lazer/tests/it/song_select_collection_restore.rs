@@ -30,7 +30,7 @@ fn with_md5(root: &std::path::Path, sets: &mut [SetInfo]) {
     for (s, fs) in sets.iter_mut().zip(files) {
         for (d, f) in s.difficulties.iter_mut().zip(fs) {
             let bytes = std::fs::read(root.join("reference/maps").join(f)).expect("map file");
-            d.md5 = format!("{:x}", md5::compute(bytes));
+            d.md5 = format!("{:x}", md5::compute(bytes)).into();
         }
     }
 }
@@ -38,7 +38,7 @@ fn with_md5(root: &std::path::Path, sets: &mut [SetInfo]) {
 /// The oracle's `--collections 3`: the first three of its fixed names, fixed IDs, each holding every third difficulty by MD5.
 fn collections(sets: &[SetInfo]) -> Vec<CollectionInfo> {
     let names = ["Favourites", "Practice", "To farm"];
-    let mut hashes: Vec<String> = sets.iter().flat_map(|s| s.difficulties.iter().map(|d| d.md5.clone())).collect();
+    let mut hashes: Vec<String> = sets.iter().flat_map(|s| s.difficulties.iter().map(|d| d.md5.to_string())).collect();
     hashes.sort();
     names
         .iter()

@@ -10,6 +10,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 md5 = { workspace = true }
+osu-core = { path = "../osu-core" }
 osu-pp = { path = "../osu-pp" }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

@@ -23,6 +23,7 @@ mod path;
 mod samples;
 mod stacking;
 pub mod storyboard_start;
+mod text;
 mod timing;
 mod vec2;
 
@@ -47,5 +48,6 @@ pub use mods::{fresh_seed, AccuracyChallenge, AccuracyMode, AssistMods, ClassicM
 pub use path::{approximate_segment, PathControlPoint, PathType, SliderPath};
 pub use samples::{Bank, HitSample, LookupName, LookupNames, SampleClass, SampleName, SamplePoint};
 pub use stacking::STACK_DISTANCE;
+pub use text::Text;
 pub use timing::{ControlPoints, DifficultyPoint, EffectPoint, TimingPoint, DEFAULT_BEAT_LENGTH};
 pub use vec2::Vec2;

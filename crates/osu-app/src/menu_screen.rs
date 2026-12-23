@@ -552,18 +552,18 @@ impl<'r, 's> MenuApp<'r, 's> {
         let skip = !settings.show_loader;
         let osu = self.lib.read_osu(launch.difficulty).ok();
         let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
-        let md5 = diff.md5.clone().or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
+        let md5 = diff.md5.as_deref().map(str::to_string).or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
         let epilepsy = osu.as_deref().is_some_and(|b| String::from_utf8_lossy(&b[..b.len().min(16_384)]).lines().any(|l| l.trim() == "EpilepsyWarning: 1"));
         // The play's load reuses these bytes (see `take_loader_osu`) instead of reading the file again.
         self.loader_osu = osu.map(|b| (launch.difficulty, b));
         // the loader's `ModDisplay` icons, with each mod's extended information and marker (as in the play's HUD)
         let mods = crate::lazer_hud::hud_mods(&launch.mods, &launch.extras, launch.auto);
         let beatmap = osu_lazer::player_loader::LoaderBeatmap {
-            title: set.title.clone(),
-            artist: set.artist.clone(),
-            difficulty_name: diff.name.clone(),
-            source: set.song_source.clone(),
-            mapper: set.creator.clone(),
+            title: set.title.to_string(),
+            artist: set.artist.to_string(),
+            difficulty_name: diff.name.to_string(),
+            source: set.song_source.to_string(),
+            mapper: set.creator.to_string(),
             stars: 0.0,
             epilepsy_warning: epilepsy,
             status: Default::default(),
@@ -705,12 +705,12 @@ impl<'r, 's> MenuApp<'r, 's> {
         let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
         let stars = diff.star_rating.or_else(|| self.stars_seen.iter().rev().find(|u| u.at == launch.difficulty).map(|u| u.stars)).unwrap_or(0.0);
         let beatmap = osu_lazer::results::data::BeatmapDisplay {
-            title: set.title.clone(),
-            title_unicode: set.title_unicode.clone(),
-            artist: set.artist.clone(),
-            artist_unicode: set.artist_unicode.clone(),
-            creator: set.creator.clone(),
-            difficulty_name: diff.name.clone(),
+            title: set.title.to_string(),
+            title_unicode: set.title_unicode.to_string(),
+            artist: set.artist.to_string(),
+            artist_unicode: set.artist_unicode.to_string(),
+            creator: set.creator.to_string(),
+            difficulty_name: diff.name.to_string(),
             stars,
             online_id: 0,
             set_online_id: set.online_id.map_or(0, |o| o as i32),
@@ -896,9 +896,9 @@ impl<'r, 's> MenuApp<'r, 's> {
             for d in &set.difficulties {
                 if d.audio_file == diff.audio_file
                     && let Some(m) = d.md5.as_ref()
-                    && !targets.iter().any(|t| t == m)
+                    && !targets.iter().any(|t| **m == *t.as_str())
                 {
-                    targets.push(m.clone());
+                    targets.push(m.to_string());
                 }
             }
         }
@@ -1096,7 +1096,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.beat_of = sel;
         let points = sel.and_then(|d| self.lib.read_osu(d).ok()).map(|b| lazer_menu::parse_control_points(&b));
         lazer_menu::set_points(&mut self.beat, points);
-        sel.and_then(|d| self.lib.difficulty(d)).map(|(set, _)| (set.title.clone(), set.artist.clone()))
+        sel.and_then(|d| self.lib.difficulty(d)).map(|(set, _)| (set.title.to_string(), set.artist.to_string()))
     }
 
     /// One frame of lazer's main menu: the beat of the preview music, the screen, and what it asks for.

@@ -41,6 +41,7 @@ pub use safe_path::{enclosed_agrees, is_windows_invalid_component, safe_relative
 pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 pub use stable_collections::{merge_stable_collections, parse_stable_collections, read_stable_collections, StableCollection};
 
+use osu_core::Text;
 use std::sync::OnceLock;
 use std::path::{Path, PathBuf};
 
@@ -67,10 +68,10 @@ pub enum Source {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Difficulty {
-    pub name: String,
-    pub audio_file: String,
+    pub name: Text,
+    pub audio_file: Text,
     /// Empty when the map has no background.
-    pub background_file: String,
+    pub background_file: Text,
     /// Song length as stored by lazer; `0.0` when unknown (old lazer imports, all imported sets).
     pub length_ms: f64,
     /// Lazer: stored value. Imported: from the first uncommented timing point; `0.0` when unknown.
@@ -78,7 +79,7 @@ pub struct Difficulty {
     /// Lazer's stored star rating; `None` for imported sets and when lazer has none.
     pub star_rating: Option<f64>,
     /// Known for lazer sets only.
-    pub md5: Option<String>,
+    pub md5: Option<Text>,
     /// Lazer's `BeatmapInfo.LastPlayed` as milliseconds since 1970; `None` when never played or unknown.
     pub last_played_ms: Option<i64>,
     /// The map's preview point (`PreviewTime`) in ms, when known without reading the `.osu` file: lazer's stored value
@@ -99,24 +100,24 @@ pub struct Difficulty {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeatmapSet {
-    pub title: String,
+    pub title: Text,
     /// lazer: `BeatmapMetadata.TitleUnicode` (the original-language title) of the first osu!standard difficulty.
     /// Empty when the source has none or it is the same text as `title`: display falls back to `title` then
     /// (lazer `BeatmapMetadataInfoExtensions.GetDisplayTitleRomanisable`; STRONG, read in the source), and an
     /// empty string costs no second copy of the romanised text for the maps that have no distinct original.
-    pub title_unicode: String,
-    pub artist: String,
+    pub title_unicode: Text,
+    pub artist: Text,
     /// lazer: `BeatmapMetadata.ArtistUnicode`; empty exactly as `title_unicode` is for `title`.
-    pub artist_unicode: String,
-    pub creator: String,
+    pub artist_unicode: Text,
+    pub creator: Text,
     pub online_id: Option<u64>,
     /// Lazer's `BeatmapSetInfo.DateAdded` as milliseconds since 1970; `None` for imported sets and older indexes.
     pub date_added_ms: Option<i64>,
     pub source: Source,
     /// lazer: `BeatmapMetadata.Tags` of the first osu!standard difficulty (space separated); empty when unknown (an older index).
-    pub tags: String,
+    pub tags: Text,
     /// lazer: `BeatmapMetadata.Source` (the song's origin: a game, a series); empty when unknown.
-    pub song_source: String,
+    pub song_source: Text,
     /// lazer: `BeatmapMetadata.UserTags` (assigned online; empty for a library that never saw them).
     pub user_tags: Vec<String>,
     pub difficulties: Vec<Difficulty>,

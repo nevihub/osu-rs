@@ -179,32 +179,23 @@ fn list_and_publish(lib: &Library) {
 /// The map bytes of a conversion are read only for maps a stable replay actually names, by the same
 /// route as the play loader (`Library::read_osu` of the difficulty with that MD5; read-only here).
 pub fn load_for_library(r_dir: &Path, lib: &Library) -> Loaded {
-    let names = names_by_md5(lib);
     let refs = refs_by_md5(lib);
-    let osu_bytes_of = |md5: &str| refs.get(&md5.to_ascii_lowercase()).and_then(|r| lib.read_osu(*r).ok());
-    load(r_dir, &names, &osu_bytes_of)
+    let osu_bytes_of = |md5: &str| refs.get(&*md5.to_ascii_lowercase()).and_then(|r| lib.read_osu(*r).ok());
+    let names_of = |md5: &str| {
+        let (set, d) = lib.difficulty(*refs.get(md5)?)?;
+        Some((format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.to_string(), set.online_id))
+    };
+    load_named(r_dir, &names_of, &osu_bytes_of)
 }
 
-/// Every difficulty of `lib` by its MD5 (lowercase): the names a listed stable score carries.
-fn names_by_md5(lib: &Library) -> HashMap<String, Names> {
-    let mut out = HashMap::new();
-    for set in lib.sets() {
-        for d in &set.difficulties {
-            let Some(md5) = d.md5.as_deref() else { continue };
-            out.entry(md5.to_ascii_lowercase())
-                .or_insert_with(|| (format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.clone(), set.online_id));
-        }
-    }
-    out
-}
-
-/// Every difficulty of `lib` by its MD5 (lowercase): [`Library::read_osu`] route of a stable replay's conversion.
-fn refs_by_md5(lib: &Library) -> HashMap<String, DifficultyRef> {
+/// Every difficulty of `lib` by its MD5 (lowercase).
+fn refs_by_md5(lib: &Library) -> HashMap<std::borrow::Cow<'_, str>, DifficultyRef> {
     let mut out = HashMap::new();
     for (set, s) in lib.sets().iter().enumerate() {
         for (index, d) in s.difficulties.iter().enumerate() {
             let Some(md5) = d.md5.as_deref() else { continue };
-            out.entry(md5.to_ascii_lowercase()).or_insert(DifficultyRef { set: SetId(set), index });
+            let key = if md5.bytes().any(|b| b.is_ascii_uppercase()) { md5.to_ascii_lowercase().into() } else { md5.into() };
+            out.entry(key).or_insert(DifficultyRef { set: SetId(set), index });
         }
     }
     out
@@ -217,6 +208,11 @@ fn refs_by_md5(lib: &Library) -> HashMap<String, DifficultyRef> {
 /// that map's stable replays as conversions that failed. The caller is a background thread (see [`start`]):
 /// the conversions parse and simulate maps, which must never run on the window thread.
 pub fn load(r_dir: &Path, names: &HashMap<String, Names>, osu_bytes_of: &dyn Fn(&str) -> Option<Vec<u8>>) -> Loaded {
+    load_named(r_dir, &|md5| names.get(md5).cloned(), osu_bytes_of)
+}
+
+/// [`load`] with the names of a map (lowercase md5) made when a replay asks for them: a library has far more maps than replays.
+fn load_named(r_dir: &Path, names_of: &dyn Fn(&str) -> Option<Names>, osu_bytes_of: &dyn Fn(&str) -> Option<Vec<u8>>) -> Loaded {
     let mut loaded = Loaded::default();
     let Ok(entries) = std::fs::read_dir(r_dir) else { return loaded };
     // lazer: LegacyScoreImporter.GetStableImportPaths: the extension compared case-insensitively.
@@ -243,11 +239,11 @@ pub fn load(r_dir: &Path, names: &HashMap<String, Names>, osu_bytes_of: &dyn Fn(
         };
         // lazer: LegacyScoreDecoder.Parse throws BeatmapNotFoundException for a map not in the library;
         // ScoreImporter.CreateModel then refuses the score.
-        let Some((title, difficulty, set_id)) = names.get(&header.beatmap_md5.to_ascii_lowercase()) else {
+        let Some((title, difficulty, set_id)) = names_of(&header.beatmap_md5.to_ascii_lowercase()) else {
             loaded.unknown_map += 1;
             continue;
         };
-        match record_for(&path, header, title.clone(), difficulty.clone(), *set_id, &mut converters, osu_bytes_of) {
+        match record_for(&path, header, title, difficulty, set_id, &mut converters, osu_bytes_of) {
             Ok(rec) => {
                 loaded.replays.insert((rec.md5.clone(), rec.date_ms), path);
                 loaded.records.push(rec);

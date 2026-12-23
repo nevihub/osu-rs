@@ -1842,6 +1842,7 @@ name = "osu-library"
 version = "0.1.0"
 dependencies = [
  "md5",
+ "osu-core",
  "osu-pp",
  "serde",
  "serde_json",

@@ -485,8 +485,8 @@ pub fn load_difficulty_with_osu<L: std::ops::Deref<Target = Library> + 'static>(
         None
     };
     crate::say!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
-    let creator = set.creator.clone();
-    let (difficulty, online_id) = (d.name.clone(), set.online_id);
+    let creator = set.creator.to_string();
+    let (difficulty, online_id) = (d.name.to_string(), set.online_id);
     let background = if d.background_file.is_empty() { None } else { lib.read_file(set_id, &d.background_file).ok() };
     let set_names = lib.file_names(set_id).unwrap_or_default();
     add_set_storyboard(&mut map, &bytes, &set_names, &|name| lib.read_file(set_id, name).ok());

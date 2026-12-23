@@ -465,7 +465,7 @@ impl Menu {
                     let h = &self.hdrs[g.hdr as usize];
                     ListRow { header: true, title: h.title.clone(), open: self.header_open(g.hdr), cursor: self.cursor_hdr == Some(g.hdr) }
                 } else {
-                    ListRow { header: false, title: self.lib.sets()[g.set as usize].title.clone(), open: false, cursor: false }
+                    ListRow { header: false, title: self.lib.sets()[g.set as usize].title.to_string(), open: false, cursor: false }
                 }
             })
             .collect()
@@ -561,7 +561,7 @@ impl Menu {
         use crate::model::RANKS;
         for (info, d) in self.model.diffs.iter_mut().zip(self.lib.sets().iter().flat_map(|s| &s.difficulties)) {
             info.rank = d.md5.as_ref().and_then(|m| {
-                if m.bytes().any(|b| b.is_ascii_uppercase()) { ranks.get(&m.to_ascii_lowercase()) } else { ranks.get(m) }
+                if m.bytes().any(|b| b.is_ascii_uppercase()) { ranks.get(&m.to_ascii_lowercase()) } else { ranks.get(&**m) }
             })
                 .and_then(|rank| RANKS.iter().position(|&r| r == rank)).unwrap_or(RANKS.len() - 1);
         }

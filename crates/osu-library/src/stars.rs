@@ -229,7 +229,7 @@ fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
                 },
                 SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => dir.join(&d.osu_ref),
             };
-            jobs.push(Job { at: DifficultyRef { set: crate::SetId(si), index: di }, md5: md5.clone(), key, path });
+            jobs.push(Job { at: DifficultyRef { set: crate::SetId(si), index: di }, md5: md5.to_string(), key, path });
         }
     }
     jobs

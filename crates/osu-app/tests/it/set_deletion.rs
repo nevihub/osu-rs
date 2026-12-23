@@ -74,7 +74,7 @@ fn run(golden: &Value, songs: &Path, replace_during_hold: bool) {
         assert_eq!(serde_json::json!(hashes(&open(songs))), state["usable"], "library at {t}");
         let screen = &ui.host.screen;
         let (s, d) = screen.selected.expect("selection");
-        assert_eq!(screen.model.sets[s as usize].difficulties[d as usize].md5, state["selected"], "selection at {t}");
+        assert_eq!(screen.model.sets[s as usize].difficulties[d as usize].md5.as_str(), state["selected"], "selection at {t}");
         if t == 3400 || t == 4000 || t == 5596 {
             let dialog = nodes(&ui.host, ui.host.dialogs.node());
             assert!(dialog.iter().any(|n| n["type"] == "BeatmapDeleteDialog"), "no set dialog at {t}: {}", text(&dialog));

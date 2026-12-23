@@ -506,7 +506,7 @@ impl StableMenu {
 
     fn map_md5(&self, d: DifficultyRef) -> Option<String> {
         let lib = self.menu.library();
-        lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone())
+        lib.difficulty(d).and_then(|(_, diff)| diff.md5.as_deref().map(str::to_string))
             .or_else(|| lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)))
     }
 

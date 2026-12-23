@@ -16,8 +16,8 @@ fn sets() -> Vec<SetInfo> {
         .iter()
         .enumerate()
         .map(|(i, md5)| {
-            let mut s = SetInfo::new(i as u64 + 1, &format!("Song {md5}"), "Artist", "Mapper");
-            s.difficulties.push(DifficultyInfo { name: "Normal".into(), md5: md5.to_string(), ..Default::default() });
+            let mut s = SetInfo::new(i as u64 + 1, format!("Song {md5}"), "Artist", "Mapper");
+            s.difficulties.push(DifficultyInfo { name: "Normal".into(), md5: (*md5).into(), ..Default::default() });
             s
         })
         .collect()

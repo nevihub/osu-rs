@@ -258,7 +258,7 @@ fn converter_for<'a>(
 /// difficulty's name, the set's online id). `None` when no difficulty in the library has that MD5.
 fn names_for_md5(lib: &Library, md5: &str) -> Option<(String, String, Option<u64>)> {
     let (set, d) = lib.difficulty(difficulty_ref_for_md5(lib, md5)?)?;
-    Some((format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.clone(), set.online_id))
+    Some((format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.to_string(), set.online_id))
 }
 
 /// [`import_osr_cached`] with a converter cache of its own (one replay: no two replays share a parse).

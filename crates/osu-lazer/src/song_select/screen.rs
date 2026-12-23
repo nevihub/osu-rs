@@ -555,7 +555,7 @@ impl SongSelectScreen {
                 .sets
                 .get(s as usize)
                 .and_then(|set| set.difficulties.get(d as usize))
-                .and_then(|diff| (!diff.md5.is_empty()).then(|| diff.md5.clone())),
+                .and_then(|diff| (!diff.md5.is_empty()).then(|| diff.md5.to_string())),
             None => None,
         };
         self.filter.set_collection_beatmap(tree, collection_md5);
@@ -574,9 +574,9 @@ impl SongSelectScreen {
         {
             let (c, sl, sp) = counts.unwrap_or_else(|| (self.object_counts)(s, d));
             self.details.queue_metadata(super::details_metadata::MetadataData {
-                creator: set.creator.clone(),
-                source: set.source.clone(),
-                tags: set.tags.clone(),
+                creator: set.creator.to_string(),
+                source: set.source.to_string(),
+                tags: set.tags.to_string(),
                 user_tags: set.user_tags.clone(),
                 submitted_ms: set.date_submitted_ms,
                 ranked_ms: set.date_ranked_ms,
@@ -767,9 +767,9 @@ impl SongSelectScreen {
                 continue;
             }
             if was_true {
-                coll.md5s.retain(|m| m != &diff.md5);
-            } else if !coll.md5s.iter().any(|m| m == &diff.md5) {
-                coll.md5s.push(diff.md5.clone());
+                coll.md5s.retain(|m| diff.md5 != *m.as_str());
+            } else if !coll.md5s.iter().any(|m| diff.md5 == *m.as_str()) {
+                coll.md5s.push(diff.md5.to_string());
             }
         }
         let updated = coll.clone();

@@ -4,6 +4,7 @@
 //! lazer: osu.Game/Beatmaps/BeatmapSetInfo.cs, BeatmapInfo.cs, BeatmapMetadata.cs (only the fields song select reads)
 
 use crate::text::preferred_text;
+use osu_core::Text;
 use std::path::PathBuf;
 
 /// lazer: osu.Game/Beatmaps/BeatmapOnlineStatus.cs (the values the filter and the pill use)
@@ -63,10 +64,10 @@ pub struct CollectionInfo {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DifficultyInfo {
     /// `DifficultyName`
-    pub name: String,
+    pub name: Text,
     /// `BeatmapMetadata.Author.Username` of this difficulty (a guest difficulty has its own mapper); empty = the set's `creator`.
     // shortcut: the library (`osu-library`) carries only the set's creator, so the app leaves this empty and a guest difficulty reads "mapped by <set creator>". The panel, the title wedge and the `creator=` filter read this field; the free search terms, the author sort and the author group still read the set's creator. Upgrade when the library reads each difficulty's author (and its tags, source and title, which lazer also keeps per beatmap).
-    pub author: String,
+    pub author: Text,
     /// `Ruleset.OnlineID` (0 = osu!standard). Song select shows osu!standard only (`FilterCriteria.Ruleset`).
     pub ruleset: i32,
     /// `StarRating`. shortcut: the caller supplies it (osu-library has lazer's stored value or nothing; 0 is shown as "0.00").
@@ -85,9 +86,9 @@ pub struct DifficultyInfo {
     /// `LastPlayed` (ms since 1970)
     pub last_played_ms: Option<i64>,
     /// `MD5Hash`
-    pub md5: String,
+    pub md5: Text,
     /// The background picture's file name inside the set (`BeatmapMetadata.BackgroundFile`); empty when none.
-    pub background_file: String,
+    pub background_file: Text,
     /// `BeatDivisor`
     pub beat_divisor: i32,
 }
@@ -102,8 +103,8 @@ impl DifficultyInfo {
 impl Default for DifficultyInfo {
     fn default() -> Self {
         DifficultyInfo {
-            name: String::new(),
-            author: String::new(),
+            name: Text::default(),
+            author: Text::default(),
             ruleset: 0,
             star_rating: 0.0,
             length_ms: 0.0,
@@ -115,8 +116,8 @@ impl Default for DifficultyInfo {
             online_id: -1,
             hidden: false,
             last_played_ms: None,
-            md5: String::new(),
-            background_file: String::new(),
+            md5: Text::default(),
+            background_file: Text::default(),
             beat_divisor: 4,
         }
     }
@@ -130,13 +131,13 @@ pub struct SetInfo {
     /// Only sets owned by this client can be removed. Read-only libraries never opt in.
     pub can_delete: bool,
     pub online_id: i32,
-    pub title: String,
-    pub title_unicode: String,
-    pub artist: String,
-    pub artist_unicode: String,
-    pub creator: String,
-    pub source: String,
-    pub tags: String,
+    pub title: Text,
+    pub title_unicode: Text,
+    pub artist: Text,
+    pub artist_unicode: Text,
+    pub creator: Text,
+    pub source: Text,
+    pub tags: Text,
     /// `BeatmapMetadata.UserTags` (online-assigned; empty offline)
     pub user_tags: Vec<String>,
     /// `DateAdded` (ms since 1970)
@@ -158,18 +159,18 @@ impl SetInfo {
         preferred_text(&self.artist_unicode, &self.artist, prefer_unicode)
     }
 
-    pub fn new(id: u64, title: &str, artist: &str, creator: &str) -> SetInfo {
+    pub fn new(id: u64, title: impl Into<Text>, artist: impl Into<Text>, creator: impl Into<Text>) -> SetInfo {
         SetInfo {
             id,
             can_delete: false,
             online_id: -1,
             title: title.into(),
-            title_unicode: String::new(),
+            title_unicode: Text::default(),
             artist: artist.into(),
-            artist_unicode: String::new(),
+            artist_unicode: Text::default(),
             creator: creator.into(),
-            source: String::new(),
-            tags: String::new(),
+            source: Text::default(),
+            tags: Text::default(),
             user_tags: Vec::new(),
             date_added_ms: 0,
             date_ranked_ms: None,
@@ -231,10 +232,10 @@ mod tests {
         assert_eq!(s.display_artist(false), "Romanised Artist");
 
         // missing originals fall back to the ordinary fields, each field on its own
-        s.title_unicode.clear();
+        s.title_unicode = Text::default();
         assert_eq!(s.display_title(true), "Romanised Title");
         assert_eq!(s.display_artist(true), "元のアーティスト", "the artist still prefers its original");
-        s.artist_unicode.clear();
+        s.artist_unicode = Text::default();
         assert_eq!(s.display_artist(true), "Romanised Artist");
     }
 }

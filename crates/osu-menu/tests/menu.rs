@@ -46,7 +46,7 @@ fn type_q(m: &mut Menu, q: &str) {
 }
 
 fn sel_title(m: &Menu, lib: &Library) -> String {
-    lib.difficulty(m.selection().unwrap()).unwrap().0.title.clone()
+    lib.difficulty(m.selection().unwrap()).unwrap().0.title.to_string()
 }
 
 #[test]

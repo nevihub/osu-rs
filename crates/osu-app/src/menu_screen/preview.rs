@@ -364,7 +364,7 @@ impl Preview {
     }
 
     pub(super) fn key_of(&self, d: DifficultyRef) -> PreviewKey {
-        (d.set.0, self.lib.difficulty(d).map(|(_, diff)| diff.audio_file.clone()).unwrap_or_default())
+        (d.set.0, self.lib.difficulty(d).map(|(_, diff)| diff.audio_file.to_string()).unwrap_or_default())
     }
 
     pub(super) fn selected(&mut self, d: DifficultyRef, set_changed: bool) {

@@ -9,7 +9,7 @@
 //! per set instead of seven per difficulty, and the difficulty names are folded once. Results are the same as lazer's per-field checks.
 
 use super::criteria::{fold, fold_str, FilterCriteria, MatchMode, OptionalTextFilter, SortMode};
-use super::data::{DifficultyInfo, SetInfo};
+use super::data::SetInfo;
 use std::cmp::Ordering;
 
 /// Folded searchable text of one set and its difficulty names.
@@ -18,6 +18,11 @@ pub struct SetText {
     /// The folded difficulty names (each followed by `\0`): with `hay` it covers everything a term can match (the name part of
     /// the old `all_hay`, which also cloned `hay`; the junction between the two is checked in `term_bits`).
     diff_hay: String,
+    /// where each difficulty's name ends in `diff_hay`
+    diff_ends: Box<[u32]>,
+    /// folded `BeatmapMetadata.Author.Username` of the difficulties that have their own (what the `creator=` filter reads); the
+    /// rest have the set's, the first field
+    diff_authors: Vec<(u32, String)>,
     /// byte offsets in `hay` of the seven fields (`author` .. `tags`) and the end
     field_offsets: [u32; 8],
 }
@@ -36,11 +41,23 @@ impl SetText {
         }
         off[7] = hay.len() as u32;
         let mut diff_hay = String::new();
+        let mut diff_ends = Vec::with_capacity(s.difficulties.len());
         for d in &s.difficulties {
             diff_hay.extend(d.name.chars().map(fold));
+            diff_ends.push(diff_hay.len() as u32);
             diff_hay.push('\0');
         }
-        SetText { hay, diff_hay, field_offsets: off }
+        let diff_authors = s.difficulties.iter().enumerate().filter(|(_, d)| !d.author.is_empty()).map(|(i, d)| (i as u32, fold_str(&d.author))).collect();
+        SetText { hay, diff_hay, diff_ends: diff_ends.into(), diff_authors, field_offsets: off }
+    }
+
+    fn diff_name(&self, diff: usize) -> &str {
+        let start = if diff == 0 { 0 } else { self.diff_ends[diff - 1] as usize + 1 };
+        &self.diff_hay[start..self.diff_ends[diff] as usize]
+    }
+
+    fn diff_author(&self, diff: usize) -> &str {
+        self.diff_authors.iter().find(|(i, _)| *i as usize == diff).map_or_else(|| self.field(0), |(_, author)| author)
     }
 
     /// The folded text of field `i` (without the separator).
@@ -55,10 +72,6 @@ pub type Bits = Vec<u64>;
 /// The search index of a library: folded text per set and per difficulty name, and the matches of recent search terms.
 pub struct SearchIndex {
     pub sets: Vec<SetText>,
-    /// folded difficulty names, `diff_base[set] + difficulty`
-    diff_names: Vec<String>,
-    /// folded `BeatmapMetadata.Author.Username` of each difficulty (what the `creator=` filter reads), same indexing
-    diff_authors: Vec<String>,
     pub diff_base: Vec<u32>,
     /// term (folded, `Substring` mode, not excluding) -> difficulties it matches. Typing extends the term, and a match of the longer
     /// term is a match of every prefix, so a keystroke only looks at what the previous prefix matched.
@@ -90,37 +103,24 @@ fn spans_junction(finder: &memchr::memmem::Finder<'_>, hay: &[u8], diff_hay: &[u
 
 impl SearchIndex {
     pub fn new(sets: &[SetInfo]) -> SearchIndex {
-        // Folding the text of a big library takes 100 ms on one core, with the window waiting: a thread for every part of the sets.
+        // Folding a big library's text takes a while on one core, with the window waiting: a thread for every part of the sets.
         let threads = if sets.len() < 1000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) };
-        let fold = |sets: &[SetInfo]| {
-            let of = |f: fn(&SetInfo, &DifficultyInfo) -> String| sets.iter().flat_map(|s| s.difficulties.iter().map(move |d| f(s, d))).collect::<Vec<_>>();
-            (sets.iter().map(SetText::new).collect::<Vec<_>>(), of(|_, d| fold_str(&d.name)), of(|s, d| fold_str(d.author_of(s))))
-        };
-        let (mut texts, mut diff_names, mut diff_authors) = (Vec::with_capacity(sets.len()), Vec::new(), Vec::new());
-        std::thread::scope(|scope| {
-            let parts: Vec<_> = sets.chunks(sets.len().div_ceil(threads).max(1)).map(|part| scope.spawn(move || fold(part))).collect();
-            for part in parts {
-                let (t, n, a) = part.join().expect("fold the search text");
-                texts.extend(t);
-                diff_names.extend(n);
-                diff_authors.extend(a);
-            }
+        let texts = std::thread::scope(|scope| {
+            let parts: Vec<_> = sets.chunks(sets.len().div_ceil(threads).max(1)).map(|part| scope.spawn(|| part.iter().map(SetText::new).collect::<Vec<_>>())).collect();
+            parts.into_iter().flat_map(|part| part.join().expect("fold the search text")).collect()
         });
         let mut diff_base = Vec::with_capacity(sets.len() + 1);
         diff_base.push(0);
-        diff_base.extend(sets.iter().scan(0, |end, s| {
-            *end += s.difficulties.len() as u32;
-            Some(*end)
+        let mut end = 0;
+        diff_base.extend(sets.iter().map(|s| {
+            end += s.difficulties.len() as u32;
+            end
         }));
-        SearchIndex { sets: texts, diff_names, diff_authors, diff_base, cache: Default::default(), cache_order: Default::default() }
-    }
-
-    fn diff_author(&self, set: usize, diff: usize) -> &str {
-        &self.diff_authors[self.diff_base[set] as usize + diff]
+        SearchIndex { sets: texts, diff_base, cache: Default::default(), cache_order: Default::default() }
     }
 
     pub fn diff_name(&self, set: usize, diff: usize) -> &str {
-        &self.diff_names[self.diff_base[set] as usize + diff]
+        self.sets[set].diff_name(diff)
     }
 
     pub fn clear_cache(&mut self) {
@@ -129,7 +129,7 @@ impl SearchIndex {
     }
 
     pub fn words(&self) -> usize {
-        self.diff_names.len().div_ceil(64)
+        (self.diff_base[self.sets.len()] as usize).div_ceil(64)
     }
 
     /// The difficulties `f` matches as a search term (`BeatmapInfo.Match` for one term: the difficulty name or the metadata).
@@ -165,7 +165,7 @@ impl SearchIndex {
                                 cur_match = finder.find(self.sets[cur_set].hay.as_bytes()).is_some();
                                 cur_valid = true;
                             }
-                            if cur_match || finder.find(self.diff_names[i].as_bytes()).is_some() {
+                            if cur_match || finder.find(self.sets[cur_set].diff_name(i - self.diff_base[cur_set] as usize).as_bytes()).is_some() {
                                 set_bit(&mut out, i);
                             }
                         }
@@ -186,8 +186,8 @@ impl SearchIndex {
                                 set_bit(&mut out, i);
                             }
                         } else {
-                            for (i, name) in self.diff_names.iter().enumerate().take(b).skip(a) {
-                                if finder.find(name.as_bytes()).is_some() {
+                            for i in a..b {
+                                if finder.find(set.diff_name(i - a).as_bytes()).is_some() {
                                     set_bit(&mut out, i);
                                 }
                             }
@@ -204,7 +204,8 @@ impl SearchIndex {
                     if candidates.as_ref().is_some_and(|c| !bit(c, i)) {
                         continue;
                     }
-                    let t = Texts { set: &self.sets[si], diff_name: &self.diff_names[i], diff_author: &self.diff_authors[i] };
+                    let set = &self.sets[si];
+                    let t = Texts { set, diff_name: set.diff_name(i - a), diff_author: set.diff_author(i - a) };
                     if f.matches_folded(t.diff_name) || t.metadata_matches(f) {
                         set_bit(&mut out, i);
                     }
@@ -292,7 +293,7 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
     if !matched {
         return false;
     }
-    let texts = Texts { set: &index.sets[set], diff_name: index.diff_name(set, diff), diff_author: index.diff_author(set, diff) };
+    let texts = Texts { set: &index.sets[set], diff_name: index.diff_name(set, diff), diff_author: index.sets[set].diff_author(diff) };
     if !criteria.search_terms.is_empty() && !terms_checked {
         matched = match_terms(&criteria.search_terms, &texts);
         // if a match wasn't found via text matching of terms, do a second catch-all check matching against online IDs.
@@ -347,7 +348,7 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
         }
     }
     if matched && let Some(hashes) = &criteria.collection_md5 {
-        matched &= hashes.contains(&d.md5);
+        matched &= hashes.contains(&*d.md5);
     }
     matched
 }
@@ -509,12 +510,12 @@ mod tests {
         (0..n)
             .map(|i| {
                 let mut s = SetInfo::new(i as u64 + 1, rng.pick(&TITLES), rng.pick(&ARTISTS), rng.pick(&CREATORS));
-                s.title_unicode = rng.pick(&TITLES).to_string();
-                s.artist_unicode = rng.pick(&ARTISTS).to_string();
-                s.source = rng.pick(&SOURCES).to_string();
-                s.tags = rng.pick(&TAGS).to_string();
+                s.title_unicode = rng.pick(&TITLES).into();
+                s.artist_unicode = rng.pick(&ARTISTS).into();
+                s.source = rng.pick(&SOURCES).into();
+                s.tags = rng.pick(&TAGS).into();
                 for _ in 0..=rng.below(5) {
-                    s.difficulties.push(super::super::data::DifficultyInfo { name: rng.pick(&NAMES).to_string(), ..Default::default() });
+                    s.difficulties.push(super::super::data::DifficultyInfo { name: rng.pick(&NAMES).into(), ..Default::default() });
                 }
                 s
             })

@@ -6,6 +6,7 @@
 
 use crate::lazer::Loaded;
 use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, SetFiles, Source, ThemedSet};
+use osu_core::Text;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -158,16 +159,21 @@ pub(crate) fn encode_diff(o: &mut Out, d: &Difficulty, full: bool) {
     o.str(&d.osu_ref);
 }
 
-/// [`encode_diff`] read back.
-pub(crate) fn decode_diff(i: &mut In<'_>, full: bool) -> Option<Difficulty> {
+/// The difficulties of a set ([`encode_diff`]) read back. They mostly name one song and one background: those share their text.
+pub(crate) fn decode_diffs(i: &mut In<'_>, full: bool) -> Option<Vec<Difficulty>> {
+    let (mut audio, mut background) = (Text::default(), Text::default());
+    many(i, 30, |i| decode_diff(i, full, &mut audio, &mut background))
+}
+
+fn decode_diff(i: &mut In<'_>, full: bool, audio: &mut Text, background: &mut Text) -> Option<Difficulty> {
     Some(Difficulty {
-        name: i.str()?,
-        audio_file: i.str()?,
-        background_file: i.str()?,
+        name: i.text()?,
+        audio_file: i.text_after(audio)?,
+        background_file: i.text_after(background)?,
         length_ms: i.f64()?,
         bpm: i.f64()?,
         star_rating: if full { i.opt(|i| i.f64())? } else { None },
-        md5: i.opt(|i| i.str())?,
+        md5: i.opt(|i| i.text())?,
         last_played_ms: if full { i.opt(|i| i.i64())? } else { None },
         preview_time_ms: i.opt(|i| i.i64())?,
         approach_rate: i.f32()?,
@@ -310,11 +316,24 @@ impl<'a> In<'a> {
         let n = self.u32()? as usize;
         Some(std::str::from_utf8(self.take(n)?).ok()?.to_owned())
     }
+    pub(crate) fn text(&mut self) -> Option<Text> {
+        let n = self.u32()? as usize;
+        Some(std::str::from_utf8(self.take(n)?).ok()?.into())
+    }
+    /// [`Self::text`], sharing `last` when it is the same again.
+    fn text_after(&mut self, last: &mut Text) -> Option<Text> {
+        let n = self.u32()? as usize;
+        let text = std::str::from_utf8(self.take(n)?).ok()?;
+        if *last != *text {
+            *last = text.into();
+        }
+        Some(last.clone())
+    }
     /// Reads `N` strings back to back (the run [`Out::strs`] wrote), in the order written.
-    pub(crate) fn strs<const N: usize>(&mut self) -> Option<[String; N]> {
-        let mut out: [String; N] = std::array::from_fn(|_| String::new());
+    pub(crate) fn strs<const N: usize>(&mut self) -> Option<[Text; N]> {
+        let mut out: [Text; N] = std::array::from_fn(|_| Text::default());
         for slot in &mut out {
-            *slot = self.str()?;
+            *slot = self.text()?;
         }
         Some(out)
     }
@@ -353,7 +372,7 @@ fn decode_set(i: &mut In<'_>) -> Option<BeatmapSet> {
     if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
         return None;
     }
-    let difficulties = many(i, 30, |i| decode_diff(i, true))?;
+    let difficulties = decode_diffs(i, true)?;
     Some(BeatmapSet {
         title,
         title_unicode,
