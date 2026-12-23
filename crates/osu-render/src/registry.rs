@@ -8,6 +8,7 @@
 //!   table), then the whole line scaled up by the window scale.
 
 use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -342,8 +343,18 @@ fn glyph_by_name(post: &[u8], name: &str) -> Option<u16> {
 }
 
 /// Keeps a TrueType font. With `oldstyle_digits` the digits `0..9` are drawn with the font's `*.alt` glyphs (Aller's
-/// old-style figures, which is what stable shows).
+/// old-style figures, which is what stable shows). The same font asked for again (the menu and the play each load stable's)
+/// is the one already kept: a parsed font holds its outlines, megabytes for five of them.
 pub fn register_font(bytes: &[u8], oldstyle_digits: bool) -> Option<FontId> {
+    static KEPT: Mutex<Vec<(u64, FontId)>> = Mutex::new(Vec::new());
+    let mut h = DefaultHasher::new();
+    (bytes, oldstyle_digits).hash(&mut h);
+    let key = h.finish();
+    // Held until the font is parsed, so two threads asking at once parse it once.
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, id)) = kept.iter().find(|(k, _)| *k == key) {
+        return Some(*id);
+    }
     // Only fonts using `*.alt` old-style digits call `rasterize_indexed` on unmapped glyphs.
     let settings = fontdue::FontSettings { load_substitutions: oldstyle_digits, ..fontdue::FontSettings::default() };
     let font = fontdue::Font::from_bytes(bytes, settings).ok()?;
@@ -369,7 +380,9 @@ pub fn register_font(bytes: &[u8], oldstyle_digits: bool) -> Option<FontId> {
         return None;
     }
     FONTS[n].set(Box::leak(Box::new(data))).ok()?;
-    Some(FontId(n as u16))
+    let id = FontId(n as u16);
+    kept.push((key, id));
+    Some(id)
 }
 
 /// Characters `font` lacks are taken from `fallback`.

@@ -50,6 +50,7 @@ mod gpu_mem;
 mod gpu_timer;
 mod layout;
 mod lazer_font;
+mod packed_alpha;
 mod registry;
 mod renderer;
 mod scene;

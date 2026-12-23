@@ -10,6 +10,7 @@
 //! The older `bmfont.rs` draws the stable-era menu with whole page pictures; it does not carry the per-glyph page,
 //! kerning of the framework's kind or the texture per glyph, so this is a separate reader.
 
+use crate::packed_alpha::PackedAlpha;
 use crate::registry::{register_ui_image_in, register_ui_image_leased};
 use crate::ui::Wrap;
 use crate::ui_place::UiStore;
@@ -77,35 +78,45 @@ struct PageImage {
 enum Pixels {
     Rgba(Vec<u8>),
     /// Every pixel is (255, 255, 255, a): the alpha bytes.
-    WhiteAlpha(Vec<u8>),
+    WhiteAlpha(PackedAlpha),
     /// Alpha bytes alone: white under nonzero alpha, transparent black (0, 0, 0, 0) under zero alpha (lazer's Noto palette).
-    AlphaTransparentBlack(Vec<u8>),
+    AlphaTransparentBlack(PackedAlpha),
 }
 
 impl Pixels {
-    fn pixel(&self, i: usize) -> [u8; 4] {
-        match self {
-            Pixels::Rgba(v) => [v[i * 4], v[i * 4 + 1], v[i * 4 + 2], v[i * 4 + 3]],
-            Pixels::WhiteAlpha(a) => [255, 255, 255, a[i]],
-            Pixels::AlphaTransparentBlack(a) => if a[i] == 0 { [0, 0, 0, 0] } else { [255, 255, 255, a[i]] },
+    /// Row `y` of a page `w` pixels wide as RGBA, from column `x` for as many pixels as `out` holds. `scratch` is reused between rows.
+    fn row(&self, w: usize, y: usize, x: usize, out: &mut [u8], scratch: &mut Vec<u8>) {
+        let (alpha, black) = match self {
+            Pixels::Rgba(v) => return out.copy_from_slice(&v[(y * w + x) * 4..][..out.len()]),
+            Pixels::WhiteAlpha(a) => (a, false),
+            Pixels::AlphaTransparentBlack(a) => (a, true),
+        };
+        alpha.row(y, scratch);
+        for (px, &a) in out.as_chunks_mut::<4>().0.iter_mut().zip(&scratch[x..]) {
+            *px = if black && a == 0 { [0; 4] } else { [255, 255, 255, a] };
         }
+    }
+
+    fn blank() -> Pixels {
+        Pixels::Rgba(Vec::new())
     }
 
     #[cfg(test)]
     fn stored_bytes(&self) -> usize {
         match self {
-            Pixels::Rgba(v) | Pixels::WhiteAlpha(v) | Pixels::AlphaTransparentBlack(v) => v.len(),
+            Pixels::Rgba(v) => v.len(),
+            Pixels::WhiteAlpha(a) | Pixels::AlphaTransparentBlack(a) => a.stored_bytes(),
         }
     }
 }
 
 /// Lossless storage: the alpha bytes alone when every pixel proves the white or transparent-black form, else the RGBA.
-fn compress(rgba: Vec<u8>) -> Pixels {
+fn compress(rgba: Vec<u8>, w: usize) -> Pixels {
     let px = rgba.as_chunks::<4>().0;
     if px.iter().all(|p| p[..3] == [255, 255, 255]) {
-        Pixels::WhiteAlpha(px.iter().map(|p| p[3]).collect())
+        Pixels::WhiteAlpha(PackedAlpha::new(w, px.iter().map(|p| p[3])))
     } else if px.iter().all(|p| if p[3] == 0 { p[..3] == [0, 0, 0] } else { p[..3] == [255, 255, 255] }) {
-        Pixels::AlphaTransparentBlack(px.iter().map(|p| p[3]).collect())
+        Pixels::AlphaTransparentBlack(PackedAlpha::new(w, px.iter().map(|p| p[3])))
     } else {
         Pixels::Rgba(rgba)
     }
@@ -140,7 +151,7 @@ impl SharedPage {
                     // a page that went missing after the font was added: its glyphs draw as nothing rather than stopping the game
                     Err(e) => {
                         eprintln!("font page {}: {e}; its glyphs are left blank", path.display());
-                        return PageImage { w: 0, h: 0, px: Pixels::WhiteAlpha(Vec::new()) };
+                        return PageImage { w: 0, h: 0, px: Pixels::blank() };
                     }
                 },
             };
@@ -148,11 +159,11 @@ impl SharedPage {
                 Ok(img) => img.into_rgba8(),
                 Err(e) => {
                     eprintln!("font page PNG: {e}; its glyphs are left blank");
-                    return PageImage { w: 0, h: 0, px: Pixels::WhiteAlpha(Vec::new()) };
+                    return PageImage { w: 0, h: 0, px: Pixels::blank() };
                 }
             };
             let (w, h) = img.dimensions();
-            let px = compress(img.into_raw());
+            let px = compress(img.into_raw(), w as usize);
             PageImage { w, h, px }
         })
     }
@@ -224,15 +235,14 @@ impl Font {
     }
 }
 
-/// What a font's `.bin` and pages give. `chars` and `kerning` are sorted tables (a binary search over a vector holds a Noto font's
+/// What a font's `.bin` and pages give. `chars` is a sorted table (a binary search over a vector holds a Noto font's
 /// twenty thousand characters in about half of what a hash map would).
+#[derive(Default)]
 struct Loaded {
     line_height: u16,
     base: u16,
     chars: Vec<(char, RawGlyph)>,
-    kerning: Vec<((char, char), i16)>,
-    /// For each first character below 128, the range of `kerning` that starts with it, so a lookup searches only that run.
-    kern_runs: [(u32, u32); 128],
+    kerning: Kerning,
     pages: Vec<Arc<SharedPage>>,
 }
 
@@ -240,22 +250,39 @@ impl Loaded {
     fn glyph(&self, c: char) -> Option<&RawGlyph> {
         self.chars.binary_search_by_key(&c, |e| e.0).ok().map(|i| &self.chars[i].1)
     }
-    fn new(line_height: u16, base: u16, chars: Vec<(char, RawGlyph)>, kerning: Vec<((char, char), i16)>, pages: Vec<Arc<SharedPage>>) -> Loaded {
-        let mut kern_runs = [(0u32, 0u32); 128];
-        for (i, run) in kern_runs.iter_mut().enumerate() {
-            let a = i as u8 as char;
-            let start = kerning.partition_point(|e| e.0.0 < a);
-            let end = start + kerning[start..].partition_point(|e| e.0.0 == a);
-            *run = (start as u32, end as u32);
+}
+
+/// The kerning pairs, grouped by their first character: an Inter font has 73,000, which take 4 bytes each this way.
+#[derive(Default)]
+struct Kerning {
+    /// Each first character and where its run in `pairs` ends (it starts where the one before ends).
+    firsts: Box<[(u16, u32)]>,
+    /// The second characters and their amounts, ascending in each run.
+    pairs: Box<[(u16, i16)]>,
+}
+
+impl Kerning {
+    /// `pairs` as the file lists them; a pair listed twice keeps its last entry, as a map's insert does.
+    fn new(mut pairs: Vec<(u16, u16, i16)>) -> Kerning {
+        pairs.reverse();
+        pairs.sort_by_key(|e| (e.0, e.1));
+        pairs.dedup_by_key(|e| (e.0, e.1));
+        let mut firsts: Vec<(u16, u32)> = Vec::new();
+        for (i, e) in pairs.iter().enumerate() {
+            match firsts.last_mut() {
+                Some(run) if run.0 == e.0 => run.1 = i as u32 + 1,
+                _ => firsts.push((e.0, i as u32 + 1)),
+            }
         }
-        Loaded { line_height, base, chars, kerning, kern_runs, pages }
+        Kerning { firsts: firsts.into(), pairs: pairs.iter().map(|e| (e.1, e.2)).collect() }
     }
-    fn kern(&self, last: char, c: char) -> Option<i16> {
-        let table = match self.kern_runs.get(last as usize) {
-            Some(&(s, e)) => &self.kerning[s as usize..e as usize],
-            None => &self.kerning[..],
-        };
-        table.binary_search_by_key(&(last, c), |e| e.0).ok().map(|i| table[i].1)
+
+    fn get(&self, last: char, c: char) -> Option<i16> {
+        let (last, c) = (u16::try_from(last as u32).ok()?, u16::try_from(c as u32).ok()?);
+        let i = self.firsts.binary_search_by_key(&last, |e| e.0).ok()?;
+        let start = if i == 0 { 0 } else { self.firsts[i - 1].1 };
+        let run = &self.pairs[start as usize..self.firsts[i].1 as usize];
+        run.binary_search_by_key(&c, |e| e.0).ok().map(|i| run[i].1)
     }
 }
 
@@ -285,11 +312,11 @@ impl FontSource {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("font {prefix}.bin: {e}; the font is left empty");
-                    return Loaded::new(0, 0, Vec::new(), Vec::new(), Vec::new());
+                    return Loaded::default();
                 }
             };
             let pages = (0..parsed.page_count as u32).map(|p| shared_file_page(dir.join(page_file_name(prefix, p, parsed.page_count)))).collect();
-            Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages)
+            Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages }
         })
     }
 
@@ -316,8 +343,12 @@ impl FontSource {
                 }
             }
         }
-        for (page, w) in loaded.pages.iter().zip(warm) {
+        // Two pages at a time over all fonts: each decode holds a few megabytes until the page is packed, and a store adds
+        // a dozen fonts at once. A glyph a frame needs meanwhile decodes its page itself, without waiting here.
+        static SLOTS: [Mutex<()>; 2] = [const { Mutex::new(()) }; 2];
+        for (i, (page, w)) in loaded.pages.iter().zip(warm).enumerate() {
             if w {
+                let _slot = SLOTS[i % 2].lock().unwrap_or_else(|e| e.into_inner());
                 page.image();
             }
         }
@@ -370,7 +401,7 @@ struct Parsed {
     base: u16,
     page_count: u16,
     chars: Vec<(char, RawGlyph)>,
-    kerning: Vec<((char, char), i16)>,
+    kerning: Kerning,
 }
 
 /// framework: SharpFNT `BitmapFont.FromStream(s, FormatHint.Binary)` (binary format version 3: blocks 1 info, 2 common,
@@ -435,18 +466,14 @@ fn parse_bin(bin: &[u8]) -> Result<Parsed, FontError> {
     chars.dedup_by_key(|e| e.0);
     let mut kerning = Vec::with_capacity(kern_block.len() / 10);
     for k in kern_block.as_chunks::<10>().0.iter() {
-        let a = u32_at(k, 0).and_then(char::from_u32);
-        let b = u32_at(k, 4).and_then(char::from_u32);
-        if let (Some(a), Some(b), Some(amount)) = (a, b, i16_at(k, 8)) {
-            kerning.push(((a, b), amount));
+        // Like the characters: a pair beyond the BMP cannot be asked for.
+        let bmp = |i| u32_at(k, i).and_then(|c| u16::try_from(c).ok());
+        if let (Some(a), Some(b), Some(amount)) = (bmp(0), bmp(4), i16_at(k, 8)) {
+            kerning.push((a, b, amount));
         }
     }
-    kerning.reverse();
-    kerning.sort_by_key(|e| e.0);
-    kerning.dedup_by_key(|e| e.0);
     chars.shrink_to_fit();
-    kerning.shrink_to_fit();
-    Ok(Parsed { line_height, base, page_count, chars, kerning })
+    Ok(Parsed { line_height, base, page_count, chars, kerning: Kerning::new(kerning) })
 }
 
 /// framework: GlyphStore.GetFilenameForPage: `{asset}_{page}.png`, the page number padded to the digits of the last page.
@@ -518,7 +545,7 @@ impl FontStore {
             pages.push(shared_page(png));
         }
         let loaded = OnceLock::new();
-        let _ = loaded.set(Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages));
+        let _ = loaded.set(Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages });
         let font = Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
             scales: scales.into(),
@@ -697,7 +724,7 @@ impl FontStore {
     /// came from, scaled.
     pub fn kerning(&self, glyph: &TexturedGlyph, last: char) -> f32 {
         let Some(font) = self.fonts().get(glyph.font as usize) else { return 0.0 };
-        let Some(amount) = font.source.get().kern(last, glyph.character) else { return 0.0 };
+        let Some(amount) = font.source.get().kerning.get(last, glyph.character) else { return 0.0 };
         amount as f32 * font.glyph_scale(glyph.character, self.scale)
     }
 }
@@ -712,25 +739,24 @@ fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name:
     let (w, h) = (c.w as usize, c.h as usize);
     let readable_h = (h as i64).min(page.h as i64 - c.y as i64);
     let readable_w = (w as i64).min(page.w as i64 - c.x as i64);
-    let mut rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let d = (y * w + x) * 4;
-            if (x as i64) < readable_w && (y as i64) < readable_h {
-                let s = (c.y as usize + y) * page.w as usize + c.x as usize + x;
-                let mut px = page.px.pixel(s);
-                // lazer: framework RawCachingGlyphStore.createCachedPageInfo / createTextureUpload (the glyph store `Game.AddFont` makes for every
-                // font of the game's `FontStore`): a page is cached as its alpha bytes alone and each glyph pixel is rebuilt as
-                // `Rgba32(255, 255, 255, alpha)`, whatever colours the PNG holds. Venera's and Noto's pages hold black under their transparent
-                // pixels, which the atlas' mip chain would otherwise average into the glyph edges (PROVEN: with this the rank and badge letters of
-                // the results screen match the oracle to 1/255, without it they differ by up to 21/255). A font with its own texture naming
-                // (the counter fonts of the Argon HUD, `GlyphStore` subclasses reading a texture store) keeps the page's colours.
-                if texture_name.is_none() {
+    // outside the page: white, fully transparent
+    let mut rgba = [255, 255, 255, 0].repeat(w * h);
+    let (readable_w, readable_h) = (readable_w.max(0) as usize, readable_h.max(0) as usize);
+    let mut scratch = Vec::new();
+    if readable_w > 0 {
+        for (y, line) in rgba.chunks_exact_mut(w * 4).take(readable_h).enumerate() {
+            let line = &mut line[..readable_w * 4];
+            page.px.row(page.w as usize, c.y as usize + y, c.x as usize, line, &mut scratch);
+            // lazer: framework RawCachingGlyphStore.createCachedPageInfo / createTextureUpload (the glyph store `Game.AddFont` makes for every
+            // font of the game's `FontStore`): a page is cached as its alpha bytes alone and each glyph pixel is rebuilt as
+            // `Rgba32(255, 255, 255, alpha)`, whatever colours the PNG holds. Venera's and Noto's pages hold black under their transparent
+            // pixels, which the atlas' mip chain would otherwise average into the glyph edges (PROVEN: with this the rank and badge letters of
+            // the results screen match the oracle to 1/255, without it they differ by up to 21/255). A font with its own texture naming
+            // (the counter fonts of the Argon HUD, `GlyphStore` subclasses reading a texture store) keeps the page's colours.
+            if texture_name.is_none() {
+                for px in line.as_chunks_mut::<4>().0 {
                     px[..3].copy_from_slice(&[255, 255, 255]);
                 }
-                rgba[d..d + 4].copy_from_slice(&px);
-            } else {
-                rgba[d..d + 4].copy_from_slice(&[255, 255, 255, 0]);
             }
         }
     }
@@ -768,10 +794,14 @@ mod tests {
         assert_eq!((parsed.line_height, parsed.base, parsed.page_count), (16, 12, 1));
     }
 
-    fn reconstructed(px: &Pixels, n: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(n * 4);
-        for i in 0..n {
-            out.extend_from_slice(&px.pixel(i));
+    fn reconstructed(px: &Pixels, w: usize, h: usize) -> Vec<u8> {
+        let mut out = vec![7; w * h * 4];
+        let mut scratch = Vec::new();
+        for (y, line) in out.chunks_exact_mut(w * 4).enumerate() {
+            // two calls a row, so a start past column 0 is covered too
+            let (left, right) = line.split_at_mut(w / 2 * 4);
+            px.row(w, y, 0, left, &mut scratch);
+            px.row(w, y, w / 2, right, &mut scratch);
         }
         out
     }
@@ -780,23 +810,22 @@ mod tests {
     #[test]
     fn alpha_only_storage_reconstructs_every_pixel_it_is_chosen_for() {
         let white = vec![255, 255, 255, 0, 255, 255, 255, 128, 255, 255, 255, 255];
-        let px = compress(white.clone());
+        let px = compress(white.clone(), 3);
         assert!(matches!(px, Pixels::WhiteAlpha(_)), "all-white page keeps the white form");
-        assert_eq!(reconstructed(&px, 3), white);
+        assert_eq!(reconstructed(&px, 3, 1), white);
         let noto = vec![0, 0, 0, 0, 255, 255, 255, 17, 0, 0, 0, 0, 255, 255, 255, 255];
-        let px = compress(noto.clone());
+        let px = compress(noto.clone(), 4);
         assert!(matches!(px, Pixels::AlphaTransparentBlack(_)), "transparent-black page takes the alpha form");
-        assert_eq!(px.stored_bytes(), 4, "one byte a pixel, not four");
-        assert_eq!(reconstructed(&px, 4), noto);
+        assert_eq!(reconstructed(&px, 4, 1), noto);
         let coloured = vec![0, 0, 0, 0, 200, 100, 50, 255];
-        let px = compress(coloured.clone());
+        let px = compress(coloured.clone(), 2);
         assert!(matches!(px, Pixels::Rgba(_)), "coloured ink keeps RGBA");
-        assert_eq!(reconstructed(&px, 2), coloured);
+        assert_eq!(reconstructed(&px, 2, 1), coloured);
         let mixed = vec![255, 255, 255, 0, 0, 0, 0, 0];
-        let px = compress(mixed.clone());
+        let px = compress(mixed.clone(), 2);
         assert!(matches!(px, Pixels::Rgba(_)), "mixed transparent colours keep RGBA");
-        assert_eq!(reconstructed(&px, 2), mixed);
-        assert!(matches!(compress(Vec::new()), Pixels::WhiteAlpha(_)));
+        assert_eq!(reconstructed(&px, 2, 1), mixed);
+        assert!(matches!(compress(Vec::new(), 1), Pixels::WhiteAlpha(_)));
     }
 
     /// Every installed Noto page reconstructs byte-for-byte from its alpha bytes; prints the saving vs the old RGBA storage.
@@ -816,14 +845,14 @@ mod tests {
             let img = image::open(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")).into_rgba8();
             let (w, h) = img.dimensions();
             let decoded = img.into_raw();
-            let px = compress(decoded.clone());
+            let px = compress(decoded.clone(), w as usize);
             let n = (w * h) as usize;
             match &px {
                 Pixels::WhiteAlpha(_) => { white += 1; before += n; }
                 Pixels::AlphaTransparentBlack(_) => { alpha_black += 1; before += n * 4; }
                 Pixels::Rgba(_) => { rgba_pages += 1; before += n * 4; }
             }
-            assert_eq!(reconstructed(&px, n), decoded, "{name}: reconstruction differs from the decoded RGBA");
+            assert_eq!(reconstructed(&px, w as usize, h as usize), decoded, "{name}: reconstruction differs from the decoded RGBA");
             pixels += n;
             stored += px.stored_bytes();
         }
@@ -832,6 +861,7 @@ mod tests {
             names.len(),
             (before - stored) as f64 / 1048576.0
         );
+        assert!(stored * 3 < pixels, "packed pages take under a third of their alpha bytes");
         assert_eq!(rgba_pages, 0, "every installed Noto page was expected to take an alpha-only form");
     }
 }
