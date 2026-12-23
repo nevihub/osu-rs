@@ -10,7 +10,7 @@ turns, so slow drift of the machine hits both.
         [--devices mouse:1000,mouse:125,tablet:133] [--seconds 12] [--rounds 3] [--cap 1000]
 
 `mouse` sends relative reports, `tablet` absolute ones. The game window must have the focus: leave the PC alone while it
-runs (nothing is sent while another window is in front, and such a run is marked). No admin rights needed.
+runs (while another window is in front only a held Z is released, and such a run is marked). No admin rights needed.
 """
 import argparse
 import ctypes
@@ -87,6 +87,9 @@ def drive(pid, kind, hz, stop):
         now = time.perf_counter()
         if foreground_pid(user32) != pid:
             away += 1
+            if down:  # never leave Z held, whichever window is in front
+                down = False
+                send(user32, key_z(False))
             continue
         angle = (now - start) * 2 * math.pi * 1.5
         if absolute:
@@ -104,7 +107,7 @@ def drive(pid, kind, hz, stop):
             down = not down
             send(user32, key_z(down))
             next_key = now + 0.0833
-    if down and foreground_pid(user32) == pid:
+    if down:
         send(user32, key_z(False))
     return sent, away
 
