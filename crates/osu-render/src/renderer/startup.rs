@@ -74,6 +74,17 @@ fn backend_attempts(pref: BackendPreference) -> Vec<Attempt> {
     attempts_for(pref, intel, allow)
 }
 
+/// [`backend_attempts`] one by one. Looking for an Intel-only PC opens every GPU (300 ms on a desktop with an RTX 2060), and on
+/// Windows `Auto` and `Dx12` start with DX12 whatever it finds: the rest of the list is made only when that fails.
+fn attempts_in_turn(pref: BackendPreference) -> Box<dyn Iterator<Item = Attempt>> {
+    let named = std::env::var_os("OSU_RENDER_BACKENDS").is_some() || wgpu::Backends::from_env().is_some();
+    if cfg!(windows) && !named && matches!(pref, BackendPreference::Auto | BackendPreference::Dx12) {
+        let rest = std::iter::once_with(move || backend_attempts(pref).into_iter().skip(1)).flatten();
+        return Box::new(std::iter::once(Attempt::hardware(wgpu::Backends::DX12)).chain(rest));
+    }
+    Box::new(backend_attempts(pref).into_iter())
+}
+
 /// Whether `OSU_RENDER_ALLOW_INTEL_VULKAN` asks to use Intel's Vulkan driver anyway (`1`, `true` or `yes`).
 fn allow_intel_vulkan() -> bool {
     std::env::var("OSU_RENDER_ALLOW_INTEL_VULKAN").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -337,6 +348,8 @@ struct Warm {
     adapter: Option<wgpu::Adapter>,
     /// The device and queue of `adapter`.
     device: Option<(wgpu::Device, wgpu::Queue)>,
+    /// The device's pipelines, under way (see [`Pipelines`]).
+    pipelines: Option<Pipelines>,
 }
 
 static WARM: Mutex<Option<std::thread::JoinHandle<Warm>>> = Mutex::new(None);
@@ -379,7 +392,7 @@ impl Renderer {
         if slot.is_some() {
             return;
         }
-        let Some(Attempt { backends, software: false }) = backend_attempts(pref).into_iter().next() else { return };
+        let Some(Attempt { backends, software: false }) = attempts_in_turn(pref).next() else { return };
         *slot = std::thread::Builder::new()
             .name("gpu-prewarm".into())
             .spawn(move || {
@@ -390,13 +403,21 @@ impl Renderer {
                 trace.lap("prewarm thread: adapter");
                 let device = adapter.as_ref().and_then(|a| pollster::block_on(Self::request_device(a)).ok());
                 trace.lap("prewarm thread: device");
-                Warm { backends, instance, adapter, device }
+                // The format every desktop swap chain lists first; a window with another one makes its own set.
+                let pipelines = device.as_ref().zip(adapter.as_ref()).filter(|(_, a)| ui_pipeline_thread(a.get_info().backend, true))
+                    .map(|((d, _), _)| Pipelines::start(d, wgpu::TextureFormat::Bgra8Unorm, true));
+                trace.lap("prewarm thread: pipelines started");
+                Warm { backends, instance, adapter, device, pipelines }
             })
             .ok();
     }
 
     /// Joins a still-running prewarm thread: exiting mid driver init races the drivers' destructors (T480s, 2026-12-11).
-    pub fn prewarm_wait() { drop(take_warm()); }
+    pub fn prewarm_wait() {
+        if let Some(p) = take_warm().and_then(|w| w.pipelines) {
+            p.finish();
+        }
+    }
 
     pub async fn new_for_window(window: Arc<winit::window::Window>, cfg: RenderConfig) -> Result<Self, RenderError> {
         let mut trace = Trace::new();
@@ -411,9 +432,9 @@ impl Renderer {
         trace.lap("prewarm wait");
         // Backends whose swap chain was refused, kept out of later attempts (wgpu would pick the same adapter again).
         let mut refused = wgpu::Backends::empty();
-        let attempts = backend_attempts(cfg.backend);
+        let mut attempts = attempts_in_turn(cfg.backend).peekable();
         // The first hardware attempt's backends: starting on anything else is an API substitution, logged below.
-        let wanted = attempts.iter().find(|a| !a.software).map(|a| a.backends).unwrap_or_default();
+        let wanted = attempts.peek().filter(|a| !a.software).map(|a| a.backends).unwrap_or_default();
         // Exclusive fullscreen: a refused swap chain stops the search (see `surface_fail_step`), so the caller can
         // retry this window borderless on the same API instead of the search silently switching API (GL on Intel).
         let exclusive = matches!(window.fullscreen(), Some(winit::window::Fullscreen::Exclusive(_)));
@@ -423,9 +444,9 @@ impl Renderer {
                 continue;
             }
             let backends = attempt.backends;
-            let (instance, pre) = match warm.take() {
-                Some(w) if w.backends == backends => (w.instance, w.adapter.zip(w.device)),
-                _ => (make_instance(backends), None),
+            let (instance, pre, mut pipelines) = match warm.take() {
+                Some(w) if w.backends == backends => (w.instance, w.adapter.zip(w.device), w.pipelines),
+                _ => (make_instance(backends), None, None),
             };
             trace.lap("instance");
             let surface = match instance.create_surface(window.clone()) {
@@ -445,6 +466,7 @@ impl Renderer {
                 trace.lap("adapter and device (prewarmed)");
                 Some((adapter, dq))
             } else {
+                pipelines = None; // of the device not taken
                 None
             };
             // An adapter whose device cannot be made ends only this attempt: the next backend still gets its go.
@@ -471,7 +493,7 @@ impl Renderer {
                 last_err = RenderError::Surface(String::new());
                 let api = wgpu::Backends::from(adapter.get_info().backend);
                 if retry_warm.is_none() {
-                    retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
+                    retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)), pipelines: None });
                 }
                 drop(surface);
                 if surface_fail_step(exclusive, api) == SurfaceFailStep::StopForBorderless {
@@ -522,7 +544,7 @@ impl Renderer {
                     drop(surface);
                     let api = wgpu::Backends::from(adapter.get_info().backend);
                     if retry_warm.is_none() && !device_lost.load(std::sync::atomic::Ordering::Relaxed) {
-                        retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
+                        retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)), pipelines: None });
                     }
                     if surface_fail_step(exclusive, api) == SurfaceFailStep::StopForBorderless {
                         break;
@@ -542,7 +564,7 @@ impl Renderer {
             let (w, h) = (config.width, config.height);
             trace.lap("configure");
             let target = Target::Window { surface, config, _window: window.clone() };
-            let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), Some(device_lost));
+            let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), Some(device_lost), pipelines);
             r.supported_present = caps.present_modes;
             r.capture_ok = capture_ok;
             if !capture_ok {
@@ -590,7 +612,7 @@ impl Renderer {
         let (w, h) = (width.max(1), height.max(1));
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let target = offscreen_target(&device, format, w, h);
-        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info(), None))
+        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info(), None, None))
     }
 
     /// One attempt's adapter and device; the error is the `tried` line for this attempt. `trace` gets the `adapter` lap.

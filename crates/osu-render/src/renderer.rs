@@ -20,6 +20,8 @@ mod targets;
 use targets::*;
 mod rounded;
 use image_pack::*;
+mod pipelines;
+use pipelines::Pipelines;
 mod startup;
 use startup::{Trace, pick_present_mode, ui_pipeline_thread};
 
@@ -387,6 +389,7 @@ impl Renderer {
         present_mode: Option<wgpu::PresentMode>,
         info: wgpu::AdapterInfo,
         device_lost: Option<Arc<std::sync::atomic::AtomicBool>>,
+        early: Option<Pipelines>,
     ) -> Self {
         let mut trace = Trace::new();
         let (ui_pages_per_set, shape_pages_per_set) = page_sets(device.limits().max_sampled_textures_per_shader_stage);
@@ -420,50 +423,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let vis = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("osu-render bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: vis,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ]
-            .into_iter()
-            .chain((0..shape_pages_per_set).map(|k| wgpu::BindGroupLayoutEntry {
-                binding: 3 + k,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }))
-            .collect::<Vec<_>>(),
-        });
+        let threads = ui_pipeline_thread(info.backend, matches!(target, Target::Window { .. }));
+        // The set started beside the device, unless the window wants another format than it was made for.
+        let pipelines = early.filter(|e| threads && e.format == format).unwrap_or_else(|| Pipelines::start(&device, format, threads));
+        let bgl = pipelines.bgl.clone();
         let dummy_view = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("osu-render empty page"),
@@ -476,173 +439,9 @@ impl Renderer {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("osu-render layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
         trace.lap("  layouts");
-        let shapes_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shapes"),
-            source: wgpu::ShaderSource::Wgsl(shapes_shader_source(shape_pages_per_set).into()),
-        });
-        let slider_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("slider"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("slider.wgsl").into()),
-        });
-
-        trace.lap("  shader modules");
-        let shape_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
-        let shape_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ShapeInst>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &shape_attrs,
-        };
-        // Sliders output straight alpha; the shape shader outputs premultiplied alpha (which also lets one
-        // pipeline draw additive shapes, with output alpha 0).
-        let color_target = [Some(wgpu::ColorTargetState {
-            format,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-        let shape_target = [Some(wgpu::ColorTargetState {
-            format,
-            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-        // The colour pass of a slider also uses the stencil buffer as a "shaded once" mark: it only passes
-        // where the stencil differs from this slider's reference value and then writes that value, so two
-        // fragments with (nearly) equal depth cannot both blend into the same pixel.
-        let once = wgpu::StencilFaceState {
-            compare: wgpu::CompareFunction::NotEqual,
-            fail_op: wgpu::StencilOperation::Keep,
-            depth_fail_op: wgpu::StencilOperation::Keep,
-            pass_op: wgpu::StencilOperation::Replace,
-        };
-        let depth_state = |write: bool, cmp: wgpu::CompareFunction, mark: bool| wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(write),
-            depth_compare: Some(cmp),
-            stencil: if mark {
-                wgpu::StencilState { front: once, back: once, read_mask: 0xff, write_mask: 0xff }
-            } else {
-                wgpu::StencilState::default()
-            },
-            bias: wgpu::DepthBiasState::default(),
-        };
-        let strip = wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleStrip,
-            ..Default::default()
-        };
-        let shape_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shapes"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shapes_mod,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(shape_layout.clone())],
-            },
-            primitive: strip,
-            depth_stencil: Some(depth_state(false, wgpu::CompareFunction::Always, false)),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shapes_mod,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &shape_target,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Same shapes pipeline without a depth attachment, for frames with no sliders (no depth clear then).
-        let shape_pipeline_flat = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shapes flat"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shapes_mod,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(shape_layout.clone())],
-            },
-            primitive: strip,
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shapes_mod,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &shape_target,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        trace.lap("  shape pipeline");
-        let vert_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32];
-        let inst_attrs = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4];
-        let slider_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<SliderVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &vert_attrs,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<SliderInst>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &inst_attrs,
-            }),
-        ];
-        let slider_pipeline = |label: &'static str, entry: &'static str, write: bool, cmp, mark: bool, targets: &[Option<wgpu::ColorTargetState>]| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pl),
-                vertex: wgpu::VertexState {
-                    module: &slider_mod,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &slider_buffers,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(depth_state(write, cmp, mark)),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &slider_mod,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        // Same attachments as the colour pass, but no colour is written.
-        let no_color_write =
-            [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::empty() })];
-        let slider_depth_pipeline =
-            slider_pipeline("slider depth", "fs_depth", true, wgpu::CompareFunction::Less, false, &no_color_write);
-        let slider_color_pipeline =
-            slider_pipeline("slider color", "fs_color", false, wgpu::CompareFunction::LessEqual, true, &color_target);
-
-        trace.lap("  slider pipelines");
-        let ui_pending = ui_pipeline_thread(info.backend, matches!(target, Target::Window { .. })).then(|| {
-            let (d, f, b) = (device.clone(), format, bgl.clone());
-            let (tx, rx) = std::sync::mpsc::channel();
-            // hands the UI state over as soon as it is made (it holds no pipeline yet), then makes the pipelines the first
-            // frames did not ask for
-            std::thread::Builder::new()
-                .name("ui-pipelines".into())
-                .spawn(move || {
-                    let ui = UiGpu::new(&d, f, &b, ui_pages_per_set);
-                    let pipes = ui.pipes.clone();
-                    if tx.send(ui).is_ok() {
-                        pipes.warm();
-                    }
-                })
-                .expect("spawn the UI pipeline thread");
-            rx
-        });
+        let ([shape_pipeline, shape_pipeline_flat], [slider_depth_pipeline, slider_color_pipeline], ui_pending) = pipelines.take();
+        trace.lap("  shape and slider pipelines");
         let layout = Layout::for_window(w as f32, h as f32);
         let mut r = Self {
             depth_view: None,

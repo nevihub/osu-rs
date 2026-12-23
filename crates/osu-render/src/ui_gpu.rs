@@ -27,8 +27,8 @@ fn ui_shader_source(pages: u32) -> String {
 
 /// The UI pipelines, made one by one on first use. Making a pipeline compiles its shaders and the driver's machine code in
 /// `create_render_pipeline`; on the T480s (DX12) the twelve in a row took ~1.8 s, nearly all in the special shader's first
-/// pipeline, and the first menu frame waited for all of them. A frame asks for the ones it draws; a helper thread (`warm`) makes the rest in the
-/// background. Slot = `flat * 14 + mode` (modes 0..3 plain masked, 3..6 with a special shader, 6..9 the root-mask
+/// pipeline, and the first menu frame waited for all of them. A frame asks for the ones it draws; helper threads (`warm`) make them all ahead of
+/// it. Slot = `flat * 14 + mode` (modes 0..3 plain masked, 3..6 with a special shader, 6..9 the root-mask
 /// fast path; each trio Mixture, Additive, None; 9 plain premul, 10 special premul, 11 nomask premul, 12 sprite-run premul or Windows mixture, 13 Windows sprite-run additive).
 pub(crate) struct UiPipes {
     device: wgpu::Device,
@@ -37,6 +37,11 @@ pub(crate) struct UiPipes {
     format: wgpu::TextureFormat,
     slots: [std::sync::OnceLock<wgpu::RenderPipeline>; 28],
 }
+
+/// The modes by fragment shader, one part for a thread each: compiling the shader takes nearly all of a pipeline's time (DX12's FXC:
+/// 230 to 320 ms for the special one, 40 to 70 ms for the others, then 1 ms for each more pipeline that uses it), so no two threads
+/// compile the same one.
+pub(crate) const WARM_PARTS: [&[usize]; 4] = [&[10], &[3, 4, 5], &[9, 0, 1, 2], if cfg!(windows) { &[11, 12, 6, 8, 7, 13] } else { &[11, 12, 6, 8, 7] }];
 
 impl UiPipes {
     /// The pipeline for `mode` (0..14), for a pass with the frame's depth attachment, or `flat` without one (a buffered
@@ -54,16 +59,12 @@ impl UiPipes {
         })
     }
 
-    /// Makes every pipeline not made yet. The special shader's first pipeline goes first: on the T480s (DX12, FXC) it took
-    /// 1.65 s where every other one took 1.4 - 3 ms, so it starts as early as possible while the main thread makes the cheap
-    /// ones it draws itself. Then the menu's, the Triangles intro's frame-buffer pair (flat Mixture and flat None), the rest.
-    pub fn warm(&self) {
-        for i in [10, 9, 11, 12, 24, 23, 25, 26, 3, 0, 1, 6, 17, 14, 20, 8, 22, 2, 4, 5, 7, 15, 16, 18, 19, 21] {
-            self.get(i >= 14, i % 14);
-        }
-        if cfg!(windows) {
-            self.get(false, 13);
-            self.get(true, 13);
+    /// Makes the pipelines of one of the [`WARM_PARTS`] that are not made yet.
+    pub fn warm(&self, part: usize) {
+        for &mode in WARM_PARTS[part] {
+            for flat in [false, true] {
+                self.get(flat, mode);
+            }
         }
     }
 

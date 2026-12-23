@@ -222,3 +222,13 @@ fn adapter_choice_by_name_or_warp() {
     assert!(!adapter_matches("warp", gpu.0, gpu.1));
     assert!(adapter_matches("geforce", gpu.0, gpu.1));
 }
+
+#[cfg(windows)]
+#[test]
+fn the_first_attempt_is_dx12_whatever_gpus_the_pc_has() {
+    for pref in [BackendPreference::Auto, BackendPreference::Dx12] {
+        for intel in [false, true] {
+            assert_eq!(attempts_for(pref, intel, false)[0], Attempt::hardware(wgpu::Backends::DX12), "{pref:?}, Intel only: {intel}");
+        }
+    }
+}
