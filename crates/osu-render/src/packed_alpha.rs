@@ -43,6 +43,17 @@ impl PackedAlpha {
         debug_assert_eq!(out.len(), self.width);
     }
 
+    /// The whole page as white RGBA pixels.
+    pub(crate) fn white(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.width * (self.rows.len() - 1) * 4);
+        let mut row = Vec::with_capacity(self.width);
+        for y in 0..self.rows.len() - 1 {
+            self.row(y, &mut row);
+            out.extend(row.iter().flat_map(|&a| [255, 255, 255, a]));
+        }
+        out
+    }
+
     #[cfg(test)]
     pub(crate) fn stored_bytes(&self) -> usize {
         self.data.len() + self.rows.len() * 4

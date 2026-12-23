@@ -44,7 +44,7 @@ fn decode_makes_the_same_levels_as_the_old_load() {
         for p in expect.pixels_mut() {
             p.0[..3].fill(255);
         }
-        assert_eq!(px.as_slice(), expect.as_raw().as_slice(), "level {scale}");
+        assert_eq!(px.white().as_slice(), expect.as_raw().as_slice(), "level {scale}");
     }
     assert!(data.metrics.has('A'));
 }

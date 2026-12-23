@@ -6,6 +6,7 @@
 //! `TextBuilder`: a glyph's top is `yoffset` below the top of the line box, the pen advances by `xadvance`, kerning
 //! pairs apply.
 
+use crate::packed_alpha::PackedAlpha;
 use crate::scene::{Align, Blend, Color, Scene, SpriteId};
 use crate::Renderer;
 use std::collections::HashMap;
@@ -122,8 +123,8 @@ pub struct BmFont {
 /// while the window and the renderer are still being created; `BmFont::upload` then costs only the copies to the GPU.
 pub struct BmFontData {
     metrics: BmMetrics,
-    /// (scale, width, height, white RGBA pixels) from full size down.
-    levels: Vec<(f32, u32, u32, Vec<u8>)>,
+    /// (scale, width, height, alpha of the white pixels) from full size down.
+    levels: Vec<(f32, u32, u32, PackedAlpha)>,
 }
 
 impl BmFontData {
@@ -133,15 +134,11 @@ impl BmFontData {
         let metrics = BmMetrics::parse(bin)?;
         let page = image::load_from_memory(page_png).ok()?.to_rgba8();
         let (w, h) = page.dimensions();
-        let make = |scale: f32| -> (f32, u32, u32, Vec<u8>) {
+        let make = |scale: f32| -> (f32, u32, u32, PackedAlpha) {
             let (lw, lh) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
-            let mut img = if scale == 1.0 { page.clone() } else { image::imageops::resize(&page, lw, lh, image::imageops::FilterType::Lanczos3) };
-            for px in img.pixels_mut() {
-                px.0[0] = 255;
-                px.0[1] = 255;
-                px.0[2] = 255;
-            }
-            (scale, lw, lh, img.into_raw())
+            let small = (scale != 1.0).then(|| image::imageops::resize(&page, lw, lh, image::imageops::FilterType::Lanczos3));
+            let img = small.as_ref().unwrap_or(&page);
+            (scale, lw, lh, PackedAlpha::new(lw as usize, img.pixels().map(|px| px.0[3])))
         };
         let levels = std::thread::scope(|s| {
             let small: Vec<_> = [0.5f32, 0.25, 0.125].into_iter().map(|sc| s.spawn(move || make(sc))).collect();
@@ -164,8 +161,8 @@ impl BmFont {
     /// Uploads decoded pictures. Can be called again for each window's renderer.
     pub fn upload(r: &mut Renderer, data: &BmFontData) -> Option<Self> {
         let mut levels = Vec::new();
-        for (scale, w, h, px) in &data.levels {
-            levels.push((*scale, r.add_image(px, *w, *h)?));
+        for (scale, w, h, alpha) in &data.levels {
+            levels.push((*scale, r.add_image(&alpha.white(), *w, *h)?));
         }
         Some(BmFont { metrics: data.metrics.clone(), levels })
     }
