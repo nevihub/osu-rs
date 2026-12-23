@@ -50,6 +50,9 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
     })
 }
 
+/// A file skin's pictures as lazer's HUD or playfield draws them, with the glyph stores that still go into its tree.
+pub(crate) type FileSkin<S> = (S, Vec<(u32, osu_render::FontStore)>);
+
 /// The skin chain of a file skin as the HUD reads it (`ISkinSource` over `DefaultLegacySkin` and the user's skin).
 /// Shared (`Arc`) so one opened skin serves a play's legacy load, HUD and playfield.
 ///
@@ -870,14 +873,25 @@ impl LazerHud {
         if self.legacy.as_ref().is_some_and(|(n, _)| *n == opened.load_key) {
             return Ok(());
         }
+        self.install_file_skin(&opened.load_key, Self::read_file_skin(opened).map_err(|e| format!("the HUD pictures of {name}: {e}"))?);
+        Ok(())
+    }
+
+    /// The reading half of [`load_file_skin`](Self::load_file_skin): on any thread.
+    pub(crate) fn read_file_skin(opened: &crate::legacy::OpenedSkin) -> Result<FileSkin<LegacyHudSkin>, String> {
         let source = StackSource::new(Arc::clone(&opened.stack));
-        let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{}", opened.load_key)).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
+        let mut stores = Vec::new();
+        let skin = LegacyHudSkin::load(&mut stores, &source, &format!("skin:{}", opened.load_key)).map_err(|e| e.to_string())?;
         // The HUD holds what it drew from: probed and uncropped decodes left in the cache go now, and the probe
         // cache's weak handles with them, so the registry's copies can be freed once the GPU upload drops them.
         source.clear_probes();
         opened.stack.clear_cache();
-        self.legacy = Some((opened.load_key.clone(), skin));
-        Ok(())
+        Ok((skin, stores))
+    }
+
+    pub(crate) fn install_file_skin(&mut self, key: &str, (mut skin, stores): FileSkin<LegacyHudSkin>) {
+        skin.adopt_fonts(&mut self.tree, stores);
+        self.legacy = Some((key.to_string(), skin));
     }
 
     /// The HUD pictures of a skin chain already opened, as the file skin `key`. The glyph stores of the skin read before are replaced,

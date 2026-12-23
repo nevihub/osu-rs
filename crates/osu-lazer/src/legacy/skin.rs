@@ -7,7 +7,7 @@
 //! `osu-lazer` does not read skin files: the host implements `LegacySkinSource` (the HUD's trait) over its skin chain and
 //! [`LegacyFieldSkin::load`] asks it for what the playfield needs.
 
-use crate::hud::legacy::text::LegacyFontStore;
+use crate::hud::legacy::text::{adopt_font_stores, FontSlots, LegacyFontStore};
 use crate::hud::legacy::{LegacySkinSource, SkinImage};
 use osu_render::FontError;
 use osu_ui::{v2, Color4, Texture, Tree, Vec2};
@@ -252,8 +252,13 @@ fn layer_store<'a>(src: &dyn LegacySkinSource, layer: usize, selected: &'a str) 
 }
 
 impl LegacyFieldSkin {
+    /// Puts the glyph stores this was read with (see [`FontSlots`]) into `tree`.
+    pub fn adopt_fonts(&mut self, tree: &mut Tree, stores: Vec<(u32, osu_render::FontStore)>) {
+        adopt_font_stores(tree, stores, self.number_font.iter_mut().chain(self.spinner.as_mut().map(|s| &mut s.score_font)));
+    }
+
     /// Reads everything the playfield pieces need from `src`; the hit circle number glyphs go into `tree` as a font store.
-    pub fn load(tree: &mut Tree, src: &dyn LegacySkinSource, label: &str) -> Result<LegacyFieldSkin, FontError> {
+    pub fn load(tree: &mut impl FontSlots, src: &dyn LegacySkinSource, label: &str) -> Result<LegacyFieldSkin, FontError> {
         let config = src.field_config();
         let store = label;
         // `OsuHitObject.OBJECT_DIMENSIONS * 2`

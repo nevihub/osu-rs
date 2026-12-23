@@ -8,7 +8,7 @@ pub mod settings;
 
 pub use director::{Director, LoopKey, SoundEvent, TimedSound};
 pub use plan::{CueKind, Layer, Outcome, SoundPlan};
-pub use player::{LoadReport, PlayStats, SoundPlayer};
+pub use player::{Decoded, LoadReport, PlayStats, SoundPlayer, SoundsAhead};
 pub use settings::AudioSettings;
 
 use osu_core::PlayableBeatmap;

@@ -254,6 +254,10 @@ pub(crate) struct App {
     hold_confirm: Option<f64>,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
+    /// Their files being decoded behind the loader (see `install_sounds`).
+    sounds_ahead: Option<crate::sounds::SoundsAhead>,
+    /// The kit's HUD and playfield are built for this play, under these settings and window size (see `warm_first_frame`).
+    warmed_for: Option<(crate::settings::Settings, (u32, u32))>,
     /// Nightcore's drum pattern and Target Practice's metronome
     beats: Option<crate::beat_sounds::BeatSounds>,
     sound_buf: Vec<TimedSound>,
@@ -434,6 +438,10 @@ pub struct Kit {
     pub(crate) skin_opened: Option<crate::legacy::OpenedSkin>,
     /// Skins no longer selected; their pictures are freed at the next `attach` (a renderer is needed).
     pub(crate) skin_stale: Vec<crate::legacy::Legacy>,
+    /// The skin of the play the loader holds, being read and uploaded ahead of its `attach`.
+    skin_ahead: Option<skin_ahead::SkinAhead>,
+    /// Loads of it that were dropped halfway; freed like `skin_stale`.
+    loads_stale: Vec<crate::legacy::LegacyLoad>,
     pub(crate) play_bg: Option<osu_menu::Img>,
     /// The sound engine, opened once: the menu's preview and every play use it, so a play start never opens a device.
     pub(crate) audio: Option<Rc<AudioEngine>>,
@@ -613,6 +621,7 @@ impl Kit {
 
     /// The selected skin changed: the cached skin goes to the to-free list.
     pub(crate) fn discard_skin(&mut self) {
+        self.drop_skin_ahead();
         self.skin_opened = None;
         if let Some(Some(l)) = self.skin.take() {
             self.skin_stale.push(l);
@@ -1034,8 +1043,7 @@ impl App {
         }
         self.sync_replay_timeline(crate::settings::replay_timeline_marks());
         self.refresh_checks(entered);
-        let Some(host) = self.renderer.as_mut() else { return };
-        let (w, h) = host.size();
+        let Some((w, h)) = self.renderer.as_ref().map(Renderer::size) else { return };
         let ms = self.stats.ema_frame_ms;
         let info = HudInfo {
             fail_ms: self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0),
@@ -1070,32 +1078,8 @@ impl App {
         let player = crate::frame::PlayerTransform { scale, alpha };
         // Apply the entry transform before the normal cache refresh and trail/particle geometry generation.
         let drawable_player = player.for_tree_update();
-        if let Some(f) = self.lazer_field.as_mut() {
-            let started = Instant::now();
-            let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
-            let break_time = self.pf.is_break_time(t);
-            // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
-            let field_area = crate::scaling::field_area(info.window);
-            f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, info.window, drawable_player, &self.replay_passes);
-            f.set_cursor_visible(!self.resume_wait);
-            f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
-            self.stats.d.field_us(started.elapsed().as_micros() as u64);
-        }
-        if let Some(h) = self.lazer_hud.as_mut() {
-            // lazer: Player.updateGameplayState (`LocalUserPlayingState.Playing`) and HoldForHUD (Control)
-            // a watched replay is never `Playing` (lazer: ReplayPlayer keeps LocalUserPlayingState.NotPlaying)
-            let playing = !self.args.auto && self.replay.is_none() && !self.paused && self.fail_at.is_none() && !self.pf.is_break_time(t);
-            h.set_leaderboard_state(t, playing, self.ctrl);
-            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take(), blocked: self.paused || self.screen == PlayPhase::Pause } };
-            // The replay hit-error UR/MEAN counters (the legacy skin keeps the line drawn below).
-            if h.skin() != osu_lazer::hud::HudSkin::Legacy {
-                let values = (self.replay.is_some() && self.screen == PlayPhase::Play && crate::settings::replay_hit_error_readout()).then(|| self.replay_stats.hit_error_values(t, crate::replay_stats::READOUT_REFRESH_MS)).flatten();
-                h.set_hit_error_readout(values);
-            }
-            let started = Instant::now();
-            h.update_for_player(self.judge.as_mut(), &view, drawable_player, (lazer_results && alpha > 0.0).then_some(elapsed));
-            self.stats.d.hud_us(started.elapsed().as_micros() as u64);
-        }
+        self.update_pieces(t, info.window, drawable_player, (lazer_results && alpha > 0.0).then_some(elapsed));
+        let Some(host) = self.renderer.as_mut() else { return };
         if elapsed >= if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION } {
             self.outgoing_loader = None;
         }
@@ -1261,6 +1245,36 @@ impl App {
                 Some(at) => crate::say!("timing: first gameplay frame {:.1} ms after the menu pick (at {:.0} ms of the run)", at.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms()),
                 None => crate::say!("timing: first gameplay frame at {:.0} ms of the run", crate::hub::since_start_ms()),
             }
+        }
+    }
+
+    /// Moves lazer's playfield and HUD to gameplay time `t` (built at the first call), in a window of `window` pixels.
+    fn update_pieces(&mut self, t: f64, window: [f32; 2], player: crate::frame::PlayerTransform, entry_ms: Option<f64>) {
+        if let Some(f) = self.lazer_field.as_mut() {
+            let started = Instant::now();
+            let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
+            let break_time = self.pf.is_break_time(t);
+            // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
+            let field_area = crate::scaling::field_area(window);
+            f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, window, player, &self.replay_passes);
+            f.set_cursor_visible(!self.resume_wait);
+            f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
+            self.stats.d.field_us(started.elapsed().as_micros() as u64);
+        }
+        if let Some(h) = self.lazer_hud.as_mut() {
+            // lazer: Player.updateGameplayState (`LocalUserPlayingState.Playing`) and HoldForHUD (Control)
+            // a watched replay is never `Playing` (lazer: ReplayPlayer keeps LocalUserPlayingState.NotPlaying)
+            let playing = !self.args.auto && self.replay.is_none() && !self.paused && self.fail_at.is_none() && !self.pf.is_break_time(t);
+            h.set_leaderboard_state(t, playing, self.ctrl);
+            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take(), blocked: self.paused || self.screen == PlayPhase::Pause } };
+            // The replay hit-error UR/MEAN counters (the legacy skin keeps the line drawn below).
+            if h.skin() != osu_lazer::hud::HudSkin::Legacy {
+                let values = (self.replay.is_some() && self.screen == PlayPhase::Play && crate::settings::replay_hit_error_readout()).then(|| self.replay_stats.hit_error_values(t, crate::replay_stats::READOUT_REFRESH_MS)).flatten();
+                h.set_hit_error_readout(values);
+            }
+            let started = Instant::now();
+            h.update_for_player(self.judge.as_mut(), &view, player, entry_ms);
+            self.stats.d.hud_us(started.elapsed().as_micros() as u64);
         }
     }
 
@@ -1527,9 +1541,11 @@ impl App {
     }
 
     /// Takes over the window and its renderer and starts the play. The pictures in `kit` are used if they are there
-    /// and uploaded (into `kit`) if not. Fails when the skin cannot be drawn.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: Renderer, kit: &mut Kit) -> Result<(), String> {
-        let assets_started = Instant::now();
+    /// and uploaded (into `kit`) if not. Fails when the skin cannot be drawn. (Tests attach
+    /// without a window.)
+    pub(crate) fn attach(&mut self, window: impl Into<Option<Arc<Window>>>, mut host: Renderer, kit: &mut Kit) -> Result<(), String> {
+        let (window, assets_started) = (window.into(), Instant::now());
+        self.install_sounds(kit, true);
         self.assets = kit.assets.take().unwrap_or_default();
         let attach_res: Result<(), String> = (|| {
             let r = &mut host;
@@ -1567,19 +1583,15 @@ impl App {
                     }
                 }
             }
-            for l in kit.skin_stale.drain(..) {
-                l.free(r);
-            }
             // A map with its own skin gets its own chain (the map's pictures before the user's, `BeatmapSkinProvidingContainer`): the pictures
             // are loaded for that map and dropped with the next play. Only the parts the legacy painter draws in this play are uploaded.
             let scope = crate::legacy::LoadScope::for_play(crate::settings::presentation(), self.args.skin.as_deref(), true);
             let skin_want = crate::legacy::skin_key(self.args.skin.as_deref(), self.map_skin.as_deref());
+            kit.finish_skin_ahead(r, skin_want.as_deref(), scope);
             if !crate::legacy::skin_reusable(kit.skin_for.as_deref(), skin_want.as_deref(), kit.skin.as_ref().and_then(Option::as_ref), scope) {
                 kit.discard_skin();
-                for l in kit.skin_stale.drain(..) {
-                    l.free(r);
-                }
             }
+            kit.free_stale_skins(r);
             if kit.skin.is_none() {
                 kit.skin_for = skin_want;
                 // One opened skin for this play: the legacy load below, lazer's HUD and playfield and a
@@ -1644,11 +1656,11 @@ impl App {
             // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
             self.configure_cursor(&crate::settings::current());
             let argon_started = Instant::now();
-            r.prewarm_new_ui_images(|r| {
-                self.attach_lazer_hud(kit, r, opened_for_play.as_ref());
-                self.attach_lazer_field(kit, r, opened_for_play.as_ref());
-                self.bind_replay_source();
-            });
+            if self.warmed_for.take().is_some_and(|w| w == (crate::settings::current(), r.size())) {
+                (self.lazer_hud, self.lazer_field) = (kit.lazer_hud.take(), kit.lazer_field.take());
+            } else {
+                self.attach_pieces(kit, r, opened_for_play.as_ref());
+            }
             crate::legacy::widen(r, &mut self.legacy, crate::legacy::LoadScope { field: self.lazer_field.is_none(), hud: self.lazer_hud.is_none() }, opened_for_play.as_ref());
             // The play's three readers are done: let the decoded pictures go before the rest of the
             // attach uploads (the legacy, HUD and playfield caches keep what they uploaded, so a plain
@@ -1684,27 +1696,28 @@ impl App {
             r.set_clear_color(BLACK);
             let settle_started = Instant::now();
             r.settle();
+            osu_lazer::lang::rest_font_pages();
             crate::say!("startup: play attach: settled the renderer in {:.1} ms", settle_started.elapsed().as_secs_f64() * 1000.0);
             Ok(())
         })();
         if let Err(e) = attach_res {
             // The owner takes the window and renderer back with `detach` and shows the menu again.
             self.renderer = Some(host);
-            self.window = Some(window);
+            self.window = window;
             return Err(e);
         }
         if let Some(l) = &self.legacy {
             self.pf.recolour(l);
         }
-        if self.hides_cursor() {
+        if self.hides_cursor() && let Some(window) = &window {
             // The system cursor is replaced by the game's own.
             window.set_cursor_visible(false);
         }
-        if let (Some(raw), Some(id)) = (self.raw.as_ref(), rawinput::window_id(&window)) {
+        if let (Some(raw), Some(id)) = (self.raw.as_ref(), window.as_ref().and_then(|w| rawinput::window_id(w))) {
             raw.set_window(id);
         }
         self.renderer = Some(host);
-        self.window = Some(window);
+        self.window = window;
         self.init_consistency();
         self.poll_prewarm();
         // lazer: Player.StartGameplay starts at MasterGameplayClockContainer.StartTime, with its normal lead-in.
@@ -1728,6 +1741,15 @@ impl App {
         self.next_frame = now;
         self.stats.d.begin();
         Ok(())
+    }
+
+    /// lazer's HUD and playfield for this play, with nothing built yet.
+    fn attach_pieces(&mut self, kit: &mut Kit, r: &mut Renderer, opened: Option<&crate::legacy::OpenedSkin>) {
+        r.prewarm_new_ui_images(|r| {
+            self.attach_lazer_hud(kit, r, opened);
+            self.attach_lazer_field(kit, r, opened);
+            self.bind_replay_source();
+        });
     }
 
     /// Presentation=Lazer: this play draws lazer's HUD (the layout of the Argon or Triangles skin, or `LegacySkin`'s for a file skin).
@@ -1803,6 +1825,8 @@ impl App {
 
     /// Gives the window and renderer back (the play has ended) and puts what was uploaded into `kit`.
     pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, Renderer)> {
+        // first, so that no way out of a play (a failed attach too) leaves the fonts resting
+        osu_render::restore_font_pages();
         kit.assets = Some(std::mem::take(&mut self.assets));
         if let Some(mut h) = self.lazer_hud.take() {
             h.end_play();
@@ -2136,9 +2160,13 @@ mod sensitivity;
 #[path = "../tests/it/resume_tests.rs"]
 mod resume_tests;
 #[cfg(test)]
+#[path = "../tests/it/skin_ahead_tests.rs"]
+mod skin_ahead_tests;
+#[cfg(test)]
 mod retry_sync_tests;
 mod stable_fail;
 mod new_play;
+mod skin_ahead;
 pub(crate) use new_play::new_play;
 mod play_control;
 mod keys_overlays;

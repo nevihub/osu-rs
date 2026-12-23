@@ -15,6 +15,7 @@
 use crate::input::Judging;
 use osu_core::PlayableBeatmap;
 use osu_judge::Judgement;
+use osu_lazer::legacy::LegacyFieldSkin;
 use osu_lazer::argon::{ArgonSkin, SkinKind};
 use osu_lazer::song_select::host::container;
 use osu_lazer::triangles::TrianglesTextures;
@@ -166,7 +167,7 @@ pub struct LazerField {
     /// The skin of the play in progress (see [`LazerField::set_skin`]).
     skin: SkinKind,
     /// The pictures of the file skin read last, by the name they were read for (`load_file_skin`).
-    legacy: Option<(String, Arc<osu_lazer::legacy::LegacyFieldSkin>)>,
+    legacy: Option<(String, Arc<LegacyFieldSkin>)>,
     size: [f32; 2],
     built: Option<Built>,
     /// Reused each frame.
@@ -265,14 +266,25 @@ impl LazerField {
 
     /// The pictures of a skin chain already opened, as the file skin `name`.
     fn load_opened_skin(&mut self, name: &str, stack: &Arc<osu_skin::SkinStack>) -> Result<(), String> {
+        self.install_file_skin(name, Self::read_file_skin(name, stack)?);
+        Ok(())
+    }
+
+    /// The reading half of [`load_file_skin`](Self::load_file_skin): on any thread.
+    pub(crate) fn read_file_skin(name: &str, stack: &Arc<osu_skin::SkinStack>) -> Result<crate::lazer_hud::FileSkin<LegacyFieldSkin>, String> {
         let source = crate::lazer_hud::StackSource::new(Arc::clone(stack));
-        let mut skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| e.to_string())?;
+        let mut stores = Vec::new();
+        let mut skin = LegacyFieldSkin::load(&mut stores, &source, &format!("skin:{name}")).map_err(|e| e.to_string())?;
         // The playfield holds what it drew from: probed and uncropped decodes left in the cache go now.
         stack.clear_cache();
         // the window draws the judgements' particle explosions part by part
         skin.particle_quads = true;
+        Ok((skin, stores))
+    }
+
+    pub(crate) fn install_file_skin(&mut self, name: &str, (mut skin, stores): crate::lazer_hud::FileSkin<LegacyFieldSkin>) {
+        skin.adopt_fonts(&mut self.tree, stores);
         self.legacy = Some((name.to_string(), Arc::new(skin)));
-        Ok(())
     }
 
     /// Lets go of the file skin's pictures and glyph stores (a play with another skin comes next).
@@ -579,7 +591,7 @@ impl LazerField {
         self.skin == SkinKind::Triangles
     }
 
-    pub fn legacy_skin(&self) -> Option<&osu_lazer::legacy::LegacyFieldSkin> {
+    pub fn legacy_skin(&self) -> Option<&LegacyFieldSkin> {
         self.legacy.as_ref().map(|(_, s)| s.as_ref())
     }
 

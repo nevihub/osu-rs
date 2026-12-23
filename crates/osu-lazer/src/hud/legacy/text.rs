@@ -40,6 +40,33 @@ pub struct LegacyFontStore {
     pub overlap: f32,
 }
 
+/// Where a skin's glyph stores go: a tree, or a list for [`adopt_font_stores`] (a skin read on a thread, away from its tree), which gives
+/// each store its slot as its number.
+pub trait FontSlots {
+    fn put(&mut self, slot: u32, store: FontStore) -> u8;
+}
+
+impl FontSlots for Tree {
+    fn put(&mut self, slot: u32, store: FontStore) -> u8 {
+        self.set_font_store_slot(slot, store)
+    }
+}
+
+impl FontSlots for Vec<(u32, FontStore)> {
+    fn put(&mut self, slot: u32, store: FontStore) -> u8 {
+        self.push((slot, store));
+        slot as u8
+    }
+}
+
+/// Moves a list of glyph stores into `tree` and gives `fonts` (every font read with the list) their numbers there.
+pub(crate) fn adopt_font_stores<'a>(tree: &mut Tree, stores: Vec<(u32, FontStore)>, fonts: impl IntoIterator<Item = &'a mut LegacyFontStore>) {
+    let ids: Vec<(u8, u8)> = stores.into_iter().map(|(slot, store)| (slot as u8, tree.set_font_store_slot(slot, store))).collect();
+    for f in fonts {
+        f.store = ids.iter().find(|(slot, _)| *slot == f.store).expect("a store of the list").1;
+    }
+}
+
 /// The names the glyphs of each of the four fonts of a skin have in lazer's texture store (`score-0@2x`), by character: the namer of
 /// `FontStore::name_last_font_textures` is a plain `fn`, so it reads them from here.
 static NAMES: Mutex<[Option<HashMap<char, String>>; 4]> = Mutex::new([None, None, None, None]);
@@ -50,7 +77,7 @@ fn glyph_texture_name<const SLOT: usize>(c: char) -> String {
 
 impl LegacyFontStore {
     /// `LegacyGlyphStore` of `prefix` over the skin chain. `slot` (0 score, 1 combo, 2 score entry, 3 hit circle number) keeps the atlas names of the fonts apart.
-    pub fn build(tree: &mut Tree, src: &dyn LegacySkinSource, prefix: &str, overlap: f32, slot: usize) -> Result<LegacyFontStore, FontError> {
+    pub fn build(tree: &mut impl FontSlots, src: &dyn LegacySkinSource, prefix: &str, overlap: f32, slot: usize) -> Result<LegacyFontStore, FontError> {
         let mut found: Vec<(char, SkinImage)> = Vec::new();
         for c in GLYPHS.chars() {
             // `skin.GetTexture($"{fontName}-{lookup}")`
@@ -128,7 +155,7 @@ impl LegacyFontStore {
         store.name_last_font_textures(UiStore::Textures, namer);
         // the skin's number glyphs go with the skin (`Skin.Dispose`); the next load of a skin takes this slot's place in the tree
         store.lease_last_font_textures();
-        Ok(LegacyFontStore { store: tree.set_font_store_slot(slot as u32, store), family: prefix.to_string(), overlap })
+        Ok(LegacyFontStore { store: tree.put(slot as u32, store), family: prefix.to_string(), overlap })
     }
 }
 

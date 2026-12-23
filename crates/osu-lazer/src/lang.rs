@@ -77,6 +77,14 @@ pub fn set_current(index: usize) {
     CURRENT.store(index, Ordering::Relaxed);
 }
 
+/// For the start of a play: [`osu_render::rest_font_pages`], unless the language is written with those fonts (its pause menu
+/// and notifications would decode their pages mid-play).
+pub fn rest_font_pages() {
+    if !["ja", "ko", "zh"].iter().any(|l| culture(current()).starts_with(l)) {
+        osu_render::rest_font_pages();
+    }
+}
+
 /// The text `english` draws in language `lang`: lazers translation, or `english` itself when the string
 /// has none there (lazers per-string fallback). Language 0 (English) is always the fallback text.
 pub fn tr(lang: usize, english: &str) -> &str {

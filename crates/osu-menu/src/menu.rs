@@ -403,6 +403,25 @@ impl Menu {
         self.reported = was;
     }
 
+    /// Builds the rows of a menu made with [`PreparedModel::unlisted`]; the selection, options and sorting stay (a search that
+    /// hides the selection is cleared, as in [`Menu::select`]). False when it has them already: `collections`, which may read files, is
+    /// then not called.
+    pub fn ensure_listed(&mut self, collections: impl FnOnce(&Library) -> Vec<osu_library::Collection>) -> bool {
+        if !self.model.unlisted {
+            return false;
+        }
+        self.model = PreparedModel::new_with_collections(&self.lib, &collections(&self.lib)).0;
+        let n = self.model.diffs.len();
+        self.visible_pos = vec![u32::MAX; n];
+        self.full_pos = vec![u32::MAX; n];
+        let kept = self.selection();
+        self.refilter(true);
+        if let Some(d) = kept {
+            self.select(d);
+        }
+        true
+    }
+
     /// Gives the menu its fonts and pictures. Without them it draws with the bundled font and no pictures.
     pub fn set_ui(&mut self, ui: Ui) {
         self.ui = Some(ui);
@@ -539,7 +558,7 @@ impl Menu {
 
     // Difficulty and rank sorting can put two difficulties from the same set in different groups.
     fn position(&self, positions: &[u32], s: u32, di: u16) -> Option<usize> {
-        let p = positions[self.model.sets[s as usize].first as usize + di as usize];
+        let p = positions[self.model.sets.get(s as usize)?.first as usize + di as usize];
         (p != u32::MAX).then_some(p as usize)
     }
 
@@ -554,6 +573,9 @@ impl Menu {
     }
 
     fn in_list(&self, s: u32, di: u16) -> bool {
+        if self.model.unlisted {
+            return self.lib.sets().get(s as usize).is_some_and(|set| (di as usize) < set.difficulties.len());
+        }
         self.position(&self.full_pos, s, di).is_some()
     }
 
@@ -652,6 +674,10 @@ impl Menu {
 
     /// Filters and sorts again. With `snap` the scroll jumps to keep the selection in view.
     fn refilter(&mut self, snap: bool) {
+        if self.model.unlisted {
+            self.sel = self.sel.or(self.model.start);
+            return;
+        }
         self.slide.clear();
         self.crit = filter::parse(&self.query);
         let mut full = std::mem::take(&mut self.full);
@@ -1434,7 +1460,9 @@ impl Menu {
             if d.md5.as_deref() != Some(u.md5.as_str()) {
                 continue;
             }
-            self.model.set_stars(u.at.set.0 as u32, u.at.index as u16, u.stars);
+            if !self.model.unlisted {
+                self.model.set_stars(u.at.set.0 as u32, u.at.index as u16, u.stars);
+            }
             n += 1;
         }
         if n > 0 && !self.stars_dirty {

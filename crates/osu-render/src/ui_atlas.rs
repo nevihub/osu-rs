@@ -311,7 +311,7 @@ impl UiAtlas {
     fn write_region(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, rect: Rect, block: &[u8]) {
         let page = self.pages[slot].as_ref().expect("page");
         let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
-        write_pixels(queue, &page.texture, 0, [rect[0] as u32, rect[1] as u32], block, w as u32, h as u32);
+        write_pixels(device, queue, &page.texture, 0, [rect[0] as u32, rect[1] as u32], block, w as u32, h as u32);
         self.dirty.push((slot, rect));
         if self.dirty.len() >= DIRTY_FLUSH_EVERY {
             self.flush(device, queue);
@@ -437,7 +437,7 @@ impl UiAtlas {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let upload = |level: u32, lw: u32, lh: u32, px: &[u8]| write_pixels(queue, &texture, level, [0; 2], px, lw, lh);
+        let upload = |level: u32, lw: u32, lh: u32, px: &[u8]| write_pixels(device, queue, &texture, level, [0; 2], px, lw, lh);
         upload(0, w, h, &data.rgba);
         // level 1 reads the registry's pixels in place: a copy of a big picture would double the peak memory of its upload
         let (mut lw, mut lh, mut kept) = (w as usize, h as usize, Vec::new());

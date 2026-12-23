@@ -747,7 +747,7 @@ fn an_offset_changed_on_the_loader_survives_back() {
     menu.loader = Some(loading);
     menu.loader_md5 = fx.md5.clone();
     menu.loader_action(LoaderAction::Offset(7.5));
-    menu.loader_cancelled(&crate::app::Kit::default());
+    menu.loader_cancelled(&mut crate::app::Kit::default());
     assert_eq!(crate::offsets::OffsetStore::open(Some(store_path)).get(&fx.md5), Some(7.5), "Back kept the offset changed on the loader");
     crate::scores::import_lazer(Vec::new());
 }
@@ -934,4 +934,84 @@ fn a_click_on_a_lazer_results_miss_uses_the_active_difficulty_and_returns_to_liv
     assert!(play.practice.is_some() && play.replay.is_none() && !play.auto);
     assert_eq!(play.rate, 1.2);
     crate::scores::import_lazer(Vec::new());
+}
+
+/// An import under the stable look swaps the library while no score changes: the new list still gets the local ranks.
+#[test]
+fn a_library_swap_under_stable_keeps_the_local_ranks() {
+    let _fx = fixture();
+    let old = crate::settings::current();
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Stable);
+    crate::scores::import_lazer(vec![crate::scores::tests::sample("md5-0-a", 900_000, 1, true)]);
+    let (_dir, lib) = present_library(&[Some(1), Some(2)]);
+    let (args, mut list) = menu_inputs(&lib);
+    let mut menu = menu_on_song_select(&lib, &mut list, &args);
+    menu.list.menu.set_group(osu_menu::GroupMode::Rank);
+    let headers = |menu: &MenuApp| menu.list.menu.list_rows().iter().filter(|r| r.header).count();
+    menu.sync_scores();
+    assert_eq!(headers(&menu), 2, "the played rank and Unplayed");
+    let version = crate::scores::version();
+    let (_dir2, lib2) = present_library(&[Some(1), Some(2), Some(3)]);
+    menu.swap_library(Arc::clone(&lib2), osu_menu::PreparedModel::new(&lib2));
+    menu.sync_scores();
+    assert_eq!(crate::scores::version(), version, "no score was saved");
+    assert_eq!(headers(&menu), 2, "the ranks are in the new list");
+    crate::scores::import_lazer(Vec::new());
+    crate::settings::update_live(|s| *s = old);
+}
+
+/// A run in the lazer look makes no stable list. The first switch to Stable builds it with the selection, options, star ratings,
+/// ranks and collections of the moment; back in Lazer everything is as it was, and a score saved there reaches the list.
+#[test]
+fn the_stable_list_is_built_on_the_switch_and_keeps_every_state_both_ways() {
+    use osu_menu::GroupMode;
+    let _fx = fixture();
+    let old = crate::settings::current();
+    let look = |p| crate::settings::update_live(|s| { s.presentation = p; s.fast_mode = true; });
+    look(crate::settings::Presentation::Lazer);
+    let (dir, _) = present_library(&[Some(1), Some(2), Some(3)]);
+    let path = dir.path().join("index.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    index["collections"] = serde_json::json!([{"name": "Streams", "md5s": ["md5-2-b"]}]);
+    std::fs::write(&path, index.to_string()).unwrap();
+    let lib = Arc::new(Library::open_with_cache(Some(&path), dir.path(), None).unwrap());
+    let score = |md5: &str, date| crate::scores::tests::sample(md5, 900_000, date, true);
+    crate::scores::import_lazer(vec![score("md5-0-a", 1)]);
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new_prepared(Arc::clone(&lib), crate::loader::prepared_model(&lib));
+    let mut menu = menu_on_song_select(&lib, &mut list, &args);
+    let (picked, rated) = (DifficultyRef { set: osu_library::SetId(1), index: 1 }, DifficultyRef { set: osu_library::SetId(2), index: 0 });
+    menu.lazer.as_mut().unwrap().select(1, 1);
+    menu.lazer_event(HostEvent::Screen(ScreenEvent::BeatmapChanged(Some((1, 1)))));
+    let options = osu_menu::PlayOptions { hidden: true, ..Default::default() };
+    menu.list.menu.set_options(options);
+    menu.apply_stars(&[osu_library::StarUpdate { at: rated, md5: "md5-2-a".into(), stars: 2.25 }]);
+    menu.frame();
+    assert!(menu.list.menu.list_rows().is_empty(), "the lazer look needs no list");
+    let headers = |menu: &mut MenuApp, group| -> Vec<String> {
+        menu.list.menu.set_group(group);
+        let titles = menu.list.menu.list_rows().into_iter().filter(|r| r.header).map(|r| r.title).collect();
+        menu.list.menu.set_sort(osu_menu::SortMode::Title, false);
+        titles
+    };
+    for (round, ranks) in [(0, 1), (1, 2)] {
+        look(crate::settings::Presentation::Stable);
+        menu.frame();
+        assert_eq!(menu.list.menu.list_rows().len(), 3, "round {round}");
+        assert_eq!((menu.list.menu.selection(), *menu.list.menu.options()), (Some(picked), options));
+        assert_eq!(headers(&mut menu, GroupMode::Difficulty), ["2 Stars", "5 Stars"]);
+        assert_eq!(headers(&mut menu, GroupMode::Collections), ["Streams", "Not in collection"]);
+        assert_eq!(headers(&mut menu, GroupMode::Rank).len(), ranks + 1, "round {round}: ranks and Unplayed");
+        look(crate::settings::Presentation::Lazer);
+        menu.frame();
+        assert!(menu.lazer_on());
+        assert_eq!(menu.lazer.as_ref().unwrap().host.screen.selected, Some((1, 1)));
+        assert_eq!((menu.list.menu.selection(), *menu.list.menu.options()), (Some(picked), options));
+        let mut better = score("md5-1-a", 2);
+        better.rank = "SH".into();
+        crate::scores::import_lazer(vec![score("md5-0-a", 1), better]);
+        menu.frame();
+    }
+    crate::scores::import_lazer(Vec::new());
+    crate::settings::update_live(|s| *s = old);
 }

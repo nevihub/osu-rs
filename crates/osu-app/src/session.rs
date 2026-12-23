@@ -169,14 +169,18 @@ impl SampleCache {
 
     /// Starts the cache over for skin `skin` when it is not the one it holds (all samples go).
     pub(crate) fn use_skin(&mut self, audio: &AudioEngine, skin: Option<&str>) {
-        let key = Some(skin.map(str::to_owned));
-        if self.skin != key || audio.sample_count() < self.kept.len() {
+        if !self.is_for(audio, skin) {
             if let Err(e) = audio.clear_samples_from(0) {
                 crate::diag_warn!("audio: cannot unload the hit sounds: {e}");
             }
             self.kept.clear();
-            self.skin = key;
+            self.skin = Some(skin.map(str::to_owned));
         }
+    }
+
+    /// Whether a play with `skin` finds the kept files loaded.
+    pub(crate) fn is_for(&self, audio: &AudioEngine, skin: Option<&str>) -> bool {
+        self.skin.as_ref().is_some_and(|s| s.as_deref() == skin) && audio.sample_count() >= self.kept.len()
     }
 
     pub(crate) fn find(&self, layer: Layer, name: &str, bytes: &[u8]) -> Option<SampleId> {

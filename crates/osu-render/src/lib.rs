@@ -68,8 +68,8 @@ pub use config::{BackendPreference, FramePhases, FrameStats, PassKind, PASS_KIND
 pub use font::{GlyphSprite, SpriteFont};
 pub use gpu_mem::{gpu_memory, GpuMemory};
 pub use layout::{current_layout, set_view_state, view_size, view_state, window_to_view, Layout, ViewState, PLAYFIELD_SIZE};
-pub use lazer_font::{FontError, FontStore, TexturedGlyph, WeakFontStore};
-pub use registry::{char_advance, font_has, register_font, register_image, register_ui_image, register_ui_image_in, register_ui_image_large, register_ui_image_leased, register_ui_image_leased_shared, register_ui_image_shared, release_ui_pixels_after_upload, ui_image_pixels, ui_registry_stats, UiImageLease, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
+pub use lazer_font::{FontError, FontStore, TexturedGlyph, WeakFontStore, rest_font_pages, restore_font_pages};
+pub use registry::{capture_ui_registrations, char_advance, font_has, register_font, register_image, register_ui_image, register_ui_image_in, register_ui_image_large, register_ui_image_leased, register_ui_image_leased_shared, register_ui_image_shared, release_ui_pixels_after_upload, ui_image_pixels, ui_registry_stats, UiImageLease, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
 pub use renderer::{Capture, Frame, ImageMemory, Renderer};
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};

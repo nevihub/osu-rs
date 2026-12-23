@@ -47,8 +47,10 @@ pub use crate::backend::{list_output_device_entries, FakeAudioDevice, FakeDevice
 pub use crate::clock::{CallbackDuration, Clock};
 pub use crate::filter::{FILTER_Q, FILTER_SLOTS, MAX_LOWPASS_CUTOFF, MIN_HIGHPASS_CUTOFF};
 pub use crate::levels::{FFT_SIZE, FREQUENCY_BINS, MusicLevels};
+pub use crate::mixer::MAX_SAMPLES;
 pub use crate::latency::{HitLatency, HitLatencyBuckets, HitStamps, LATENCY_BUCKET_NS, LATENCY_BUCKETS, PartStats, Percentile, qpc_freq, qpc_now};
 pub use crate::resample::SpeedMode;
+pub use crate::samples::DecodedSample;
 pub use crate::stats::AudioStats;
 pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LOOPS};
 
@@ -66,7 +68,7 @@ use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
 use crate::decode::{Bytes, ProbeInfo, decode_sample_bytes, resample_stereo_offline};
 use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, WINDOW_SHIFT, WindowCfg, load_streaming, load_virtual, load_whole};
 use crate::mixer::{
-    CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SAMPLE_SLOTS,
+    CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, Mixer, SAMPLE_SLOTS,
     SampleBuffer,
 };
 use crate::resample::make_speed_processor;

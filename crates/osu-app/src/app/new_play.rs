@@ -118,7 +118,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         if args.mute { " (muted)" } else { "" }
     );
     print_audio_output(&audio, "audio output");
-    let mut sounds = None;
+    let (mut sounds, mut sounds_ahead) = (None, None);
     let mut plan_used = None;
     let mut startup_notice = None;
     let mut beats = if args.mute { None } else { crate::beat_sounds::BeatSounds::new_with_skin(&pf.map, args.extras.nightcore, args.extras.metronome, args.skin.as_deref()) };
@@ -140,35 +140,16 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     if !args.no_hitsounds {
         let started = Instant::now();
         let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings.unscaled_samples(), &loaded.osu_bytes, loaded.set_files.as_deref(), map_skin.as_deref().is_some_and(|m| m.classic))?);
-        let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let (player, rep, reused) = SoundPlayer::load_cached(&audio, Arc::clone(&plan), &mut kit.samples, args.skin.as_deref())?;
-        let st = &plan.stats;
-        crate::say!(
-            "hit sounds: {} distinct files ({} KiB; {reused} of the skin's were already loaded) loaded in {:.1} ms (lookup {:.1} ms); lookups: map {}, skin {}, fall-back {}, silent on purpose {}, found nothing {}",
-            rep.files,
-            rep.bytes / 1024,
-            rep.ms,
-            plan_ms,
-            st.in_beatmap,
-            st.in_skin,
-            st.in_fallback,
-            st.silent,
-            st.not_found
-        );
-        if !st.missing_names.is_empty() {
-            crate::say!("hit sounds without a file (lazer plays nothing for them): {}", st.missing_names.join(", "));
+        crate::say!("hit sounds: looked up in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+        // Behind the loader the files are decoded on a thread, and go into the engine once they are (`App::install_sounds`).
+        let ahead = defer_music.then(|| SoundPlayer::decode_ahead(&audio, Arc::clone(&plan), &kit.samples, args.skin.as_deref()).ok()).flatten();
+        if ahead.is_none() {
+            let (player, notice) = load_sounds(&audio, &plan, &mut kit.samples, args.skin.as_deref(), Vec::new())?;
+            (sounds, startup_notice) = (Some(player), notice);
         }
-        for u in &rep.undecodable {
-            crate::diag_warn!("hit sound file that does not decode (plays as silence): {u}");
-        }
-        if rep.left_out > 0 {
-            let msg = format!("this map has {} hit sound files; the audio engine holds fewer, so {} of them play as silence", rep.files, rep.left_out);
-            crate::diag_warn!("osu-app: {msg}");
-            startup_notice = Some(msg);
-        }
+        sounds_ahead = ahead;
         play_mode = play_mode.with_sounds(Arc::clone(&plan));
         plan_used = Some(plan);
-        sounds = Some(player);
     }
     crate::replay_source::apply(&mut play_mode, replay.as_ref().and_then(|r| r.source()), replay.is_some());
     // lazer: ReplayPlayer.load: `ReplayOverlay.SetMessage(new ScrollingMessage(...))`, "Watching <user> play <title> on <date>" (Auto mod: the
@@ -264,6 +245,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         hold_mouse: None,
         hold_confirm: None,
         sounds,
+        sounds_ahead,
+        warmed_for: None,
         beats,
         sound_buf: Vec::with_capacity(64),
         blocked_buf: Vec::with_capacity(8),
@@ -406,5 +389,49 @@ impl App {
             self.sens.os.relative_motion = cfg!(not(windows));
         }
         self.sync_raw_mode();
+    }
+}
+
+/// Puts the plan's files into the engine and reports them; the second value is the notice for a map with too many.
+fn load_sounds(audio: &AudioEngine, plan: &Arc<SoundPlan>, cache: &mut crate::session::SampleCache, skin: Option<&str>, decoded: crate::sounds::Decoded) -> Result<(SoundPlayer, Option<String>), String> {
+    let (player, rep, reused) = SoundPlayer::load_cached(audio, Arc::clone(plan), cache, skin, decoded)?;
+    let st = &plan.stats;
+    crate::say!(
+        "hit sounds: {} distinct files ({} KiB; {reused} of the skin's were already loaded) loaded in {:.1} ms; lookups: map {}, skin {}, fall-back {}, silent on purpose {}, found nothing {}",
+        rep.files,
+        rep.bytes / 1024,
+        rep.ms,
+        st.in_beatmap,
+        st.in_skin,
+        st.in_fallback,
+        st.silent,
+        st.not_found
+    );
+    if !st.missing_names.is_empty() {
+        crate::say!("hit sounds without a file (lazer plays nothing for them): {}", st.missing_names.join(", "));
+    }
+    for u in &rep.undecodable {
+        crate::diag_warn!("hit sound file that does not decode (plays as silence): {u}");
+    }
+    let notice = (rep.left_out > 0).then(|| {
+        let msg = format!("this map has {} hit sound files; the audio engine holds fewer, so {} of them play as silence", rep.files, rep.left_out);
+        crate::diag_warn!("osu-app: {msg}");
+        msg
+    });
+    Ok((player, notice))
+}
+
+impl App {
+    /// Puts the hit sounds decoded behind the loader into the engine, once they are decoded (`wait`: waits for them).
+    pub(crate) fn install_sounds(&mut self, kit: &mut Kit, wait: bool) {
+        let Some(thread) = self.sounds_ahead.take_if(|t| wait || t.is_finished()) else { return };
+        let Some(plan) = &self.plan else { return };
+        match load_sounds(&self.audio, plan, &mut kit.samples, self.args.skin.as_deref(), thread.join()) {
+            Ok((player, notice)) => {
+                self.sounds = Some(player);
+                self.notice = self.notice.take().or_else(|| notice.map(|t| (t.into(), Instant::now())));
+            }
+            Err(e) => crate::diag_warn!("osu-app: the hit sounds: {e}"),
+        }
     }
 }

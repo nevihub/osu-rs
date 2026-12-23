@@ -2,6 +2,18 @@
 //! pitched), loops, music/sample levels, volumes and track filters. Split out of `lib.rs`.
 use super::*;
 
+/// A short sound decoded and at the device's rate, not yet in the engine (see [`AudioEngine::sample_decoder`]).
+pub struct DecodedSample {
+    source: SampleSource,
+    /// The device rate `source` was converted to, and the result.
+    ready: (u32, Arc<SampleBuffer>),
+}
+
+fn decode_source(bytes: Vec<u8>, gapless: bool, concurrency: usize) -> Result<SampleSource, AudioError> {
+    let decoded = decode_sample_bytes(bytes, gapless)?;
+    Ok(SampleSource { samples: crate::decode::freeze_samples(decoded.samples), rate: decoded.sample_rate, concurrency: concurrency.clamp(1, MAX_VOICES) })
+}
+
 impl AudioEngine {
     /// Decodes a short sound (hit sound, skin sound) into memory and converts it to
     /// the device rate (pitch and length are kept). WAV (8/16/24/32-bit PCM and float,
@@ -18,13 +30,30 @@ impl AudioEngine {
     /// (`Sample.PlaybackConcurrency`; [`DEFAULT_CONCURRENCY`] is the framework's own default, [`SAMPLE_CONCURRENCY`] lazer's). A play
     /// beyond it silences the copy that has played longest (BASS's `SampleOverrideLongestPlaying`). Clamped to `1..=MAX_VOICES`.
     pub fn load_sample_with_concurrency(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleId, AudioError> {
-        let source = self.decode_sample(bytes, concurrency)?;
+        self.load_source(self.decode_sample(bytes, concurrency)?, None)
+    }
+
+    /// The decoding half of [`load_sample`](Self::load_sample), for another thread; [`load_decoded_sample`](Self::load_decoded_sample)
+    /// is the rest.
+    pub fn sample_decoder(&self) -> impl Fn(Vec<u8>) -> Result<DecodedSample, AudioError> + Send + use<> {
+        let (gapless, device_rate) = (self.cfg.gapless, self.lock().info.sample_rate);
+        move |bytes| {
+            let source = decode_source(bytes, gapless, SAMPLE_CONCURRENCY)?;
+            Ok(DecodedSample { ready: (device_rate, source.for_device(device_rate)), source })
+        }
+    }
+
+    pub fn load_decoded_sample(&self, sample: DecodedSample) -> Result<SampleId, AudioError> {
+        self.load_source(sample.source, Some(sample.ready))
+    }
+
+    fn load_source(&self, source: SampleSource, ready: Option<(u32, Arc<SampleBuffer>)>) -> Result<SampleId, AudioError> {
         let mut ctrl = self.lock();
         let slot = ctrl.sources.len();
         if slot == MAX_SAMPLES {
             return Err(AudioError::SampleBankFull);
         }
-        let id = self.register_sample(&mut ctrl, slot, &source)?;
+        let id = self.register_sample(&mut ctrl, slot, &source, ready)?;
         ctrl.sources.push((id, source));
         self.sample_count.store(ctrl.sources.len() as u32, Ordering::Release);
         Ok(id)
@@ -51,17 +80,16 @@ impl AudioEngine {
             return Ok(*id);
         }
         let slot = MAX_SAMPLES + ctrl.ui_sources.len();
-        let id = self.register_sample(&mut ctrl, slot, &source)?;
+        let id = self.register_sample(&mut ctrl, slot, &source, None)?;
         ctrl.ui_sources.insert(key.to_owned(), (id, source));
         Ok(id)
     }
 
     fn decode_sample(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleSource, AudioError> {
-        let decoded = decode_sample_bytes(bytes, self.cfg.gapless)?;
-        Ok(SampleSource { samples: crate::decode::freeze_samples(decoded.samples), rate: decoded.sample_rate, concurrency: concurrency.clamp(1, MAX_VOICES) })
+        decode_source(bytes, self.cfg.gapless, concurrency)
     }
 
-    fn register_sample(&self, ctrl: &mut ControlState, slot: usize, source: &SampleSource) -> Result<SampleId, AudioError> {
+    fn register_sample(&self, ctrl: &mut ControlState, slot: usize, source: &SampleSource, ready: Option<(u32, Arc<SampleBuffer>)>) -> Result<SampleId, AudioError> {
         ctrl.drain_garbage();
         if slot >= SAMPLE_SLOTS {
             return Err(AudioError::SampleBankFull);
@@ -75,7 +103,8 @@ impl AudioEngine {
             .filter(|&raw| raw != mixer::NOT_WATCHED)
             .ok_or(AudioError::SampleIdsExhausted)?;
         let id = SampleId(raw);
-        let sample = source.for_device(ctrl.info.sample_rate);
+        // (the device may have changed since the sample was made ready for it)
+        let sample = ready.filter(|(rate, _)| *rate == ctrl.info.sample_rate).map_or_else(|| source.for_device(ctrl.info.sample_rate), |(_, s)| s);
         ctrl.push_cmd(Cmd::RegisterSample { id, sample })?;
         ctrl.sample_generation += 1;
         self.shared.sample_ids[slot].store(raw, Ordering::Release);

@@ -216,3 +216,58 @@ fn local_ranks_and_difficulty_rows_keep_each_map_selectable() {
     assert!(m.select(hard));
     assert!(rows(&m).contains(&"#4 Stars+".to_owned()));
 }
+
+/// A menu made without a list (the lazer look is on) starts on the same map, follows selections, options and ratings, and the
+/// list it gets later is the one a menu listed all along has.
+#[test]
+fn a_menu_without_a_list_gets_the_same_one_later() {
+    use osu_menu::SortMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let l = lib(tmp.path(), &sets(), serde_json::json!([]));
+    let colls = [Collection { id: "p".into(), name: "Practice".into(), md5s: vec!["c2".into(), "b1".into()] }];
+    let mut late = Menu::new_prepared(Arc::clone(&l), PreparedModel::unlisted(&l));
+    let mut full = Menu::new_prepared(Arc::clone(&l), PreparedModel::new_with_collections(&l, &colls));
+    assert_eq!(late.selection(), full.selection(), "the first selection");
+    let hard = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 1 };
+    let stars = [osu_library::StarUpdate { at: hard, md5: "c2".into(), stars: 7.5 }];
+    for m in [&mut late, &mut full] {
+        m.set_now_ms(NOW);
+        assert!(!m.select(osu_library::DifficultyRef { set: osu_library::SetId(9), index: 0 }) && !m.select(osu_library::DifficultyRef { index: 5, ..hard }));
+        assert!(m.select(hard));
+        let options = osu_menu::PlayOptions { hidden: true, speed: 1.25, ..Default::default() };
+        m.set_options(options);
+        assert_eq!(m.apply_stars(&stars), 1);
+        // the lazer look runs the list's clock when the mods overlay opens
+        for _ in 0..8 {
+            assert!(m.update(0.25).is_empty());
+        }
+        m.refresh_collections(&colls);
+    }
+    assert!(late.list_rows().is_empty() && late.result_counts() == (0, 0));
+    // a library swap keeps it without a list, on the same map
+    late.replace_library_with(Arc::clone(&l), PreparedModel::unlisted(&l));
+    assert_eq!(late.selection(), Some(hard));
+    assert!(late.update(0.0).is_empty());
+    assert!(late.ensure_listed(|_| colls.to_vec()));
+    assert!(!late.ensure_listed(|_| panic!("a listed menu reads no collections")));
+    // the app gives the new list the ratings it has seen, and both get the local ranks
+    late.apply_stars(&stars);
+    for m in [&mut late, &mut full] {
+        m.set_local_ranks(&[("c2".into(), "A".into())].into());
+        assert!(m.update(0.0).is_empty(), "no selection change is reported");
+    }
+    assert_eq!(late.options(), full.options());
+    for group in GroupMode::ALL {
+        late.set_group(group);
+        full.set_group(group);
+        assert_eq!(late.list_rows(), full.list_rows(), "{group:?}");
+        assert_eq!((late.selection(), late.result_counts()), (Some(hard), full.result_counts()), "{group:?}");
+    }
+    for sort in SortMode::ALL {
+        late.set_sort(sort, false);
+        full.set_sort(sort, false);
+        assert_eq!(late.list_rows(), full.list_rows(), "{sort:?}");
+    }
+    late.set_group(GroupMode::Difficulty);
+    assert!(late.list_rows().iter().any(|r| r.title == "7 Stars"), "the later rating is in the list");
+}

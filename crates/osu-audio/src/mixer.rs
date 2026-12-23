@@ -22,7 +22,8 @@ use crate::voices::{
     LoopBank, LoopPlayer, MAX_LOOPS, Trigger, TriggerQueue, clean_balance, clean_ratio, clean_volume, pan_gains,
 };
 
-pub(crate) const MAX_SAMPLES: usize = 256;
+/// How many samples `AudioEngine::load_sample` can load.
+pub const MAX_SAMPLES: usize = 256;
 pub(crate) const SAMPLE_SLOTS: usize = MAX_SAMPLES * 2;
 /// Number of one-shot voices. When all are busy a new play replaces the oldest
 /// voice of the same sample (or, if that sample has none, the oldest voice).

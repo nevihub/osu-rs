@@ -44,6 +44,15 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.renderer = Some(host);
     }
 
+    /// Builds the stable song list when it can first be on show (a run in the lazer look makes none), with the star ratings that
+    /// came before; `sync_scores` gives it its ranks.
+    pub(super) fn ensure_stable_list(&mut self) {
+        if !self.lazer_on() && self.list.ensure_listed() {
+            self.list.menu.apply_stars(&self.stars_seen);
+            self.ranks_seen = 0;
+        }
+    }
+
     /// Starts a stable screen-change fade (stable look on, fast mode off; lazer's path never fades here).
     pub(super) fn start_stable_fade(&mut self, fade: fn(Instant) -> StableFade) {
         if crate::app::stable_transition::wanted(self.stable_look()) {

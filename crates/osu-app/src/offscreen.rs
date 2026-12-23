@@ -353,6 +353,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     drop(opened);
     mem_stage("opened dropped");
     assets.ensure(&mut r, legacy.is_none() && lazer_field.is_none(), legacy.is_none() && lazer_hud.is_none(), args.extras.blinds);
+    osu_lazer::lang::rest_font_pages(); // as in `App::attach`
     mem_stage("assets");
     // the legacy painter has the Flashlight and Traceable too (see `App::attach_legacy_mods`)
     if lazer_field.is_none() {

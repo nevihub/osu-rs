@@ -472,6 +472,16 @@ impl StableMenu {
         self.collections_seen_version = seen;
     }
 
+    /// Builds the list of a menu prepared without one, with the collections of now; true when it did.
+    pub(crate) fn ensure_listed(&mut self) -> bool {
+        let seen = crate::own_collections::own_version();
+        let built = self.menu.ensure_listed(crate::lazer_select::library_collections);
+        if built {
+            self.collections_seen_version = seen;
+        }
+        built
+    }
+
     /// The merged collection list changed behind this menu (stable's read landed, a collection was
     /// edited, Maintenance deleted files): re-read it, as the lazer look does.
     fn refresh_collections_if_changed(&mut self) {

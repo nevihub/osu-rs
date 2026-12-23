@@ -8,7 +8,7 @@
 //! [`FolderSkin`] is a plain folder of `name.png` / `name@2x.png` files (lazer's classic skin as `.assets/lazer-classic` has it), for
 //! the headless checks.
 
-use super::text::LegacyFontStore;
+use super::text::{adopt_font_stores, FontSlots, LegacyFontStore};
 use osu_render::FontError;
 use osu_ui::{Color4, RectF, Texture, Tree};
 use std::path::{Path, PathBuf};
@@ -187,7 +187,7 @@ pub struct LegacyHudSkin {
 
 impl LegacyHudSkin {
     /// Reads everything the HUD needs from `src` and adds its glyph stores to `tree`.
-    pub fn load(tree: &mut Tree, src: &dyn LegacySkinSource, label: &str) -> Result<LegacyHudSkin, FontError> {
+    pub fn load(tree: &mut impl FontSlots, src: &dyn LegacySkinSource, label: &str) -> Result<LegacyHudSkin, FontError> {
         let cfg = src.config();
         let score_font = LegacyFontStore::build(tree, src, &cfg.score_prefix, cfg.score_overlap, 0)?;
         let combo_font = LegacyFontStore::build(tree, src, &cfg.combo_prefix, cfg.combo_overlap, 1)?;
@@ -219,6 +219,11 @@ impl LegacyHudSkin {
         // LegacyKeyCounterDisplay.LoadComplete / LegacyKeyCounter.load: `source.GetTexture`, through the whole chain
         let chain = |name: &str| src.texture(name).and_then(|i| Pic::from_image(i, store));
         Ok(LegacyHudSkin { score_font, combo_font, score_entry_font, health, key_background: chain("inputoverlay-background"), key: chain("inputoverlay-key"), key_text_colour: cfg.input_overlay_text })
+    }
+
+    /// Puts the glyph stores this was read with (see [`FontSlots`]) into `tree`.
+    pub fn adopt_fonts(&mut self, tree: &mut Tree, stores: Vec<(u32, osu_render::FontStore)>) {
+        adopt_font_stores(tree, stores, [&mut self.score_font, &mut self.combo_font, &mut self.score_entry_font]);
     }
 }
 

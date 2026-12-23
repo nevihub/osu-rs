@@ -1614,6 +1614,7 @@ impl Game<'_, '_> {
                 match self.prepare_play(launch, picked, true) {
                     Ok(p) => {
                         crate::say!("timing: play loaded {:.1} ms after the loader asked ({:.1} ms after the pick)", t.elapsed().as_secs_f64() * 1000.0, picked.elapsed().as_secs_f64() * 1000.0);
+                        p.start_skin_ahead(&mut self.kit);
                         self.pending = Some(p);
                         if let Some(menu) = self.menu.as_mut() {
                             menu.player_loaded();
@@ -1622,7 +1623,7 @@ impl Game<'_, '_> {
                     Err(e) => {
                         self.shared_audio_for_menu();
                         if let Some(menu) = self.menu.as_mut() {
-                            menu.loader_cancelled(&self.kit);
+                            menu.loader_cancelled(&mut self.kit);
                             let _ = menu.screens.play_failed(e);
                         }
                     }
@@ -1674,7 +1675,7 @@ impl Game<'_, '_> {
                 self.loader_pick = None;
                 self.shared_audio_for_menu();
                 if let Some(menu) = self.menu.as_mut() {
-                    menu.loader_cancelled(&self.kit);
+                    menu.loader_cancelled(&mut self.kit);
                 }
             }
             Some(other) => crate::diag_warn!("osu-app: the menu screen asked for {other:?}, which it cannot ask for"),
@@ -2038,7 +2039,7 @@ impl ApplicationHandler for Game<'_, '_> {
             if watching && !p.watching_replay() { p.resume_live_input(&mut self.kit, &self.proxy); }
         } else if let Some(m) = self.menu.as_mut() {
             if redraw {
-                m.prewarm_loader_atlas(&mut self.kit);
+                m.load_behind_loader(&mut self.kit, self.pending.as_deref_mut());
             }
             m.window_event(event);
         }

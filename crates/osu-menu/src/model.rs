@@ -383,9 +383,33 @@ impl PreparedModel {
         m.warm_orders();
         PreparedModel(m)
     }
+
+    /// No list yet: a menu that is not on show (the lazer look is) keeps the selection and the options, and answers from the
+    /// library, until [`Menu::ensure_listed`](crate::Menu::ensure_listed) builds the rows.
+    pub fn unlisted(lib: &Library) -> Self {
+        // the difficulty a new list starts on: the first set by title, its fewest stars
+        let (mut best, mut title) = (None, String::new());
+        for (i, s) in lib.sets().iter().enumerate().filter(|(_, s)| !s.difficulties.is_empty()) {
+            title.clear();
+            push_lower(&mut title, &s.title);
+            if best.as_ref().is_none_or(|(_, t)| title < *t) {
+                best = Some((i, title.clone()));
+            }
+        }
+        let start = best.and_then(|(i, _)| {
+            let stars = |d: &osu_library::Difficulty| d.star_rating.unwrap_or(0.0);
+            let (di, _) = lib.sets()[i].difficulties.iter().enumerate().min_by(|a, b| stars(a.1).total_cmp(&stars(b.1)))?;
+            Some((i as u32, di as u16))
+        });
+        PreparedModel(Model { unlisted: true, start, ..Default::default() })
+    }
 }
 
+#[derive(Default)]
 pub(crate) struct Model {
+    /// No rows were built ([`PreparedModel::unlisted`]); `start` is then the first selection.
+    pub unlisted: bool,
+    pub start: Option<(u32, u16)>,
     pub sets: Vec<SetInfo>,
     pub diffs: Vec<DiffInfo>,
     /// All sets' lower case text, one after the other (see [`SetText`]).
@@ -490,7 +514,7 @@ impl Model {
                 max_bpm,
             });
         }
-        Model { sets, diffs, text, names, by_stars, orders: Default::default(), coll_names: collections.iter().map(|c| c.name.clone()).collect() }
+        Model { sets, diffs, text, names, by_stars, coll_names: collections.iter().map(|c| c.name.clone()).collect(), ..Default::default() }
     }
 
     /// Puts a star rating that arrived after the model was built into difficulty `di` of `set`: the set's best, the

@@ -125,6 +125,14 @@ impl Skin {
         self.cache.lock().unwrap().retain(|_, v| !matches!(v, Some(x) if Arc::ptr_eq(x, t)));
     }
 
+    /// Drops the pixels of every decoded picture and keeps the rest of it (size, scale, file), for a reader that holds the pixels it
+    /// still needs. Until [`clear_cache`](Self::clear_cache) a lookup answers with such a picture.
+    pub fn drop_pixels(&self) {
+        for t in self.cache.lock().unwrap().values_mut().flatten() {
+            *t = Arc::new(Texture { name: t.name.clone(), file: t.file.clone(), rgba: Arc::from([]), ..**t });
+        }
+    }
+
     /// What the decode cache holds: entries, and the decoded pixels' bytes (shared `Arc`s counted once per entry).
     pub fn cache_stats(&self) -> (usize, usize) {
         let g = self.cache.lock().unwrap();

@@ -154,6 +154,11 @@ impl SkinStack {
         }
     }
 
+    /// Drops the pixels of every layer's decoded pictures (see `Skin::drop_pixels`).
+    pub fn drop_pixels(&self) {
+        self.layers.iter().for_each(Skin::drop_pixels);
+    }
+
     /// Drops one decoded picture from every layer (see `Skin::evict_texture`).
     pub fn evict_texture(&self, t: &Tex) {
         for s in &self.layers {

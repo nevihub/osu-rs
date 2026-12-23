@@ -709,6 +709,17 @@ impl Renderer {
         ui.atlas.flush(&self.device, &self.queue);
     }
 
+    /// Sizes the atlas pages for pictures that are uploaded one by one later: a page that grows under them waits for the GPU each time.
+    pub fn presize_ui_images(&mut self, images: &[crate::UiImage]) {
+        self.ensure_ui();
+        self.ui_gpu.as_mut().unwrap().presize_images(&self.device, images);
+    }
+
+    /// Uploads the UI pictures `scene` draws, without drawing it.
+    pub fn prewarm_scene(&mut self, scene: &Scene) {
+        self.prepare_ui(scene);
+    }
+
     /// Uploads every UI picture registered by a synchronous asset load before returning.
     pub fn prewarm_new_ui_images<T>(&mut self, load: impl FnOnce(&mut Self) -> T) -> T {
         let (result, images) = crate::registry::capture_ui_registrations(|| load(self));
@@ -817,7 +828,7 @@ impl Renderer {
 
     fn write_picture(&mut self, id: crate::PictureId, rgba: &[u8]) {
         let Some(p) = self.pictures.get(id.0 as usize).and_then(Option::as_ref) else { return };
-        write_pixels(&self.queue, &p.texture, 0, [0; 2], rgba, p.size[0], p.size[1]);
+        write_pixels(&self.device, &self.queue, &p.texture, 0, [0; 2], rgba, p.size[0], p.size[1]);
     }
 
     /// Frees a picture; drawing its id draws nothing. Returns false for an id that is not a live picture.
@@ -974,7 +985,7 @@ impl Renderer {
             buf.extend_from_slice(line);
             buf.extend_from_slice(&line[(w - 1) * 4..]);
         }
-        write_pixels(&self.queue, &self.image_pages[(r.page - 1) as usize].as_ref().expect("live image page").texture, 0, [x, y], buf, pw, ph);
+        write_pixels(&self.device, &self.queue, &self.image_pages[(r.page - 1) as usize].as_ref().expect("live image page").texture, 0, [x, y], buf, pw, ph);
         // A big picture (a 2840 x 1333 menu background is 15 MB) must not leave its staging copy behind for the whole run.
         if self.image_scratch.capacity() > IMAGE_SCRATCH_KEEP {
             self.image_scratch = Vec::new();

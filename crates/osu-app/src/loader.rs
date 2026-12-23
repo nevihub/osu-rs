@@ -183,7 +183,11 @@ type PreparedLibrary = (Arc<Library>, osu_menu::PreparedModel, Option<crate::laz
 /// Collections grouping then matches the lazer look's. Made on the thread that opens the library;
 /// a later external change (stable's read landing, an edit) still reaches the open menu through
 /// [`crate::screen_flow::StableMenu`]'s version watch, which re-reads the same list.
+/// Under Presentation=Lazer no list is built: `MenuApp::ensure_stable_list` does when the player switches.
 pub(crate) fn prepared_model(lib: &Library) -> osu_menu::PreparedModel {
+    if crate::lazer_select::wanted() {
+        return osu_menu::PreparedModel::unlisted(lib);
+    }
     osu_menu::PreparedModel::new_with_collections(lib, &crate::lazer_select::library_collections(lib))
 }
 

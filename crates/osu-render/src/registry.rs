@@ -75,7 +75,7 @@ thread_local! {
 }
 
 /// Captures only pictures registered on this thread, so unrelated background loads stay lazy.
-pub(crate) fn capture_ui_registrations<R>(load: impl FnOnce() -> R) -> (R, Vec<crate::UiImage>) {
+pub fn capture_ui_registrations<R>(load: impl FnOnce() -> R) -> (R, Vec<crate::UiImage>) {
     struct ResetCapture;
     impl Drop for ResetCapture {
         fn drop(&mut self) {

@@ -79,7 +79,8 @@ impl Texture {
         let (x1, y1) = ((x1.max(0) as u32).min(self.width), (y1.max(0) as u32).min(self.height));
         let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for y in y0..y0 + h {
+        // (a picture without its pixels, see `Skin::drop_pixels`, crops to one without them)
+        for y in (y0..y0 + h).filter(|_| !self.rgba.is_empty()) {
             let s = ((y * self.width + x0) * 4) as usize;
             rgba.extend_from_slice(&self.rgba[s..s + (w * 4) as usize]);
         }

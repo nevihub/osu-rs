@@ -54,12 +54,13 @@ impl<'r, 's> MenuApp<'r, 's> {
     pub(super) fn sync_scores(&mut self) {
         let Some(d) = self.list.menu.selection() else { return };
         let ver = crate::scores::version();
-        if !self.lazer_on() && self.scores_seen.2 != ver {
+        if !self.lazer_on() && self.ranks_seen != ver {
             self.list.menu.set_local_ranks(&crate::scores::top_ranks());
-            if self.scores_seen.2 == 0 {
+            if self.ranks_seen == 0 {
                 let collections = self.list.collections();
                 self.list.menu.refresh_collections(&collections);
             }
+            self.ranks_seen = ver;
         }
         let moved = self.scores_seen.0 != Some(d);
         if moved && let Some(l) = self.lazer.as_mut() {
@@ -119,6 +120,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             return;
         }
         self.ensure_lazer();
+        self.ensure_stable_list();
         fl!("ensure_lazer");
         self.profile_jump();
         self.script_step();

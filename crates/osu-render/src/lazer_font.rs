@@ -15,7 +15,7 @@ use crate::registry::{register_ui_image_in, register_ui_image_leased};
 use crate::ui::Wrap;
 use crate::ui_place::UiStore;
 use crate::ui::UiImage;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -127,7 +127,35 @@ fn compress(rgba: Vec<u8>, w: usize) -> Pixels {
 /// and is freed when the last store using it goes.
 struct SharedPage {
     png: PageSource,
-    image: OnceLock<PageImage>,
+    image: Mutex<Option<Arc<PageImage>>>,
+}
+
+/// While a play runs: the pages it does without, for [`restore_font_pages`] to decode again.
+static RESTING: Mutex<Option<Vec<Weak<SharedPage>>>> = Mutex::new(None);
+/// The fonts of files that a store still uses.
+static SOURCES: Mutex<BTreeMap<(std::path::PathBuf, String), Weak<FontSource>>> = Mutex::new(BTreeMap::new());
+
+/// A play starts: the big East Asian fonts (Noto CJK and Hangul, 31 pages and more) let their decoded pages go. Glyphs already
+/// cut stay, and every other font (four pages at most) keeps its pages, so Latin text and symbols never decode one mid-play.
+pub fn rest_font_pages() {
+    let mut resting = RESTING.lock().unwrap_or_else(|e| e.into_inner());
+    let list = resting.get_or_insert_default();
+    for source in SOURCES.lock().unwrap_or_else(|e| e.into_inner()).values().filter_map(Weak::upgrade) {
+        for page in source.loaded.get().filter(|l| l.big()).iter().flat_map(|l| &l.pages) {
+            if page.image.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
+                list.push(Arc::downgrade(page));
+            }
+        }
+    }
+}
+
+/// The play is over: the pages [`rest_font_pages`] let go are decoded again on a thread of their own.
+pub fn restore_font_pages() {
+    let pages = RESTING.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    if !pages.is_empty() {
+        // no thread could be made: a page is decoded when a glyph is next cut from it
+        let _ = std::thread::Builder::new().name("font-warm".into()).spawn(move || pages.iter().filter_map(Weak::upgrade).for_each(|p| p.warm(true)));
+    }
 }
 
 /// Where a page's PNG comes from: bytes the caller gave, or a file read when a glyph is first cut from the page (a font that is
@@ -138,8 +166,16 @@ enum PageSource {
 }
 
 impl SharedPage {
-    fn image(&self) -> &PageImage {
-        self.image.get_or_init(|| {
+    /// Decodes the page ahead of its first glyph; a page of a `big` font waits for the end of a running play.
+    fn warm(self: &Arc<Self>, big: bool) {
+        if big && let Some(list) = RESTING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            return list.push(Arc::downgrade(self));
+        }
+        self.image();
+    }
+
+    fn image(&self) -> Arc<PageImage> {
+        let decode = || {
             let read;
             let png: &[u8] = match &self.png {
                 PageSource::Bytes(b) => b,
@@ -165,7 +201,8 @@ impl SharedPage {
             let (w, h) = img.dimensions();
             let px = compress(img.into_raw(), w as usize);
             PageImage { w, h, px }
-        })
+        };
+        Arc::clone(self.image.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| Arc::new(decode())))
     }
 }
 
@@ -181,7 +218,7 @@ fn shared_page(png: &[u8]) -> Arc<SharedPage> {
     if let Some(p) = bucket.iter().filter_map(Weak::upgrade).find(|p| matches!(&p.png, PageSource::Bytes(b) if **b == *png)) {
         return p;
     }
-    let p = Arc::new(SharedPage { png: PageSource::Bytes(png.into()), image: OnceLock::new() });
+    let p = Arc::new(SharedPage { png: PageSource::Bytes(png.into()), image: Mutex::default() });
     bucket.push(Arc::downgrade(&p));
     p
 }
@@ -194,7 +231,7 @@ fn shared_file_page(path: std::path::PathBuf) -> Arc<SharedPage> {
         return p;
     }
     g.retain(|_, w| w.strong_count() > 0);
-    let p = Arc::new(SharedPage { png: PageSource::File(path.clone()), image: OnceLock::new() });
+    let p = Arc::new(SharedPage { png: PageSource::File(path.clone()), image: Mutex::default() });
     g.insert(path, Arc::downgrade(&p));
     p
 }
@@ -247,6 +284,11 @@ struct Loaded {
 }
 
 impl Loaded {
+    /// See [`rest_font_pages`]; an icon font (its pages come as bytes) never rests, whatever its size.
+    fn big(&self) -> bool {
+        self.pages.len() > 8 && matches!(self.pages[0].png, PageSource::File(_))
+    }
+
     fn glyph(&self, c: char) -> Option<&RawGlyph> {
         self.chars.binary_search_by_key(&c, |e| e.0).ok().map(|i| &self.chars[i].1)
     }
@@ -323,8 +365,8 @@ impl FontSource {
     /// Decodes the pages a first text is likely to cut glyphs from, so no frame pays a page decode (a 1024px PNG
     /// is 2-5 ms): every page when `all_pages` (the FontAwesome icon fonts, whose glyphs sit on any of their few
     /// pages), otherwise page 0 and every page holding a glyph below U+3000 (the Latin, Greek, Cyrillic, Hebrew,
-    /// Arabic, Devanagari, Thai and symbol ranges a menu can ask for; a CJK or Hangul syllable page is left to its
-    /// first glyph). The `.bin` parse (`get`) is warmed with it. Idempotent: pages decode once per process.
+    /// Arabic, Devanagari, Thai and symbol ranges a menu can ask for; a page with only CJK, Hangul syllables, single jamo
+    /// (U+1100) or radicals (U+2E80) is left to its first glyph). The `.bin` parse (`get`) is warmed with it. Idempotent.
     fn warm_pages(&self, all_pages: bool) {
         let loaded = self.get();
         if loaded.pages.is_empty() {
@@ -336,21 +378,21 @@ impl FontSource {
             warm.iter_mut().for_each(|w| *w = true);
         } else {
             for &(ch, raw) in &loaded.chars {
-                if (ch as u32) < 0x3000
+                if matches!(ch as u32, 0..0x1100 | 0x1200..0x2E80)
                     && let Some(w) = warm.get_mut(raw.page as usize)
                 {
                     *w = true;
                 }
             }
         }
-        // Six pages at a time over all fonts: each decode holds a few megabytes until the page is packed, and a store adds
+        // Three pages at a time over all fonts: each decode holds a few megabytes until the page is packed, and a store adds
         // a dozen fonts at once. A glyph a frame needs meanwhile decodes its page itself, without waiting here.
-        static SLOTS: [Mutex<()>; 6] = [const { Mutex::new(()) }; 6];
+        static SLOTS: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         for (page, w) in loaded.pages.iter().zip(warm) {
             if w {
-                let _slot = SLOTS[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6].lock().unwrap_or_else(|e| e.into_inner());
-                page.image();
+                let _slot = SLOTS[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SLOTS.len()].lock().unwrap_or_else(|e| e.into_inner());
+                page.warm(loaded.big());
             }
         }
     }
@@ -370,8 +412,7 @@ impl FontSource {
     /// The font added from files, shared with every other store that added the same files.
     fn of_files(dir: &std::path::Path, prefix: &str) -> Arc<FontSource> {
         type Key = (std::path::PathBuf, String);
-        static SOURCES: OnceLock<Mutex<HashMap<Key, Weak<FontSource>>>> = OnceLock::new();
-        let mut g = SOURCES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
         let key = (dir.to_path_buf(), prefix.to_string());
         if let Some(s) = g.get(&key).and_then(Weak::upgrade) {
             return s;
@@ -793,6 +834,61 @@ mod tests {
         bin.extend([16, 0, 12, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
         let parsed = parse_bin(&bin).expect("parses");
         assert_eq!((parsed.line_height, parsed.base, parsed.page_count), (16, 12, 1));
+    }
+
+    /// During a play a big font's pages are gone and stay gone, small fonts keep theirs, glyphs already cut need no page and a new one
+    /// still draws; afterwards the pages come back.
+    #[test]
+    fn a_play_rests_only_the_big_fonts_pages_and_they_come_back() {
+        let dir = std::env::temp_dir().join(format!("osu-render-rest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |prefix: &str, chars: &[char]| {
+            let mut bin = b"BMF\x03\x02".to_vec();
+            bin.extend(15u32.to_le_bytes());
+            bin.extend([16, 0, 12, 0, 4, 0, 4, 0, chars.len() as u8, 0, 0, 0, 0, 0, 0]);
+            bin.push(4);
+            bin.extend((20 * chars.len() as u32).to_le_bytes());
+            for (page, c) in chars.iter().enumerate() {
+                bin.extend((*c as u32).to_le_bytes());
+                bin.extend([0, 0, 0, 0, 4, 0, 4, 0, 0, 0, 0, 0, 4, 0, page as u8, 15]);
+                let name = page_file_name(prefix, page as u32, chars.len() as u16);
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 10 + page as u8])).save(dir.join(name)).unwrap();
+            }
+            std::fs::write(dir.join(format!("{prefix}.bin")), &bin).unwrap();
+            bin
+        };
+        // page 1 has a single jamo and page 2 a symbol; the rest are ideographs
+        let big: Vec<char> = "\u{4e00}\u{1100}\u{2605}\u{4e03}\u{4e04}\u{4e05}\u{4e06}\u{4e07}\u{4e08}".chars().collect();
+        let bin = write("Fonts.Test.Rest-Big", &big);
+        let png = std::fs::read(dir.join(page_file_name("Fonts.Test.Rest-Big", 1, 9))).unwrap();
+        write("Fonts.Test.Rest-Small", &['a']);
+        let mut store = FontStore::new(100.0);
+        store.add_font_files(&dir, "Fonts.Test.Rest-Big").unwrap();
+        store.add_font_files(&dir, "Fonts.Test.Rest-Small").unwrap();
+        let decoded = |store: &FontStore| -> Vec<Vec<bool>> {
+            store.fonts().iter().map(|f| f.source.get().pages.iter().map(|p| p.image.lock().unwrap().is_some()).collect()).collect()
+        };
+        store.warm();
+        let warmed = vec![vec![true, false, true, false, false, false, false, false, false], vec![true]];
+        assert_eq!(decoded(&store), warmed, "page 0 and the symbols; jamo and ideographs wait for a glyph");
+        let cut = store.get("Rest-Big", big[0]).unwrap().texture.unwrap();
+        rest_font_pages();
+        store.add_font("Fonts/Rest-Icons", &bin, &[&png[..]; 9]).unwrap();
+        store.warm();
+        let resting = [vec![false; 9], vec![true], vec![true; 9]];
+        assert_eq!(decoded(&store), resting, "an icon font never waits for the play's end");
+        let mut other = store.downgrade().upgrade().unwrap();
+        assert_eq!(other.get("Rest-Big", big[0]).unwrap().texture, Some(cut));
+        assert!(other.get("Rest-Small", 'a').is_some_and(|g| g.texture.is_some()));
+        assert_eq!(decoded(&store), resting, "a glyph cut before needs no page");
+        assert!(store.get("Rest-Big", big[3]).is_some_and(|g| g.texture.is_some()), "a new glyph decodes its page");
+        restore_font_pages();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !(decoded(&store)[0][0] && decoded(&store)[0][2]) {
+            assert!(std::time::Instant::now() < deadline, "the pages never came back");
+            std::thread::yield_now();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn reconstructed(px: &Pixels, w: usize, h: usize) -> Vec<u8> {

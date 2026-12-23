@@ -147,6 +147,8 @@ pub(crate) struct MenuApp<'r, 's> {
     frame_stats: (u32, f64, f64, f64),
     /// The difficulty, loaded revision and score-file version last shown in the local ranking.
     scores_seen: (Option<DifficultyRef>, Option<Rc<str>>, u64),
+    /// The version of the saved scores the stable list's ranks come from (0: none yet).
+    ranks_seen: u64,
     lib: Arc<Library>,
     /// lazer's song select, built when Presentation=Lazer (the stable `Menu` stays: it holds the practice options and the mods overlay).
     lazer: Option<LazerSelect>,
@@ -280,6 +282,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             occluded_tick: now,
             frame_stats: (0, 0.0, 0.0, 0.0),
             scores_seen: (None, None, 0),
+            ranks_seen: 0,
             lib: Arc::clone(lib),
             lazer: None,
             stars_seen: Vec::new(),
@@ -653,7 +656,8 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     /// The loader was left by Back: song select shows again and the preview music comes back.
-    pub(crate) fn loader_cancelled(&mut self, kit: &Kit) {
+    pub(crate) fn loader_cancelled(&mut self, kit: &mut Kit) {
+        if let Some(host) = self.renderer.as_mut() { kit.loader_left(host) }
         self.stable_loader = None;
         self.flow.retire_loader();
         self.select_arrives(true);
@@ -682,9 +686,13 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-    pub(crate) fn prewarm_loader_atlas(&mut self, kit: &mut Kit) {
-        if self.flow.loader.is_some() && let Some(host) = self.renderer.as_mut() {
+    /// The loader's share of loading the play behind it (`play`: once it is prepared), a little per frame.
+    pub(crate) fn load_behind_loader(&mut self, kit: &mut Kit, play: Option<&mut crate::app::App>) {
+        if (self.flow.loader.is_some() || self.stable_loader.is_some()) && let Some(host) = self.renderer.as_mut() {
+            let until = Instant::now() + Duration::from_millis(2);
             kit.prewarm_loader_atlas(host);
+            kit.step_skin_ahead(host, Some(until));
+            if let Some(play) = play { play.warm_first_frame(kit, host) }
         }
     }
 
@@ -1491,7 +1499,8 @@ impl<'r, 's> MenuApp<'r, 's> {
         let reserved = self.images.slots_reserved;
         self.images = MenuImages::new(Arc::clone(&lib));
         self.images.slots_reserved = reserved;
-        self.scores_seen = (None, None, 0);
+        // the new model has no ranks
+        (self.scores_seen, self.ranks_seen) = ((None, None, 0), 0);
         // The new library's indices differ: its ratings come again from the rater started for it.
         self.stars_seen.clear();
         if let Some(l) = self.lazer.as_mut() {
