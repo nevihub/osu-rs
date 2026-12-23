@@ -14,7 +14,7 @@ import signal
 import subprocess
 import time
 
-NOT_ADMIN = "PresentMon needs administrator rights: run this from an administrator terminal"
+NOT_ADMIN = "PresentMon needs administrator rights or the Performance Log Users group: run this from an administrator terminal"
 EXE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.! -]*\.exe$")  # a target by name is an exe file name, never an option or a path
 
 
@@ -23,8 +23,18 @@ class PresentMonError(Exception):
 
 
 def is_admin():
+    """Whether this process may start an ETW session: administrators, and members of Performance Log Users (S-1-5-32-559), who
+    can record every process of their own account."""
     try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            return True
+        sid = ctypes.c_void_p()
+        if not ctypes.windll.advapi32.ConvertStringSidToSidW("S-1-5-32-559", ctypes.byref(sid)):
+            return False
+        member = ctypes.c_int()
+        ok = ctypes.windll.advapi32.CheckTokenMembership(None, sid, ctypes.byref(member))
+        ctypes.windll.kernel32.LocalFree(sid)
+        return bool(ok and member.value)
     except (AttributeError, OSError):
         return False
 

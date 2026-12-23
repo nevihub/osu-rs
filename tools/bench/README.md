@@ -298,6 +298,21 @@ in the script. A round whose client dies before it can be driven is started agai
 crashes are kept in the run (`start_crashes`) and a crashed start is never measured. A client that crashes in all attempts fails
 the round (the scenario is incomplete).
 
+## Input latency without PresentMon (`input_latency.py`)
+
+`run_bench.py` compares clients. `input_latency.py` compares two osu-rs builds on what a player feels: it plays a map muted, sends
+cursor reports at a fixed rate and Z presses with SendInput, and reads the game's own diagnostics.
+
+```text
+python tools/bench/input_latency.py --exe before.exe --exe after.exe --osz map.osz --out DIR --devices mouse:1000,mouse:125,tablet:133 --cap 1000
+```
+
+- `motion_to_present`: from the raw stamp of the oldest cursor report a frame shows to the return of its present call. Neither the
+  display's scan-out nor the device's own delay is in it.
+- `present_return_interval` p99 belongs next to it: a pacing change that shows input sooner but draws unevenly is no win.
+- It needs the focus and an unlocked desktop. A run that lost the focus says so in `away`.
+- Above 1000 reports a second the injector itself takes a core: compare builds, not absolute numbers.
+
 ## Known limits
 
 - The window starts a fixed time after play begins, not at the same map time in every client (osu-rs has no seek used
