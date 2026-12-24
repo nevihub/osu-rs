@@ -303,7 +303,7 @@ impl Tree {
     pub fn quads_mut(&mut self, id: NodeId) -> &mut Vec<osu_render::UiQuad> {
         let n = &mut self.nodes[id.0 as usize];
         assert!(n.kind == Kind::Quads, "not a Quads node");
-        &mut n.quads
+        n.quads.get_or_insert_with(Box::default)
     }
 
     /// The sprite run a `Kind::Quads` leaf draws after its quads: many sprites that share their texture, colours and transform, as

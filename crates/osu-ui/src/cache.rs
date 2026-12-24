@@ -574,9 +574,8 @@ impl Tree {
     /// A leaf's record (and a text leaf's glyph quads, when the geometry changed) from fresh `DrawInfo` and `DrawColourInfo`.
     fn refresh_leaf(&mut self, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo, geometry: bool) {
         if self.nodes[id.0 as usize].kind == Kind::Text && geometry {
-            let mut parts = std::mem::take(&mut self.nodes[id.0 as usize].parts);
-            text_parts_into(&self.nodes[id.0 as usize].text.as_deref().expect("text state").characters, di, &mut parts);
-            self.nodes[id.0 as usize].parts = parts;
+            let text = self.nodes[id.0 as usize].text.as_deref_mut().expect("text state");
+            text_parts_into(&text.characters, di, &mut text.parts);
         }
         let mut approx = false;
         if self.nodes[id.0 as usize].kind == Kind::Triangles {
@@ -740,9 +739,10 @@ impl Tree {
                 }
             }
             if n.kind == Kind::Text {
+                let text = n.text.as_deref().expect("text state");
                 let mut parts = Vec::new();
-                text_parts_into(&n.text.as_deref().expect("text state").characters, &di, &mut parts);
-                if format!("{parts:?}") != format!("{:?}", n.parts) {
+                text_parts_into(&text.characters, &di, &mut parts);
+                if format!("{parts:?}") != format!("{:?}", text.parts) {
                     return Err(format!("node {id:?} {:?}: cached glyph quads differ", n.name));
                 }
             }

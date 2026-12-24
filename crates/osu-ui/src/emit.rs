@@ -606,7 +606,9 @@ fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut Emi
         }
         Rec::Text(t) => {
             stats.texts += 1;
-            sink.text(&tree.node(id).parts, t.colour, t.shadow, t.blend);
+            if let Some(text) = tree.node(id).text.as_deref() {
+                sink.text(&text.parts, t.colour, t.shadow, t.blend);
+            }
         }
         Rec::Path(r) => {
             if let Some(p) = tree.node(id).path.as_deref() {
@@ -636,7 +638,7 @@ fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut Emi
         }
         Rec::Progress(r) => {
             let node = tree.node(id);
-            if let Some(c) = node.circular {
+            if let Some(c) = node.circular.as_deref() {
                 stats.quads += 1;
                 let glow = node.progress_glow.as_deref().map(|g| ProgressGlowDraw {
                     texture: g.texture.image(),
@@ -648,9 +650,11 @@ fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut Emi
         }
         Rec::Quads => {
             let node = tree.node(id);
-            for q in &node.quads {
-                stats.quads += 1;
-                sink.quad(q);
+            if let Some(quads) = node.quads.as_deref() {
+                for q in quads {
+                    stats.quads += 1;
+                    sink.quad(q);
+                }
             }
             if let Some(run) = &node.sprite_run {
                 stats.quads += run.parts.len() as u32;

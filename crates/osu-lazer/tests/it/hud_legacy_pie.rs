@@ -61,7 +61,7 @@ fn ours_at(pie: &mut LegacySongProgress, tree: &mut Tree, t: f64) -> ([f64; 4], 
     } else {
         panic!("unexpected pie anchor {:?}", n.anchor);
     };
-    ([f64::from(v[0]), f64::from(v[1]), f64::from(v[2]), f64::from(v[3])], [f64::from(n.scale.x), f64::from(n.scale.y)], anchor.to_string(), n.circular.expect("CircularProgress").progress)
+    ([f64::from(v[0]), f64::from(v[1]), f64::from(v[2]), f64::from(v[3])], [f64::from(n.scale.x), f64::from(n.scale.y)], anchor.to_string(), n.circular.as_deref().expect("CircularProgress").progress)
 }
 
 fn build(tree: &mut Tree) -> LegacySongProgress {

@@ -636,6 +636,8 @@ pub struct TextState {
     pub line_base_height: Option<f32>,
     /// The laid out characters in local space (`SpriteText.characters`).
     pub characters: Vec<TextBuilderGlyph>,
+    /// The glyph quads in screen space (reused between frames).
+    pub(crate) parts: Vec<osu_render::SpriteTextPart>,
     /// The layout is stale: the next `Tree::update` (or `refresh`) lays the text out again.
     pub(crate) dirty: bool,
 }
@@ -664,6 +666,7 @@ impl Default for TextState {
             is_truncated: false,
             line_base_height: Some(0.0),
             characters: Vec::new(),
+            parts: Vec::new(),
             dirty: false,
         }
     }

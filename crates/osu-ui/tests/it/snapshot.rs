@@ -47,7 +47,7 @@ fn restore_returns_values_and_clears_transforms() {
     tree.update();
     assert_eq!(dump_of(&tree, top), before);
     assert_eq!(tree.node(b).lifetime_start, f64::MIN);
-    assert_eq!(tree.node(arc).circular.expect("arc").progress, 0.25);
+    assert_eq!(tree.node(arc).circular.as_deref().expect("arc").progress, 0.25);
 }
 
 #[test]

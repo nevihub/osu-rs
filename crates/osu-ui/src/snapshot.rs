@@ -80,7 +80,7 @@ impl Tree {
             edge_effect: n.edge_effect(),
             corner_radius: n.corner_radius,
             text: n.text.as_ref().map(|t| t.text.clone()),
-            circular: n.circular.map(|c| (c.progress, c.inner_radius)),
+            circular: n.circular.as_deref().map(|c| (c.progress, c.inner_radius)),
             transform_delay: n.transform_delay,
             last_update_transforms_time: n.last_update_transforms_time,
         });

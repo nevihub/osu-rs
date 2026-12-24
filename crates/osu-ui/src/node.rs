@@ -8,7 +8,7 @@ use crate::math::{v2, Anchor, Axes, FillMode, MarginPadding, RectF, Vec2};
 use crate::text::TextState;
 use crate::texture::Texture;
 use crate::transform::Tracker;
-use osu_render::{CompositeMasking, SpriteTextPart};
+use osu_render::CompositeMasking;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId(pub u32);
@@ -464,11 +464,11 @@ pub struct Node {
     /// A `Path`'s vertices and drawing parameters (`path.rs`).
     pub path: Option<Box<crate::path::PathState>>,
     /// The quads of a `Kind::Quads` leaf, in window pixels, put by its owner each frame.
-    pub quads: Vec<osu_render::UiQuad>,
+    pub quads: Option<Box<Vec<osu_render::UiQuad>>>,
     /// A run of sprites of a `Kind::Quads` leaf, drawn after its quads (`Tree::sprite_run_mut`).
     pub sprite_run: Option<Box<osu_render::UiSpriteRun>>,
     /// A `CircularProgress`'s arc (`Kind::CircularProgress`).
-    pub circular: Option<ProgressState>,
+    pub circular: Option<Box<ProgressState>>,
     /// The glow a `CircularProgress` draws behind its arc (see [`ProgressGlow`]).
     pub progress_glow: Option<Box<ProgressGlow>>,
     /// A `SegmentedGraph`'s segments (a childless container; `segmented.rs`).
@@ -497,8 +497,6 @@ pub struct Node {
     pub(crate) timed_children: u32,
     /// What a masking composite hands to `Scene::composite_masking_begin`, valid while the node's `INV_*` flags are clear.
     pub(crate) cmask: Option<Box<CompositeMasking>>,
-    /// The glyph quads of a `Kind::Text` node (reused between frames).
-    pub(crate) parts: Vec<SpriteTextPart>,
 }
 
 impl Node {
@@ -582,9 +580,9 @@ impl Node {
             grid_cell: false,
             triangles: None,
             path: None,
-            quads: Vec::new(),
+            quads: if kind == Kind::Quads { Some(Box::default()) } else { None },
             sprite_run: None,
-            circular: if kind == Kind::CircularProgress { Some(ProgressState::default()) } else { None },
+            circular: if kind == Kind::CircularProgress { Some(Box::default()) } else { None },
             progress_glow: None,
             segmented: None,
             text_flow: None,
@@ -599,7 +597,6 @@ impl Node {
             life_dirty: false,
             timed_children: 0,
             cmask: None,
-            parts: Vec::new(),
             proxy_of: None,
             proxied: false,
             masked_away: false,

@@ -425,7 +425,7 @@ fn add_ring_arc(tree: &mut Tree, parent: NodeId, name: &str, scale: Vec2) -> Rin
 /// lazer: ArgonSpinnerRingArc.Update
 fn update_ring_arc(tree: &mut Tree, a: &RingArc, f: &SpinnerFrame) {
     let elapsed = f.elapsed.abs() as f32 as f64;
-    let c = tree.node(a.fill).circular.expect("a CircularProgress");
+    let c = *tree.node(a.fill).circular.as_deref().expect("a CircularProgress");
     let progress = damp_continuously(c.progress, if f.progress >= 1.0 { RING_ARC_FILL_COMPLETE } else { RING_ARC_FILL } as f64, 40.0, elapsed) as f32;
     tree.set_progress(a.fill, progress as f64);
     let radius = damp_continuously(c.inner_radius as f64, if f.progress >= 1.0 { RING_ARC_RADIUS * 2.2 } else { RING_ARC_RADIUS } as f64, 40.0, elapsed) as f32;
@@ -479,7 +479,7 @@ fn update_progress_arc(tree: &mut Tree, a: &ProgressArc, f: &SpinnerFrame) {
     let alpha = tree.node(a.fill).alpha as f64;
     let target_alpha = if f.progress > 0.0 && f.progress < 1.0 { 1.0 } else { 0.0 };
     tree.set_alpha(a.fill, damp_continuously(alpha, target_alpha, 40.0, elapsed) as f32);
-    let progress = tree.node(a.fill).circular.expect("a CircularProgress").progress;
+    let progress = tree.node(a.fill).circular.as_deref().expect("a CircularProgress").progress;
     let target = if f.progress >= 1.0 { 0.0f32 } else { PROGRESS_ARC_FILL * f.progress };
     let progress = damp_continuously(progress, target as f64, 40.0, elapsed) as f32 as f64;
     tree.set_progress(a.fill, progress);
