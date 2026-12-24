@@ -109,8 +109,6 @@ pub struct SongRow {
     pub circle_size: f32,
     pub overall_difficulty: f32,
     pub drain_rate: f32,
-    /// Lazer: sha256 of the .osu file. Imported and stable: the .osu file name inside the set folder.
-    pub osu_ref: String,
     /// `None` for [`Rare::default`]: every row the library makes.
     pub rare: Option<Box<Rare>>,
 }
@@ -162,10 +160,34 @@ impl Default for SongRow {
             circle_size: 5.0,
             overall_difficulty: 5.0,
             drain_rate: 5.0,
-            osu_ref: String::new(),
             rare: None,
         }
     }
+}
+
+/// lazer: osu.Game/Beatmaps/BeatmapSetInfo.cs with its `BeatmapMetadata` (the set's; what the library lists and song select reads). The library and song select hold one `Arc` of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SongSet {
+    pub title: Text,
+    /// lazer: `BeatmapMetadata.TitleUnicode` (the original-language title) of the first osu!standard difficulty.
+    /// Empty when the source has none or it is the same text as `title`: display falls back to `title` then
+    /// (lazer `BeatmapMetadataInfoExtensions.GetDisplayTitleRomanisable`; STRONG, read in the source).
+    pub title_unicode: Text,
+    pub artist: Text,
+    /// lazer: `BeatmapMetadata.ArtistUnicode`; empty exactly as `title_unicode` is for `title`.
+    pub artist_unicode: Text,
+    pub creator: Text,
+    pub online_id: Option<u64>,
+    /// Lazer's `BeatmapSetInfo.DateAdded` as milliseconds since 1970; `None` for imported sets and older indexes.
+    pub date_added_ms: Option<i64>,
+    /// lazer: `BeatmapMetadata.Tags` of the first osu!standard difficulty (space separated); empty when unknown (an older index).
+    pub tags: Text,
+    /// lazer: `BeatmapMetadata.Source` (the song's origin: a game, a series); empty when unknown.
+    pub song_source: Text,
+    /// lazer: `BeatmapMetadata.UserTags` (assigned online; empty for a library that never saw them).
+    pub user_tags: Vec<String>,
+    /// Ratings that arrive later are kept by song select, not here.
+    pub difficulties: std::sync::Arc<[SongRow]>,
 }
 
 #[cfg(test)]

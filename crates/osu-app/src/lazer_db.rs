@@ -5,7 +5,7 @@
 //! Safety: lazer's data folder is only read, and only the keys the oracle reads are taken from `game.ini` (it also
 //! holds a login token, which is never read into memory beyond the line being skipped).
 
-use osu_skin::{SkinEntry, SkinFiles, SkinIndex};
+use osu_skin::{Skin, SkinEntry, SkinError, SkinFiles, SkinIndex};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -74,19 +74,70 @@ fn stamp_of(path: &Path) -> Stamp {
     (path.to_path_buf(), meta.as_ref().map_or(0, std::fs::Metadata::len), meta.and_then(|m| m.modified().ok()))
 }
 
-fn cached(path: &Path, build: impl FnOnce() -> Result<SkinIndex, String>) -> Result<Arc<SkinIndex>, String> {
-    static CACHE: Mutex<Option<(Stamp, Arc<SkinIndex>)>> = Mutex::new(None);
-    let stamp = stamp_of(path);
-    let mut slot = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((s, index)) = slot.as_ref()
-        && *s == stamp
-        && stamp.2.is_some()
-    {
-        return Ok(Arc::clone(index));
+/// The index read last. A play lets the file lists of the skins it does not draw go; they are read again when another skin is opened,
+/// or ahead of that when the settings panel opens.
+struct SkinCache(Mutex<Option<(Stamp, Arc<SkinIndex>)>>);
+
+static SKINS: SkinCache = SkinCache(Mutex::new(None));
+
+impl SkinCache {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(Stamp, Arc<SkinIndex>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    let index = Arc::new(build()?);
-    *slot = Some((stamp, Arc::clone(&index)));
-    Ok(index)
+
+    fn get(&self, path: &Path, build: impl FnOnce() -> Result<SkinIndex, String>) -> Result<Arc<SkinIndex>, String> {
+        let stamp = stamp_of(path);
+        let mut slot = self.slot();
+        if let Some((s, index)) = slot.as_ref()
+            && *s == stamp
+            && stamp.2.is_some()
+        {
+            return Ok(Arc::clone(index));
+        }
+        let index = Arc::new(build()?);
+        *slot = Some((stamp, Arc::clone(&index)));
+        Ok(index)
+    }
+
+    fn release(&self, keep: impl FnOnce(&SkinIndex) -> Option<String>) {
+        if let Some((_, index)) = self.slot().as_mut() {
+            let keep = keep(index);
+            Arc::make_mut(index).release_files(keep.as_deref());
+        }
+    }
+
+    /// Forgets an index with released lists, so that the next [`Self::get`] reads it whole. Whether it did.
+    fn forget_released(&self) -> bool {
+        self.slot().take_if(|(_, index)| index.has_released_files()).is_some()
+    }
+}
+
+/// A play has started: keeps only the file list of the skin whose id `keep` gives.
+pub(crate) fn release_skin_files(keep: impl FnOnce(&SkinIndex) -> Option<String>) {
+    SKINS.release(keep);
+}
+
+/// Reads the lists [`release_skin_files`] let go again (a copy and parse of the database), if it did.
+pub(crate) fn restore_skin_files() {
+    if SKINS.forget_released() {
+        let _ = skin_index();
+    }
+}
+
+/// Opens a skin of `index`, from the index read again when this one no longer has the skin's files.
+pub(crate) fn open_skin(index: &SkinIndex, entry: &SkinEntry) -> Result<Skin, String> {
+    open_with(index, entry, || {
+        SKINS.forget_released();
+        skin_index()
+    })
+}
+
+fn open_with(index: &SkinIndex, entry: &SkinEntry, whole: impl FnOnce() -> Result<Arc<SkinIndex>, String>) -> Result<Skin, String> {
+    match index.open_entry(entry) {
+        Err(SkinError::FilesReleased(_)) => whole()?.open(&entry.id),
+        opened => opened,
+    }
+    .map_err(|e| e.to_string())
 }
 
 /// The skin index of this PC's lazer: its database first, else `reference/library/skins.json`.
@@ -99,7 +150,7 @@ pub fn skin_index() -> Result<Arc<SkinIndex>, String> {
 pub fn skin_index_in(data_dir: Option<&Path>) -> Result<Arc<SkinIndex>, String> {
     let mut why = None;
     if let Some(dir) = data_dir.filter(|d| d.join("client.realm").is_file()) {
-        match cached(&dir.join("client.realm"), || osu_library::read_lazer_skins(dir).map(index_from_database).map_err(|e| e.to_string())) {
+        match SKINS.get(&dir.join("client.realm"), || osu_library::read_lazer_skins(dir).map(index_from_database).map_err(|e| e.to_string())) {
             Ok(index) => return Ok(index),
             Err(e) => {
                 crate::diag_warn!("skins: cannot read lazer's database ({e}); trying skins.json");
@@ -108,7 +159,7 @@ pub fn skin_index_in(data_dir: Option<&Path>) -> Result<Arc<SkinIndex>, String> 
         }
     }
     match crate::paths::skin_index() {
-        Ok(path) => cached(&path, || SkinIndex::load(&path).map_err(|e| e.to_string())),
+        Ok(path) => SKINS.get(&path, || SkinIndex::load(&path).map_err(|e| e.to_string())),
         // Neither a database nor `skins.json` exists: a PC without lazer, which still has lazer's three built-in skins.
         Err(_) if why.is_none() => Ok(Arc::new(builtin_index())),
         Err(e) => Err(format!("{}; {e}", why.unwrap_or_default())),
@@ -333,6 +384,10 @@ pub fn lazer_offsets_in(data_dir: Option<&Path>) -> (crate::offsets::LazerOffset
     };
     (offsets, note)
 }
+
+#[cfg(test)]
+#[path = "../tests/it/skin_release_tests.rs"]
+mod skin_release_tests;
 
 #[cfg(test)]
 mod tests {

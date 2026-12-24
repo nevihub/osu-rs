@@ -15,6 +15,7 @@ pub mod details_metadata;
 pub mod humanize;
 pub mod background;
 pub mod filter;
+mod index_slot;
 pub mod query_dates;
 pub mod grouping;
 pub mod footer;

@@ -4,7 +4,7 @@
 //! lazer: osu.Game/Beatmaps/BeatmapSetInfo.cs, BeatmapInfo.cs, BeatmapMetadata.cs (only the fields song select reads)
 
 use crate::text::preferred_text;
-use osu_core::Text;
+use osu_core::{SongSet, Text};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -64,30 +64,39 @@ pub struct CollectionInfo {
 /// One difficulty (`BeatmapInfo`): the library's own row.
 pub use osu_core::SongRow as DifficultyInfo;
 
-/// One set (`BeatmapSetInfo` with its `BeatmapMetadata`; the metadata is the set's, as in the library).
+/// One set (`BeatmapSetInfo`): the library's own [`SongSet`], read through this as if it were its own fields, and what only song select keeps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetInfo {
+    /// Shared with the library. Ratings that arrive later are in [`Carousel`](super::carousel::Carousel), not here.
+    pub info: Arc<SongSet>,
     /// A stable id that orders ties like `BeatmapSetInfo.ID` (a Guid in lazer; its compare is only the last tie-break).
     pub id: u64,
     /// Only sets owned by this client can be removed. Read-only libraries never opt in.
     pub can_delete: bool,
-    pub online_id: i32,
-    pub title: Text,
-    pub title_unicode: Text,
-    pub artist: Text,
-    pub artist_unicode: Text,
-    pub creator: Text,
-    pub source: Text,
-    pub tags: Text,
-    /// `BeatmapMetadata.UserTags` (online-assigned; empty offline)
-    pub user_tags: Vec<String>,
-    /// `DateAdded` (ms since 1970)
-    pub date_added_ms: i64,
-    pub date_ranked_ms: Option<i64>,
-    pub date_submitted_ms: Option<i64>,
     pub status: OnlineStatus,
-    /// Shared with the library. Ratings that arrive later are in [`Carousel`](super::carousel::Carousel), not here.
-    pub difficulties: Arc<[DifficultyInfo]>,
+    /// `None` when neither date is known: every set the library makes.
+    pub dates: Option<Box<OnlineDates>>,
+}
+
+/// `BeatmapSetInfo.DateRanked` and `DateSubmitted` (ms since 1970).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OnlineDates {
+    pub ranked_ms: Option<i64>,
+    pub submitted_ms: Option<i64>,
+}
+
+impl std::ops::Deref for SetInfo {
+    type Target = SongSet;
+    fn deref(&self) -> &SongSet {
+        &self.info
+    }
+}
+
+/// A change is this set's alone: the library's is copied first.
+impl std::ops::DerefMut for SetInfo {
+    fn deref_mut(&mut self) -> &mut SongSet {
+        Arc::make_mut(&mut self.info)
+    }
 }
 
 impl SetInfo {
@@ -112,25 +121,26 @@ impl SetInfo {
         self.difficulties = self.difficulties.iter().cloned().chain([row]).collect();
     }
 
+    /// `OnlineID`; `-1` when the set has none.
+    pub fn online(&self) -> i32 {
+        self.online_id.map_or(-1, |o| o as i32)
+    }
+
+    /// `DateAdded` (ms since 1970), 0 when unknown.
+    pub fn date_added(&self) -> i64 {
+        self.date_added_ms.unwrap_or(0)
+    }
+
+    pub fn dates(&self) -> OnlineDates {
+        self.dates.as_deref().copied().unwrap_or_default()
+    }
+
+    pub fn of(id: u64, info: Arc<SongSet>) -> SetInfo {
+        SetInfo { info, id, can_delete: false, status: OnlineStatus::None, dates: None }
+    }
+
     pub fn new(id: u64, title: impl Into<Text>, artist: impl Into<Text>, creator: impl Into<Text>) -> SetInfo {
-        SetInfo {
-            id,
-            can_delete: false,
-            online_id: -1,
-            title: title.into(),
-            title_unicode: Text::default(),
-            artist: artist.into(),
-            artist_unicode: Text::default(),
-            creator: creator.into(),
-            source: Text::default(),
-            tags: Text::default(),
-            user_tags: Vec::new(),
-            date_added_ms: 0,
-            date_ranked_ms: None,
-            date_submitted_ms: None,
-            status: OnlineStatus::None,
-            difficulties: Arc::default(),
-        }
+        Self::of(id, Arc::new(SongSet { title: title.into(), artist: artist.into(), creator: creator.into(), ..Default::default() }))
     }
 }
 

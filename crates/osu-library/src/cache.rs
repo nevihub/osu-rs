@@ -5,9 +5,10 @@
 //! ignored and rewritten after the load; writing is best effort (a read-only disk only costs the speed-up).
 
 use crate::lazer::Loaded;
-use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, SetFiles, Source, ThemedSet};
-use osu_core::Text;
+use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, OsuFiles, SetFiles, Source, ThemedSet};
+use osu_core::{SongSet, Text};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSLIB\0";
@@ -135,10 +136,18 @@ impl Out {
     }
 }
 
-/// One difficulty as the caches store it, shared by all three layouts. The lazer cache (`full`) also keeps the
+/// The difficulties of a set and their `.osu` files as the caches store them, shared by all three layouts.
+/// The lazer cache (`full`) also keeps the
 /// star rating and last-played time; the stable and imported caches never have them, so they store neither and
 /// those read back as `None`. The field order is each cache's existing wire format: do not reorder.
-pub(crate) fn encode_diff(o: &mut Out, d: &Difficulty, full: bool) {
+pub(crate) fn encode_diffs(o: &mut Out, rows: &[Difficulty], files: &OsuFiles, full: bool) {
+    o.u32(rows.len() as u32);
+    for (d, file) in rows.iter().zip(files.iter()) {
+        encode_diff(o, d, file, full);
+    }
+}
+
+fn encode_diff(o: &mut Out, d: &Difficulty, file: &str, full: bool) {
     o.str(&d.name);
     o.str(&d.audio_file);
     o.str(&d.background_file);
@@ -156,13 +165,20 @@ pub(crate) fn encode_diff(o: &mut Out, d: &Difficulty, full: bool) {
     o.f32(d.circle_size);
     o.f32(d.overall_difficulty);
     o.f32(d.drain_rate);
-    o.str(&d.osu_ref);
+    o.str(file);
 }
 
-/// The difficulties of a set ([`encode_diff`]) read back. They mostly name one song and one background: those share their text.
-pub(crate) fn decode_diffs(i: &mut In<'_>, full: bool) -> Option<Vec<Difficulty>> {
+/// What [`encode_diffs`] wrote. The difficulties mostly name one song and one background: those share their text.
+pub(crate) fn decode_diffs(i: &mut In<'_>, full: bool) -> Option<(Arc<[Difficulty]>, OsuFiles)> {
     let (mut audio, mut background) = (Text::default(), Text::default());
-    many(i, 30, |i| decode_diff(i, full, &mut audio, &mut background))
+    // (room for most sets, then kept at its exact size: a big library decodes tens of thousands of these)
+    let mut files = Out(Vec::with_capacity(1024));
+    let rows = many(i, 30, |i| {
+        let row = decode_diff(i, full, &mut audio, &mut background)?;
+        files.str(i.text()?);
+        Some(row)
+    })?;
+    Some((rows.into(), OsuFiles(files.0.as_slice().into())))
 }
 
 fn decode_diff(i: &mut In<'_>, full: bool, audio: &mut Text, background: &mut Text) -> Option<Difficulty> {
@@ -180,7 +196,6 @@ fn decode_diff(i: &mut In<'_>, full: bool, audio: &mut Text, background: &mut Te
         circle_size: i.f32()?,
         overall_difficulty: i.f32()?,
         drain_rate: i.f32()?,
-        osu_ref: i.str()?,
         rare: None,
     })
 }
@@ -203,10 +218,7 @@ fn encode_set(o: &mut Out, s: &BeatmapSet) -> Option<()> {
     }
     let SetFiles::Lazer(files) = &s.files else { return None };
     o.str(files.blob());
-    o.u32(s.difficulties.len() as u32);
-    for d in s.difficulties.iter() {
-        encode_diff(o, d, true);
-    }
+    encode_diffs(o, &s.difficulties, &s.osu_files, true);
     Some(())
 }
 
@@ -373,22 +385,9 @@ fn decode_set(i: &mut In<'_>) -> Option<BeatmapSet> {
     if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
         return None;
     }
-    let difficulties = decode_diffs(i, true)?.into();
-    Some(BeatmapSet {
-        title,
-        title_unicode,
-        artist,
-        artist_unicode,
-        creator,
-        online_id,
-        date_added_ms,
-        source: Source::Lazer,
-        tags,
-        song_source,
-        user_tags,
-        difficulties,
-        files: SetFiles::Lazer(LazerFiles::from_blob(blob)),
-    })
+    let (difficulties, osu_files) = decode_diffs(i, true)?;
+    let info = SongSet { title, title_unicode, artist, artist_unicode, creator, online_id, date_added_ms, tags, song_source, user_tags, difficulties };
+    Some(BeatmapSet { info: info.into(), source: Source::Lazer, files: SetFiles::Lazer(LazerFiles::from_blob(blob)), osu_files })
 }
 
 fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {

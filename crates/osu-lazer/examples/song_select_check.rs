@@ -71,7 +71,7 @@ pub fn oracle_sets() -> Vec<SetInfo> {
         {
             let mut s = set(1, "Dohna Dohna no Uta (Game Ver.)", "Tsukino", "Riana", vec![diff("GoldenMine's Hard", dohna, 4.0, 8.0, 5.0, 6.0)]);
             // the metadata of reference/maps/linear.osu (the details area's Details tab shows them)
-            s.source = "ドーナドーナ いっしょにわるいことをしよう".into();
+            s.song_source = "ドーナドーナ いっしょにわるいことをしよう".into();
             s.tags = "dona Issho ni Warui Koto o Shiyou アリスソフト alicesoft vn visual novel eroge japanese video game size pop jpop j-pop アリスサウンドアルバム Vol.33 alice sound album chocomochi goldenmine KuBsNia_ZhoYL_ kuse interlude- lude hoto cocoa heilia buckfro i_love_jrszz i love jrszz 水夏える minatsu eru muse dash".into();
             s
         },

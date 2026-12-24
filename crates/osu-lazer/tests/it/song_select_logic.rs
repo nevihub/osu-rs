@@ -156,7 +156,7 @@ fn search_matches_difficulty_names_metadata_and_tags() {
 fn search_matches_the_tags_the_source_and_the_user_tags() {
     let mut sets = sample();
     sets[0].tags = "vocaloid jpop".into();
-    sets[1].source = "Rhythm Game Two".into();
+    sets[1].song_source = "Rhythm Game Two".into();
     sets[2].user_tags = vec!["speed".into(), "farm".into()];
     let mut c = carousel(sets);
     let mut f = |text: &str| {

@@ -18,6 +18,7 @@
 use super::criteria::{FilterCriteria, GroupMode, SortMode};
 use super::data::SetInfo;
 use super::filter::{check_criteria_match, compare_beatmaps, compare_difficulty, should_group_beatmaps_together, Bits, SearchIndex};
+use super::index_slot::IndexSlot;
 use crate::scroll_drag::{DragScroll, DragTracker, ScrollCmd};
 use super::grouping::{compare_defs, define_group, GroupContext, GroupDef, ScoreRank, NO_GROUP};
 use std::cmp::Ordering;
@@ -283,7 +284,7 @@ pub struct Carousel {
     /// `BeatmapInfo.StarRating` per difficulty (flat, as `flat_base`): the rows' own, then what the background rater finds. The rows are the
     /// library's too and stay as they are.
     stars: Vec<f64>,
-    index: SearchIndex,
+    index: IndexSlot,
     /// difficulties of the ruleset that are not hidden (bits as in `SearchIndex::term_bits`)
     eligible: Bits,
     /// `criteria.Ruleset` (osu!standard)
@@ -375,7 +376,7 @@ impl Carousel {
     /// lazer: BeatmapCarousel.cs NextRandom draws with RNG.Next(count). A separate
     /// stream keeps the picks independent of visual effects and reproducible from a seed.
     pub fn with_seed(sets: Vec<SetInfo>, seed: i32) -> Carousel {
-        let index = SearchIndex::new(&sets);
+        let index = IndexSlot::new(&sets);
         let n = sets.len();
         let mut flat_base = Vec::with_capacity(n + 1);
         let mut total = 0u32;
@@ -530,6 +531,21 @@ impl Carousel {
         self.items.len()
     }
 
+    /// A play has the window: nobody searches until the menu is back, so the search index goes (see `rebuild_index`).
+    pub fn release_index(&mut self) {
+        self.index.release();
+    }
+
+    /// The menu is back: a released search index is made again on a thread. A filter that comes first waits for it.
+    pub fn rebuild_index(&mut self) {
+        self.index.rebuild(&self.sets);
+    }
+
+    /// Whether the search index is in memory or on its way.
+    pub fn has_index(&self) -> bool {
+        self.index.wanted()
+    }
+
     /// The size of the carousel (`DrawHeight`) and its bleed (`BleedTop`, `BleedBottom`).
     pub fn set_geometry(&mut self, draw_height: f32, bleed_top: f32, bleed_bottom: f32) {
         if draw_height != self.draw_height {
@@ -633,12 +649,14 @@ impl Carousel {
         // The search terms are matched for all difficulties at once (cached per term); a scoped set and the numeric id fallback of a
         // single number term need the per-difficulty check of lazer's code.
         let fast = criteria.selected_beatmap_set.is_none() && criteria.search_number.is_none();
-        let mut bits: Bits = if fast { self.index.terms_bits(&criteria.search_terms) } else { vec![u64::MAX; self.eligible.len()] };
+        // Without a term every difficulty is a candidate, and a list back from a play need not wait for the index.
+        let mut bits: Bits = if fast && !criteria.search_terms.is_empty() { self.index.get(&self.sets).terms_bits(&criteria.search_terms) } else { vec![u64::MAX; self.eligible.len()] };
         // hidden beatmaps and other rulesets are skipped (BeatmapCarouselFilterMatching)
         if fast {
             bits.iter_mut().zip(&self.eligible).for_each(|(a, e)| *a &= *e);
         }
         if !fast || criteria.has_non_term_filters() {
+            let index = &*self.index.get(&self.sets);
             for si in 0..self.sets.len() {
                 let base = self.flat_base[si] as usize;
                 for di in 0..self.sets[si].difficulties.len() {
@@ -646,7 +664,7 @@ impl Carousel {
                     if !SearchIndex::has(&bits, flat) {
                         continue;
                     }
-                    let ok = (fast || !self.sets[si].difficulties[di].rare().hidden) && check_criteria_match(&self.index, &self.sets, si, di, self.stars[flat], criteria, ruleset, fast);
+                    let ok = (fast || !self.sets[si].difficulties[di].rare().hidden) && check_criteria_match(index, &self.sets, si, di, self.stars[flat], criteria, ruleset, fast);
                     if !ok {
                         bits[flat >> 6] &= !(1 << (flat & 63));
                     }
@@ -1698,8 +1716,8 @@ mod tests {
 
     fn make_set(id: u64, title: &str, artist: &str, creator: &str, source: &str, date_added_ms: i64, difficulties: Vec<DifficultyInfo>) -> SetInfo {
         let mut s = SetInfo::new(id, title, artist, creator);
-        s.source = source.into();
-        s.date_added_ms = date_added_ms;
+        s.song_source = source.into();
+        s.date_added_ms = Some(date_added_ms);
         s.difficulties = difficulties.into();
         s
     }

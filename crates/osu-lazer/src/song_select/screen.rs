@@ -169,7 +169,7 @@ fn panel_set_menu_entries(set: &SetInfo, expanded: bool, collections: &[super::d
         items.push(MenuEntry::new("Expand", Highlighted, true));
         items.push(MenuEntry::spacer());
     }
-    if set.online_id > 0 {
+    if set.online() > 0 {
         items.push(MenuEntry::new("Details...", Standard, true));
         items.push(MenuEntry::new("Copy link", Standard, true));
         items.push(MenuEntry::spacer());
@@ -602,12 +602,12 @@ impl SongSelectScreen {
             let (c, sl, sp) = counts.unwrap_or_else(|| (self.object_counts)(s, d));
             self.details.queue_metadata(super::details_metadata::MetadataData {
                 creator: set.creator.to_string(),
-                source: set.source.to_string(),
+                source: set.song_source.to_string(),
                 tags: set.tags.to_string(),
                 user_tags: set.user_tags.clone(),
-                submitted_ms: set.date_submitted_ms,
-                ranked_ms: set.date_ranked_ms,
-                online_id: set.online_id,
+                submitted_ms: set.dates().submitted_ms,
+                ranked_ms: set.dates().ranked_ms,
+                online_id: set.online(),
             });
             let mut data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp, self.prefer_unicode);
             data.stars = self.model.shown_stars(s, d);

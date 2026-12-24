@@ -7,9 +7,9 @@
 //! changed (saving a `.osu` in place does not change its folder's time on NTFS), and is meant to run on a
 //! background thread.
 
-use crate::cache::{In, Out, checked_body, decode_diffs, encode_diff, many, mtime_ns};
-use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
-use osu_core::Text;
+use crate::cache::{In, Out, checked_body, decode_diffs, encode_diffs, many, mtime_ns};
+use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, OsuFiles, SetFiles, Source};
+use osu_core::{SongSet, Text};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -37,19 +37,22 @@ pub(crate) struct FolderRec {
     pub mtime_ns: u64,
     /// Size and modified time of each `.osu` file read, in file-name order.
     pub osu_stamps: Vec<OsuStamp>,
-    pub title: Text,
-    /// `[Metadata] TitleUnicode:` of the first osu!standard difficulty, normalized as in `osu_header`
-    /// (empty when absent or the same text as `title`).
-    pub title_unicode: Text,
-    pub artist: Text,
-    /// `[Metadata] ArtistUnicode:`, normalized against `artist` as `title_unicode` against `title`.
-    pub artist_unicode: Text,
-    pub creator: Text,
-    pub tags: Text,
-    pub song_source: Text,
-    pub online_id: Option<u64>,
-    /// osu!standard difficulties only (empty for a folder without any); `osu_ref` is the `.osu` file name.
-    pub diffs: Vec<Difficulty>,
+    /// osu!standard difficulties only (none for a folder without any).
+    pub info: SongSet,
+    pub osu_files: OsuFiles,
+}
+
+impl FolderRec {
+    /// Drops the difficulties `keep` refuses.
+    pub fn retain(&mut self, mut keep: impl FnMut(&Difficulty) -> bool) {
+        let rows = &self.info.difficulties;
+        let refused: Vec<usize> = (0..rows.len()).filter(|&i| !keep(&rows[i])).collect();
+        if !refused.is_empty() {
+            let kept = |i: &usize| !refused.contains(i);
+            self.osu_files = self.osu_files.iter().enumerate().filter(|(i, _)| kept(i)).map(|(_, f)| f).collect();
+            self.info.difficulties = rows.iter().enumerate().filter(|(i, _)| kept(i)).map(|(_, d)| d.clone()).collect();
+        }
+    }
 }
 
 /// What a [`refresh_stable_cache`] did.
@@ -123,43 +126,22 @@ pub fn stable_cache_file(cache_dir: &Path) -> PathBuf {
 /// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
 fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: &[OsuStamp]) -> FolderRec {
     let dir = songs.join(name);
-    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), title: Text::default(), title_unicode: Text::default(), artist: Text::default(), artist_unicode: Text::default(), creator: Text::default(), tags: Text::default(), song_source: Text::default(), online_id: None, diffs: Vec::new() };
-    rec.osu_stamps.extend_from_slice(files);
+    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: files.to_vec(), info: SongSet::default(), osu_files: OsuFiles::default() };
+    let (mut rows, mut kept) = (Vec::new(), Vec::new());
     for stamp in files {
-        let f = stamp.name.clone();
-        let Ok(Some(bytes)) = crate::import::read_capped(&dir.join(&f), crate::import::MAX_OSU_BYTES) else { continue };
+        let Ok(Some(bytes)) = crate::import::read_capped(&dir.join(&stamp.name), crate::import::MAX_OSU_BYTES) else { continue };
         let h = osu_header::parse(&bytes);
         if h.mode != 0 {
             continue;
         }
-        if rec.diffs.is_empty() {
-            rec.title = h.title.into();
-            rec.title_unicode = h.title_unicode.into();
-            rec.artist = h.artist.into();
-            rec.artist_unicode = h.artist_unicode.into();
-            rec.creator = h.creator.into();
-            rec.tags = h.tags.into();
-            rec.song_source = h.song_source.into();
-            rec.online_id = h.set_id;
+        if rows.is_empty() {
+            rec.info = h.info();
         }
-        rec.diffs.push(Difficulty {
-            name: h.version.into(),
-            audio_file: h.audio.into(),
-            background_file: h.background.into(),
-            length_ms: h.length_ms,
-            bpm: h.bpm,
-            star_rating: None,
-            md5: Some(format!("{:x}", md5::compute(&bytes)).into()),
-            last_played_ms: None,
-            preview_time_ms: h.preview_time_ms,
-            approach_rate: h.approach_rate,
-            circle_size: h.circle_size,
-            overall_difficulty: h.overall_difficulty,
-            drain_rate: h.drain_rate,
-            osu_ref: f,
-            rare: None,
-        });
+        rows.push(h.row(&bytes));
+        kept.push(&stamp.name);
     }
+    rec.info.difficulties = rows.into();
+    rec.osu_files = kept.into_iter().collect();
     rec
 }
 
@@ -306,24 +288,17 @@ pub(crate) fn load_cached(songs: &Path, cache_dir: &Path) -> Option<Vec<FolderRe
 
 /// The folder as a set; `None` when it has no osu!standard difficulty.
 pub(crate) fn to_set(songs: &Path, r: FolderRec) -> Option<BeatmapSet> {
-    if r.diffs.is_empty() {
+    if r.info.difficulties.is_empty() {
         return None;
     }
-    Some(BeatmapSet {
-        title: r.title,
-        title_unicode: r.title_unicode,
-        artist: r.artist,
-        artist_unicode: r.artist_unicode,
-        creator: r.creator,
-        online_id: r.online_id,
-        date_added_ms: None,
-        source: Source::Stable,
-        tags: r.tags,
-        song_source: r.song_source,
-        user_tags: Vec::new(),
-        difficulties: r.diffs.into(),
-        files: SetFiles::Folder(songs.join(&r.name)),
-    })
+    Some(BeatmapSet { info: r.info.into(), source: Source::Stable, files: SetFiles::Folder(songs.join(&r.name)), osu_files: r.osu_files })
+}
+
+/// A scanned set as the stable and imported caches store it.
+pub(crate) fn encode_info(o: &mut Out, s: &SongSet, files: &OsuFiles) {
+    o.strs(&[&s.title, &s.title_unicode, &s.artist, &s.artist_unicode, &s.creator, &s.tags, &s.song_source]);
+    o.opt(s.online_id, Out::u64);
+    encode_diffs(o, &s.difficulties, files, false);
 }
 
 fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
@@ -335,12 +310,7 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
     for r in recs {
         o.str(&r.name);
         o.u64(r.mtime_ns);
-        o.strs(&[&r.title, &r.title_unicode, &r.artist, &r.artist_unicode, &r.creator, &r.tags, &r.song_source]);
-        o.opt(r.online_id, Out::u64);
-        o.u32(r.diffs.len() as u32);
-        for d in &r.diffs {
-            encode_diff(&mut o, d, false);
-        }
+        encode_info(&mut o, &r.info, &r.osu_files);
         o.u32(r.osu_stamps.len() as u32);
         for s in &r.osu_stamps {
             o.str(&s.name);
@@ -369,7 +339,7 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
             [title, Text::default(), artist, Text::default(), creator, tags, source]
         } else { i.strs()? };
         let online_id = i.opt(|i| i.u64())?;
-        let diffs = decode_diffs(&mut *i, false)?;
+        let (difficulties, osu_files) = decode_diffs(i, false)?;
         // One loop for both paths: without stamps the name bytes are consumed without validating or allocating.
         let ns = i.count(20)?;
         let mut osu_stamps = Vec::with_capacity(if with_stamps { ns } else { 0 });
@@ -381,7 +351,7 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
                 osu_stamps.push(OsuStamp { name: std::str::from_utf8(name).ok()?.to_owned(), len, mtime_ns });
             }
         }
-        Some(FolderRec { name, mtime_ns, osu_stamps, title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, diffs })
+        Some(FolderRec { name, mtime_ns, osu_stamps, info: SongSet { title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, difficulties, ..Default::default() }, osu_files })
     })?;
     (i.at == i.b.len()).then_some(recs)
 }
@@ -401,8 +371,8 @@ fn version_four_is_visible_while_the_unicode_refresh_runs() {
     o.u32(0);
     let bytes = o.finish(END);
     let recs = decode(&bytes, songs, false).unwrap();
-    assert_eq!(recs[0].artist, "Artist");
-    assert_eq!(recs[0].title, "Short");
+    assert_eq!(recs[0].info.artist, "Artist");
+    assert_eq!(recs[0].info.title, "Short");
     assert!(decode(&bytes, songs, true).is_none());
     assert!(decode(&bytes, Path::new("Other"), false).is_none());
 }

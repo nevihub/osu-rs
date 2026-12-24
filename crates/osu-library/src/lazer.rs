@@ -1,10 +1,12 @@
 //! Reads `reference/library/index.json` (shape: tools/lazer-oracle/README.md).
 
 use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, LibraryError, SetFiles, Source};
+use osu_core::SongSet;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 struct Index {
@@ -126,38 +128,40 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
         .sets
         .into_iter()
         .map(|s| BeatmapSet {
-            title_unicode: crate::distinct_unicode(s.title_unicode, &s.title).into(),
-            title: s.title.into(),
-            artist_unicode: crate::distinct_unicode(s.artist_unicode, &s.artist).into(),
-            artist: s.artist.into(),
-            creator: s.creator.into(),
-            online_id: s.online_id,
-            date_added_ms: s.date_added_ms,
+            osu_files: s.difficulties.iter().map(|d| &d.osu_sha256).collect(),
+            info: Arc::new(SongSet {
+                title_unicode: crate::distinct_unicode(s.title_unicode, &s.title).into(),
+                title: s.title.into(),
+                artist_unicode: crate::distinct_unicode(s.artist_unicode, &s.artist).into(),
+                artist: s.artist.into(),
+                creator: s.creator.into(),
+                online_id: s.online_id,
+                date_added_ms: s.date_added_ms,
+                tags: s.tags.into(),
+                song_source: s.song_source.into(),
+                user_tags: s.user_tags,
+                difficulties: s
+                    .difficulties
+                    .into_iter()
+                    .map(|d| Difficulty {
+                        name: d.difficulty_name.into(),
+                        audio_file: d.audio_file.into(),
+                        background_file: d.background_file.into(),
+                        length_ms: d.length_ms,
+                        bpm: d.bpm,
+                        star_rating: d.star_rating,
+                        md5: Some(d.md5.into()),
+                        last_played_ms: d.last_played_ms,
+                        preview_time_ms: d.preview_time_ms,
+                        approach_rate: d.approach_rate,
+                        circle_size: d.circle_size,
+                        overall_difficulty: d.overall_difficulty,
+                        drain_rate: d.drain_rate,
+                        rare: None,
+                    })
+                    .collect(),
+            }),
             source: Source::Lazer,
-            tags: s.tags.into(),
-            song_source: s.song_source.into(),
-            user_tags: s.user_tags,
-            difficulties: s
-                .difficulties
-                .into_iter()
-                .map(|d| Difficulty {
-                    name: d.difficulty_name.into(),
-                    audio_file: d.audio_file.into(),
-                    background_file: d.background_file.into(),
-                    length_ms: d.length_ms,
-                    bpm: d.bpm,
-                    star_rating: d.star_rating,
-                    md5: Some(d.md5.into()),
-                    last_played_ms: d.last_played_ms,
-                    preview_time_ms: d.preview_time_ms,
-                    approach_rate: d.approach_rate,
-                    circle_size: d.circle_size,
-                    overall_difficulty: d.overall_difficulty,
-                    drain_rate: d.drain_rate,
-                    osu_ref: d.osu_sha256,
-                    rare: None,
-                })
-                .collect(),
             files: SetFiles::Lazer(s.files),
         })
         .collect();

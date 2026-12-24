@@ -43,7 +43,7 @@ fn diff(name: &str, stars: f64, bg: &str, online: i32) -> DifficultyInfo {
 
 fn panel_bg_set(two: bool) -> SetInfo {
     let mut s = SetInfo::new(2, "Panel Bg Test", "Oracle Artist", "osu-rs");
-    s.online_id = 999001;
+    s.online_id = Some(999001);
     s.difficulties = vec![diff("Normal", 3.40, "panel-bg.png", 999001)].into();
     if two {
         s.push(diff("Hard", 3.53, "panel-bg.png", 999002));
@@ -53,7 +53,7 @@ fn panel_bg_set(two: bool) -> SetInfo {
 
 fn snd_vol_set() -> SetInfo {
     let mut s = SetInfo::new(1, "bruh bruh bruh", "bruh", "mrekk");
-    s.online_id = 1228843;
+    s.online_id = Some(1228843);
     s.difficulties = vec![DifficultyInfo { name: "pewdekz' EARPHONE WARNING (IM NOT JOKING)".into(), star_rating: Some(0.80), length_ms: 1_000.0, bpm: 10_000.0, rare: Some(Box::new(osu_core::Rare { online_id: 2556517, ..Default::default() })), ..DifficultyInfo::default() }].into();
     s
 }

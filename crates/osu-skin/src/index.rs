@@ -20,6 +20,8 @@ pub enum SkinFiles {
     Packed { blob: Arc<Vec<u8>>, start: usize, end: usize, count: usize },
     /// `count` items of (u32 length, name bytes, the 32 bytes of the sha256), see [`SkinFiles::compact`].
     Compact { blob: Box<[u8]>, count: usize },
+    /// Let go by [`SkinIndex::release_files`]: the skin has files, and the index must be read again to open it.
+    Released,
 }
 
 impl Default for SkinFiles {
@@ -58,6 +60,7 @@ impl SkinFiles {
         match self {
             SkinFiles::Owned(v) => v.len(),
             SkinFiles::Packed { count, .. } | SkinFiles::Compact { count, .. } => *count,
+            SkinFiles::Released => 0,
         }
     }
 
@@ -70,6 +73,7 @@ impl SkinFiles {
             SkinFiles::Owned(v) => SkinFilesIter::Owned(v.iter()),
             SkinFiles::Packed { blob, start, end, count } => SkinFilesIter::Packed { rest: &blob[*start..*end], left: *count },
             SkinFiles::Compact { blob, count } => SkinFilesIter::Compact { rest: blob, left: *count },
+            SkinFiles::Released => SkinFilesIter::Owned([].iter()),
         }
     }
 }
@@ -205,7 +209,7 @@ impl SkinEntry {
 }
 
 /// The skin index: every skin, the selected one, and lazer's gameplay settings.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SkinIndex {
     pub lazer_version: String,
     /// lazer's file store root: a file with hash `h` is at `<files_root>/<h[0]>/<h[0..2]>/<h>`.
@@ -311,7 +315,32 @@ impl SkinIndex {
         self.open_entry(entry)
     }
 
+    /// Lets the file lists go of every skin but `keep`'s (an id): a few hundred skins have about 100 000 files, and a play needs one
+    /// skin's. The skins stay listed; opening one without its list is [`SkinError::FilesReleased`].
+    pub fn release_files(&mut self, keep: Option<&str>) {
+        for s in &mut self.skins {
+            if matches!(s.files, SkinFiles::Packed { count: 0, .. }) {
+                // An empty packed entry still owns the shared cache blob's Arc.
+                s.files = SkinFiles::default();
+            } else if !s.files.is_empty() {
+                s.files = if keep == Some(s.id.as_str()) {
+                    // (a list that points into the cache's bytes would keep them all)
+                    SkinFiles::compact(s.files.iter().map(|(name, hash)| (name.to_string(), hash.into_owned())).collect())
+                } else {
+                    SkinFiles::Released
+                };
+            }
+        }
+    }
+
+    pub fn has_released_files(&self) -> bool {
+        self.skins.iter().any(|s| matches!(s.files, SkinFiles::Released))
+    }
+
     pub fn open_entry(&self, entry: &SkinEntry) -> Result<Skin, SkinError> {
+        if matches!(entry.files, SkinFiles::Released) {
+            return Err(SkinError::FilesReleased(entry.name.clone()));
+        }
         if !entry.is_file_skin() {
             return Err(SkinError::NotAFileSkin { name: entry.name.clone(), class: entry.class.clone() });
         }

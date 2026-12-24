@@ -42,7 +42,7 @@ pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_f
 pub use stable_collections::{merge_stable_collections, parse_stable_collections, read_stable_collections, StableCollection};
 
 pub use osu_core::SongRow as Difficulty;
-use osu_core::{Md5, Text};
+use osu_core::{Md5, SongSet};
 use std::sync::{Arc, OnceLock};
 use std::path::{Path, PathBuf};
 
@@ -67,31 +67,41 @@ pub enum Source {
     Stable,
 }
 
+/// A listed set. What it shows is [`SongSet`], read through this as if it were its own fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeatmapSet {
-    pub title: Text,
-    /// lazer: `BeatmapMetadata.TitleUnicode` (the original-language title) of the first osu!standard difficulty.
-    /// Empty when the source has none or it is the same text as `title`: display falls back to `title` then
-    /// (lazer `BeatmapMetadataInfoExtensions.GetDisplayTitleRomanisable`; STRONG, read in the source), and an
-    /// empty string costs no second copy of the romanised text for the maps that have no distinct original.
-    pub title_unicode: Text,
-    pub artist: Text,
-    /// lazer: `BeatmapMetadata.ArtistUnicode`; empty exactly as `title_unicode` is for `title`.
-    pub artist_unicode: Text,
-    pub creator: Text,
-    pub online_id: Option<u64>,
-    /// Lazer's `BeatmapSetInfo.DateAdded` as milliseconds since 1970; `None` for imported sets and older indexes.
-    pub date_added_ms: Option<i64>,
+    /// Shared with song select.
+    pub info: Arc<SongSet>,
     pub source: Source,
-    /// lazer: `BeatmapMetadata.Tags` of the first osu!standard difficulty (space separated); empty when unknown (an older index).
-    pub tags: Text,
-    /// lazer: `BeatmapMetadata.Source` (the song's origin: a game, a series); empty when unknown.
-    pub song_source: Text,
-    /// lazer: `BeatmapMetadata.UserTags` (assigned online; empty for a library that never saw them).
-    pub user_tags: Vec<String>,
-    /// Shared with song select, which shows these rows.
-    pub difficulties: Arc<[Difficulty]>,
     pub(crate) files: SetFiles,
+    pub(crate) osu_files: OsuFiles,
+}
+
+impl std::ops::Deref for BeatmapSet {
+    type Target = SongSet;
+    fn deref(&self) -> &SongSet {
+        &self.info
+    }
+}
+
+/// The `.osu` file of each difficulty of a set in one allocation, as (u32 length, bytes): they are only looked at when a map is read.
+/// Lazer: the sha256 of the file. Imported and stable: its name inside the set folder.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct OsuFiles(Box<[u8]>);
+
+impl<S: AsRef<str>> FromIterator<S> for OsuFiles {
+    fn from_iter<I: IntoIterator<Item = S>>(names: I) -> Self {
+        let mut block = cache::Out(Vec::new());
+        names.into_iter().for_each(|n| block.str(n.as_ref()));
+        Self(block.0.into())
+    }
+}
+
+impl OsuFiles {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
+        let mut block = cache::In { b: &self.0, at: 0 };
+        std::iter::from_fn(move || block.text())
+    }
 }
 
 /// An original-language title/artist for storage on a set: empty when it is absent or the same text as the
@@ -344,7 +354,7 @@ impl Library {
                 .filter_map(|d| d.md5.as_ref()?.key())
                 .collect();
             for mut r in recs {
-                r.diffs.retain(|d| d.md5.as_ref().and_then(Md5::key).is_none_or(|k| seen.insert(k)));
+                r.retain(|d| d.md5.as_ref().and_then(Md5::key).is_none_or(|k| seen.insert(k)));
                 if let Some(set) = stable::to_set(songs, r) {
                     sets.push(set);
                     stable_sets += 1;
@@ -526,10 +536,15 @@ impl Library {
 
     /// The backing file, for callers that also need to inspect its metadata.
     pub fn osu_path(&self, d: DifficultyRef) -> Result<PathBuf, LibraryError> {
-        let (set, diff) = self.difficulty(d).ok_or(LibraryError::BadId)?;
+        let (set, _) = self.difficulty(d).ok_or(LibraryError::BadId)?;
+        self.osu_file(set, set.osu_files.iter().nth(d.index).ok_or(LibraryError::BadId)?)
+    }
+
+    /// Where `file`, one of the set's [`OsuFiles`], is.
+    pub(crate) fn osu_file(&self, set: &BeatmapSet, file: &str) -> Result<PathBuf, LibraryError> {
         match &set.files {
-            SetFiles::Lazer(_) => lazer::hash_path(self.lazer_root.as_deref().ok_or(LibraryError::BadId)?, &diff.osu_ref),
-            SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => Ok(dir.join(&diff.osu_ref)),
+            SetFiles::Lazer(_) => lazer::hash_path(self.lazer_root.as_deref().ok_or(LibraryError::BadId)?, file),
+            SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => Ok(dir.join(file)),
         }
     }
 

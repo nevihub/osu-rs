@@ -102,8 +102,8 @@ pub fn define_group(mode: GroupMode, set: &SetInfo, diff: &DifficultyInfo, stars
         GroupMode::Artist => alphabetically(&set.artist),
         GroupMode::Author => alphabetically(&set.creator),
         GroupMode::Title => alphabetically(&set.title),
-        GroupMode::DateAdded => by_date(set.date_added_ms, ctx.now_ms),
-        GroupMode::DateRanked => by_ranked_date(set.date_ranked_ms),
+        GroupMode::DateAdded => by_date(set.date_added(), ctx.now_ms),
+        GroupMode::DateRanked => by_ranked_date(set.dates().ranked_ms),
         GroupMode::LastPlayed => match diff.last_played_ms {
             None => GroupDef::new(i32::MAX, "Never"),
             Some(d) => by_date(d, ctx.now_ms),
@@ -114,10 +114,10 @@ pub fn define_group(mode: GroupMode, set: &SetInfo, diff: &DifficultyInfo, stars
         GroupMode::Difficulty => by_stars(stars),
         GroupMode::Length => by_length(diff.length_ms),
         GroupMode::Source => {
-            if set.source.is_empty() {
+            if set.song_source.is_empty() {
                 GroupDef::new(1, "Unsourced")
             } else {
-                GroupDef::new(0, set.source.clone())
+                GroupDef::new(0, set.song_source.clone())
             }
         }
         // no collections: every difficulty is in `notInCollection`

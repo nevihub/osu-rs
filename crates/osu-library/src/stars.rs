@@ -85,7 +85,7 @@ pub(crate) fn fill(sets: &mut [crate::BeatmapSet], m: &HashMap<Md5, f64>) -> usi
         return 0;
     }
     let mut n = 0;
-    for d in sets.iter_mut().flat_map(|s| Arc::make_mut(&mut s.difficulties)) {
+    for d in sets.iter_mut().flat_map(|s| Arc::make_mut(&mut Arc::make_mut(&mut s.info).difficulties)) {
         if d.star_rating.is_none()
             && let Some(k) = d.md5.as_ref().and_then(osu_core::Md5::key)
             && let Some(&v) = m.get(&k)
@@ -198,7 +198,7 @@ impl Drop for StarWorker {
 fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
     let mut jobs = Vec::new();
     for (si, set) in lib.sets.iter().enumerate() {
-        for (di, d) in set.difficulties.iter().enumerate() {
+        for (di, (d, file)) in set.difficulties.iter().zip(set.osu_files.iter()).enumerate() {
             // lazer's own rating is final; any other rating came from the cache, maybe from an older calculator
             if d.star_rating.is_some() && matches!(set.files, SetFiles::Lazer(_)) {
                 continue;
@@ -208,13 +208,7 @@ fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
             if known.contains_key(&key) {
                 continue;
             }
-            let path = match &set.files {
-                SetFiles::Lazer(_) => match lib.lazer_root.as_ref().and_then(|r| crate::lazer::hash_path(r, &d.osu_ref).ok()) {
-                    Some(p) => p,
-                    None => continue,
-                },
-                SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => dir.join(&d.osu_ref),
-            };
+            let Ok(path) = lib.osu_file(set, file) else { continue };
             jobs.push(Job { at: DifficultyRef { set: crate::SetId(si), index: di }, md5: md5.to_string(), key, path });
         }
     }
@@ -316,7 +310,7 @@ impl Library {
     pub fn apply_stars(&mut self, updates: &[StarUpdate]) -> usize {
         let mut n = 0;
         for u in updates {
-            if let Some(d) = self.sets.get_mut(u.at.set.0).and_then(|s| Arc::make_mut(&mut s.difficulties).get_mut(u.at.index))
+            if let Some(d) = self.sets.get_mut(u.at.set.0).and_then(|s| Arc::make_mut(&mut Arc::make_mut(&mut s.info).difficulties).get_mut(u.at.index))
                 && d.md5.as_ref().is_some_and(|m| *m == *u.md5)
             {
                 d.star_rating = Some(u.stars);

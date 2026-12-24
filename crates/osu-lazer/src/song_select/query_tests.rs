@@ -1,7 +1,7 @@
 //! lazer: osu.Game.Tests/NonVisual/Filtering/FilterQueryParserTest.cs, ported case by case.
 
 use super::criteria::{FilterCriteria, MatchMode};
-use super::data::{DifficultyInfo, OnlineStatus, SetInfo};
+use super::data::{DifficultyInfo, OnlineDates, OnlineStatus, SetInfo};
 use super::filter::{check_criteria_match, SearchIndex};
 use super::query_dates::{date_only, DATE_MAX, DATE_MIN};
 
@@ -445,7 +445,7 @@ fn difficulty_search() {
 fn matching_the_new_keywords() {
     let mut a = SetInfo::new(1, "a", "", "");
     a.status = OnlineStatus::Ranked;
-    a.date_ranked_ms = date_only(2012, 3, 5);
+    a.dates = Some(Box::new(OnlineDates { ranked_ms: date_only(2012, 3, 5), ..Default::default() }));
     a.push(DifficultyInfo { name: "x".into(), rare: Some(Box::new(osu_core::Rare { beat_divisor: 12, ..Default::default() })), last_played_ms: Some(now()), md5: Some("AAA".into()), ..Default::default() });
     let mut b = SetInfo::new(2, "b", "", "");
     b.status = OnlineStatus::Loved;

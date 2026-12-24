@@ -48,7 +48,7 @@ pub use generate::{MirrorMod, MirrorType, RandomMod, TargetPracticeMod};
 pub use mods::{fresh_seed, AccuracyChallenge, AccuracyMode, AssistMods, ClassicMod, DifficultyOverrides, FlashlightMod, InputBlock, Mods};
 pub use path::{approximate_segment, PathControlPoint, PathType, SliderPath};
 pub use samples::{Bank, HitSample, LookupName, LookupNames, SampleClass, SampleName, SamplePoint};
-pub use song::{Md5, Rare, SongRow};
+pub use song::{Md5, Rare, SongRow, SongSet};
 pub use stacking::STACK_DISTANCE;
 pub use text::Text;
 pub use timing::{ControlPoints, DifficultyPoint, EffectPoint, TimingPoint, DEFAULT_BEAT_LENGTH};

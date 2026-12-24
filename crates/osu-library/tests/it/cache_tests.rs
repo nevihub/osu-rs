@@ -15,13 +15,12 @@ fn diff(name: &str) -> Difficulty {
         circle_size: 4.5,
         overall_difficulty: 8.0,
         drain_rate: 6.0,
-        osu_ref: "hash-a".to_string(),
         rare: None,
     }
 }
 
 fn set(title: &str) -> BeatmapSet {
-    BeatmapSet {
+    let info = SongSet {
         title: title.into(),
         title_unicode: format!("{title}\u{8a9e}").into(),
         artist: "Artist".into(),
@@ -29,11 +28,15 @@ fn set(title: &str) -> BeatmapSet {
         creator: "Creator".into(),
         online_id: Some(42),
         date_added_ms: Some(1_700_000_000_000),
-        source: Source::Lazer,
         tags: "alpha beta".into(),
         song_source: "Some Game".into(),
         user_tags: vec!["speed".to_string()],
         difficulties: vec![diff("Hard"), diff("Insane")].into(),
+    };
+    BeatmapSet {
+        info: info.into(),
+        source: Source::Lazer,
+        osu_files: ["hash-a", "a difficulty's file: \u{8a9e}"].iter().collect(),
         files: SetFiles::Lazer(LazerFiles::from_blob("a.osu\0hash-a\0audio.mp3\0hash-b\0".to_string())),
     }
 }
@@ -88,8 +91,9 @@ fn md5s_keep_the_cache_format() {
     for md5 in [Some(lower), Some("0123456789ABCDEF0123456789ABCDEF"), Some("md5-a"), Some(""), None] {
         let d = Difficulty { md5: md5.map(Into::into), ..diff("Hard") };
         let mut o = Out(Vec::new());
-        encode_diff(&mut o, &d, true);
+        encode_diffs(&mut o, std::slice::from_ref(&d), &["hash-a"].iter().collect(), true);
         let mut before = Out(Vec::new());
+        before.u32(1);
         before.strs(&["Hard", "audio.mp3", ""]);
         [1234.5, 180.0].into_iter().for_each(|v| before.f64(v));
         before.opt(Some(6.25), Out::f64);
@@ -99,7 +103,8 @@ fn md5s_keep_the_cache_format() {
         [9.0, 4.5, 8.0, 6.0].into_iter().for_each(|v| before.f32(v));
         before.str("hash-a");
         assert_eq!(o.0, before.0, "{md5:?}");
-        let back = decode_diff(&mut In { b: &o.0, at: 0 }, true, &mut Text::default(), &mut Text::default());
-        assert_eq!(back, Some(d));
+        let (rows, files) = decode_diffs(&mut In { b: &o.0, at: 0 }, true).unwrap();
+        assert_eq!(*rows, [d]);
+        assert!(files.iter().eq(["hash-a"]));
     }
 }

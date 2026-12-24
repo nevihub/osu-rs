@@ -125,6 +125,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             return;
         }
         self.ensure_lazer();
+        self.wake_search_index();
         self.ensure_stable_list();
         fl!("ensure_lazer");
         self.profile_jump();
