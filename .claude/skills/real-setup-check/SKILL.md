@@ -17,4 +17,4 @@ Helper tests run on lazer's default skins. The player plays with their own lazer
    For a renderer change that reorders, batches or reshapes draws (meshes, shader splits, swapchain or depth changes), also run the script on the commit before the change and compare the two sets picture by picture; "pixel-identical" on the default skins does not cover the player's skin (2026-12-07: d274ed9's ring mesh and batch split, identical on test maps, left glowing dots with Aristia(Edit)). The script renders play only: when menu draw order may change (the same commit put the cursor under the toolbar tooltip), say in the commit message that menus were not checked.
 4. **Report** the summary line and the skin name in the merge's report to the user, with anything step 3 found.
 
-The script never opens a game window, so it may run while the player is at the PC. It writes only to its temp folder.
+The script builds and renders offscreen. Follow the machine rules in the repository AGENTS.md. Use an eligible dev machine with the required skin and maps.
