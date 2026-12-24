@@ -325,10 +325,19 @@ impl UiAtlas {
         if self.dirty.is_empty() {
             return;
         }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("osu-render ui mips") });
+        self.encode_mips(device, &mut encoder);
+        queue.submit([encoder.finish()]);
+    }
+
+    /// Consume pending updates in an encoder that will be submitted before sampling the page.
+    pub fn encode_mips(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        if self.dirty.is_empty() {
+            return;
+        }
         let mut dirty = std::mem::take(&mut self.dirty);
         dirty.sort_unstable_by_key(|&(slot, _)| slot);
         let mip = self.mip.get_or_insert_with(|| MipGen::new(device));
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("osu-render ui mips") });
         for group in dirty.chunk_by(|a, b| a.0 == b.0) {
             let Some(page) = self.pages[group[0].0].as_ref() else { continue };
             let mut r = group.iter().fold(group[0].1, |u, &(_, r)| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]);
@@ -353,7 +362,6 @@ impl UiAtlas {
                 pass.draw(0..3, 0..1);
             }
         }
-        queue.submit([encoder.finish()]);
     }
 
     /// (atlas pages made, own textures made) now.
@@ -676,6 +684,17 @@ mod tests {
         let distinct: std::collections::HashSet<_> = sizes.iter().collect();
         assert!(distinct.len() > 1, "the control grows several times: {sizes:?}");
         let seq_levels = levels_of(&mut seq);
+
+        // A separate frame for each new glyph, including frames that grow the page.
+        let mut inline = UiAtlas::default();
+        for d in &datas {
+            inline.add(device, queue, d).expect("added");
+            let mut frame = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            inline.encode_mips(device, &mut frame);
+            assert!(inline.dirty.is_empty());
+            queue.submit([frame.finish()]);
+        }
+        assert_eq!(levels_of(&mut inline), seq_levels, "per-frame mip updates changed texels");
 
         // presized from empty: the final window from the first upload on
         let mut pre = UiAtlas::default();

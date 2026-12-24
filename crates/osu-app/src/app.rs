@@ -84,6 +84,8 @@ pub enum PlayEnd {
     ExitAfter,
     /// Retry on lazer's pause or fail overlay: the same map again, through the player loader (the window's owner starts it).
     Retry,
+    /// The hotkey starts a new player through the loader without showing the normal intro.
+    QuickRetry,
 }
 
 const RATE_STEP: f64 = 0.05;
@@ -196,6 +198,8 @@ struct SensState {
     relative: bool,
     /// Whether the raw thread runs for this play (not `--no-raw-input`, not a replay, not a failed start).
     raw_thread_active: bool,
+    /// High precision off: what the raw thread knows about the window's mouse buttons.
+    clicks: sensitivity::WindowClicks,
     os: sensitivity::OsCursor,
     /// Whether the game window held the focus at the last `Focused` event (a focus loss never warps the host
     /// cursor, and the raw thread goes quiet then because it only samples while our window is foreground).
@@ -307,10 +311,11 @@ pub(crate) struct App {
     /// The skin failed to load at `attach`: it must not be remembered as chosen.
     skin_failed: bool,
     result_shown: bool,
+    score_completed_at: Option<Instant>,
     /// The finished play's score for lazer's results screen, until the window's owner takes it.
     results_handoff: Option<crate::lazer_flow::ResultsHandoff>,
     outgoing_loader: Option<(crate::lazer_flow::LoaderRun, f64)>,
-    /// A practice start that skipped the lead-in waits for the first fully visible Player frame.
+    /// Keep the clock and inputs at the start until the player appears.
     practice_entry: crate::frame::PracticeEntry,
     /// Name of the difficulty and the set's online id, for the saved score.
     diff_name: String,
@@ -375,6 +380,8 @@ pub(crate) struct App {
     next_frame: Instant,
     /// Draws a capped play's frames when input comes (see [`crate::input_pacing`]).
     pacing: crate::input_pacing::InputPacing,
+    /// Experimental opt-in Windows early redraw state for fresh raw motion at 1000 FPS.
+    early_redraw: crate::motion_early_redraw::EarlyRedraw,
     /// The window cannot be seen (minimised or fully covered): no image is acquired and nothing is presented.
     occluded: bool,
     /// When the next occluded update tick is due.
@@ -414,6 +421,10 @@ pub(crate) struct App {
     qpc: QpcBase,
     /// Gives input events and frames to the judge in time order.
     feeder: Feeder,
+    /// In frame timing mode, mouse events follow the keyboard events for this update.
+    frame_mouse: Vec<TimedInput>,
+    /// A press on the orange target is shown by the HUD, but cannot hit the object behind it.
+    resume_hud_button: Option<Button>,
     /// Scratch for the events of one look at the input queue.
     events: Vec<TimedInput>,
 }
@@ -736,6 +747,10 @@ pub fn retry_hold_fade(retry_hold: &crate::play_keys::RetryHold, hold_now: f64) 
 
 impl App {
     fn frame(&mut self) {
+        self.frame_at(None);
+    }
+
+    fn frame_at(&mut self, wait_until: Option<Instant>) {
         self.poll_dropped_imports();
         if !self.shift && self.before_fast_forward.is_some() { self.end_fast_forward(); }
         if let Some(limit) = self.args.exit_after
@@ -745,10 +760,8 @@ impl App {
             self.finish(PlayEnd::ExitAfter);
             return;
         }
-        let entered = Instant::now();
-        self.schedule_next_frame(entered);
-        self.pacing.frame_entered(entered);
-        self.checks.frame(entered, !self.paused && !self.occluded && self.screen == PlayPhase::Play);
+        let started = Instant::now();
+        self.disarm_motion_wake();
         // The swap chain's wait (frame latency, vsync) happens here, before input and the
         // clock are read: the frame is then drawn from data as fresh as it can be and presented as soon as it is
         // composed. Occluded no image is taken (a dropped acquired frame stalls the next acquire); the update
@@ -765,7 +778,20 @@ impl App {
             },
             None => None,
         };
-        let after_acquire = Instant::now();
+        let acquired = Instant::now();
+        // Keep a prepared image on the stack for this frame only. The cap
+        // follows the update, even if we acquired during the preceding wait.
+        let (entered, after_acquire) = if let Some(target) = wait_until {
+            self.wait_after_acquire(target);
+            let now = Instant::now();
+            (now, now)
+        } else {
+            (started, acquired)
+        };
+        self.early_redraw.on_frame_enter(entered);
+        self.schedule_next_frame(entered);
+        self.pacing.frame_entered(entered);
+        self.checks.frame(entered, !self.paused && !self.occluded && self.screen == PlayPhase::Play);
         self.tick_lazer_overlays();
         self.tick_replay_overlay();
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.
@@ -774,7 +800,9 @@ impl App {
         let on_results = self.screen == PlayPhase::Results && !self.lazer_results();
         let retry_holdable = self.screen == PlayPhase::Play || on_results || self.fail_sweep_live();
         if tick_retry_hold(&mut self.retry_hold, retry_holdable, hold_now) {
-            self.restart(true); // lazer: HotkeyRetryOverlay.Action is `Restart(true)`
+            if self.quick_retry() {
+                return;
+            }
             if on_results {
                 self.close_menu();
             }
@@ -793,9 +821,11 @@ impl App {
         crate::track_fx::set_hold_progress(Some(f64::from(retry_hold_fade(&self.retry_hold, hold_now))).filter(|p| *p > 0.0));
         crate::track_fx::apply(&self.audio);
         crate::track_fx::set_volumes(&self.audio, &self.settings);
-        // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
+        // Drain both input sources before the frame's gameplay clock advances.
         self.drain_input();
+        self.flush_frame_mouse();
         self.pacing.input_taken();
+        self.early_redraw.on_frame_input_consumed();
         // The pen reports this frame's input took (the stats overlay's pen timing).
         crate::hub::feed_tablet(rawinput::qpc_now());
         let now = Instant::now();
@@ -846,7 +876,7 @@ impl App {
                 }
                 for f in &passes {
                     self.input = Replay::input_as(f, mouse);
-                    let counting = self.pf.keys_counting(f.time);
+                    let counting = self.pf.keys_counting(f.time, self.judge.score_completed());
                     self.key_overlay.observe_counting(&self.input, f.time, counting);
                     self.judge.replay_frame(f.time, &self.input, t);
                     self.trail.push(f.time, self.input.cursor, self.key_overlay.cursor.scale(f.time));
@@ -859,7 +889,9 @@ impl App {
             // cursor along the objects is for Auto and the offscreen paths.
             self.seed_live_cursor();
             if !self.practice_entry.holding {
-                self.feeder.frame(self.judge.as_mut(), &self.input, t);
+                // A click the window has not delivered yet keeps the judge at its time, so it can still be judged there.
+                let judge_t = self.waiting_click_time().map_or(t, |click| t.min(click.max(self.feeder.fed_to())));
+                self.feeder.frame(self.judge.as_mut(), &self.input, judge_t);
             }
             // lazer: Autopilot moves the cursor; the player's mouse does not.
             if let Some(c) = self.judge.cursor_override() {
@@ -872,8 +904,10 @@ impl App {
             b.tick_with_sample_state(&self.audio, t, self.paused || self.practice_entry.holding, self.judge.beat_samples_disabled(t));
         }
         // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
-        if (self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) || self.args.extras.restart_on_fail) && self.fail_at.is_none() && self.judge.is_failed() {
-            self.restart(true); // lazer: onFail restarts quick when a fail mod has RestartOnFail
+        if (self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) || self.args.extras.restart_on_fail)
+            && self.fail_at.is_none() && self.judge.is_failed() && self.quick_retry()
+        {
+            return;
         }
         // `--fail`: the play stops where lazer's health runs out.
         if self.args.enforce_fail() && self.fail_at.is_none() && self.judge.is_failed() {
@@ -964,7 +998,12 @@ impl App {
         let looping = self.section.range().is_some();
         let open_ms = results_open_delay(crate::settings::fast_mode(), lazer_results);
         let art_ready = !looping && crate::play_ui::preload_results_art(&mut self.ui, &mut self.renderer, t, self.pf.end_ms(), self.rate);
-        if results_due_after(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate, open_ms) && art_ready
+        let due = if lazer_results {
+            !looping && self.lazer_results_due(now, open_ms)
+        } else {
+            results_due_after(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate, open_ms)
+        };
+        if due && art_ready
             && let Some(s) = self.judge.summary()
         {
             self.result_shown = true;
@@ -976,9 +1015,15 @@ impl App {
             if lazer_results {
                 // lazer: Player.cs Player.progressToResults queues Results once the delay and score preparation finish.
                 s.print(&self.title);
-                let rec = self.save_score(&s, false);
+                let mut rec = self.save_score(&s, false);
+                // lazer: ReplayPlayer uses the watched ScoreInfo's identity for the local replay button
+                // and score list, while retaining the statistics from this playback.
+                if let Some((_, date, _)) = self.replay.as_ref().and_then(|r| r.recording.as_ref()) {
+                    rec.date_ms = *date;
+                }
                 self.results_handoff = Some(crate::lazer_flow::ResultsHandoff {
                     misses: std::mem::take(&mut self.misses),
+                    recording: self.replay.as_ref().and_then(|r| r.recording.as_ref()).map(|(name, date, _)| (name.clone(), *date)),
                     record: rec,
                     map_bytes: Some(Arc::clone(&self.osu_bytes)),
                     hits: s.hit_errors.iter().map(|h| (h.time_ms, h.error_ms)).collect(),
@@ -1073,12 +1118,15 @@ impl App {
         }
         blocked.clear();
         self.blocked_buf = blocked;
-        let elapsed = self.start.elapsed().as_secs_f64() * 1000.0;
+        // lazer: Player.cs Player.OnEntering. The entry animation and the HUD see the same
+        // host frame as the gameplay clock, including on frames that spend time catching up.
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f64() * 1000.0;
         let (scale, alpha) = if lazer_results && !crate::settings::fast_mode() { crate::frame::player_entry(elapsed) } else { (1.0, 1.0) };
         let player = crate::frame::PlayerTransform { scale, alpha };
         // Apply the entry transform before the normal cache refresh and trail/particle geometry generation.
         let drawable_player = player.for_tree_update();
-        self.update_pieces(t, info.window, drawable_player, (lazer_results && alpha > 0.0).then_some(elapsed));
+        let hud_ms = self.practice_entry.hud_time(player, elapsed);
+        self.update_pieces(t, info.window, drawable_player, (lazer_results && alpha > 0.0).then_some(hud_ms), Some(hud_ms));
         let Some(host) = self.renderer.as_mut() else { return };
         if elapsed >= if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION } {
             self.outgoing_loader = None;
@@ -1089,7 +1137,7 @@ impl App {
         });
         let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref(), legacy: self.legacy.as_ref() };
         let started = Instant::now();
-        compose_with_loader(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut(), loader, player);
+        compose_with_loader(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut(), loader, player, Some(elapsed));
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
         // Keep horizontal replay readings just above the meter. Vertical HUDs own their counters.
         let lazer_counters = self.lazer_hud.as_ref().is_some_and(|h| h.skin() != osu_lazer::hud::HudSkin::Legacy);
@@ -1161,6 +1209,7 @@ impl App {
             // lazer: the replay overlay is a child of the gameplay clock container, under the pause overlay
             if let Some(m) = self.replay_menus.as_mut() {
                 m.resize(w as f32, h as f32);
+                m.player_transform(player);
                 m.draw(&mut self.scene, self.screen == PlayPhase::Play);
             }
         }
@@ -1221,14 +1270,7 @@ impl App {
                 self.finish(PlayEnd::Closed);
             }
         }
-        if self.practice_entry.ready(player) && !self.over {
-            self.drain_input();
-            self.feeder.hold_through(&self.input);
-            self.practice_entry.holding = false;
-            if !self.paused && !self.gate.waiting() {
-                self.audio.play();
-            }
-        }
+        self.finish_player_entry(player);
         self.stats.d.frame_work(now.elapsed());
         if !self.first_music_noted
             && let Some(at) = self.pick_at
@@ -1239,6 +1281,9 @@ impl App {
         }
         if !self.first_frame_noted {
             self.first_frame_noted = true;
+            // The startup affinity can be reset during graphics and MMCSS setup.
+            #[cfg(windows)]
+            crate::qos::apply_window_cpu();
             crate::hub::first_frame_done(); // a play without the menu (search words, `--osz`) ends the start-up laps here
             if let Some(at) = self.pick_at { crate::diag::load_stage("first_frame_ms", at.elapsed().as_secs_f64() * 1000.0); }
             match self.pick_at {
@@ -1249,23 +1294,24 @@ impl App {
     }
 
     /// Moves lazer's playfield and HUD to gameplay time `t` (built at the first call), in a window of `window` pixels.
-    fn update_pieces(&mut self, t: f64, window: [f32; 2], player: crate::frame::PlayerTransform, entry_ms: Option<f64>) {
+    fn update_pieces(&mut self, t: f64, window: [f32; 2], player: crate::frame::PlayerTransform, entry_ms: Option<f64>, hud_ms: Option<f64>) {
+        let fail_ms = self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0);
         if let Some(f) = self.lazer_field.as_mut() {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
-            let break_time = self.pf.is_break_time(t);
+            let break_time = self.pf.break_for_score(t, self.judge.score_completed());
             // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
             let field_area = crate::scaling::field_area(window);
             f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, window, player, &self.replay_passes);
             f.set_cursor_visible(!self.resume_wait);
-            f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
+            f.set_fail_progress(fail_ms, t);
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
             // lazer: Player.updateGameplayState (`LocalUserPlayingState.Playing`) and HoldForHUD (Control)
             // a watched replay is never `Playing` (lazer: ReplayPlayer keeps LocalUserPlayingState.NotPlaying)
-            let playing = !self.args.auto && self.replay.is_none() && !self.paused && self.fail_at.is_none() && !self.pf.is_break_time(t);
-            h.set_leaderboard_state(t, playing, self.ctrl);
+            let playing = !self.args.auto && self.replay.is_none() && !self.paused && self.fail_at.is_none() && !self.pf.break_for_score(t, self.judge.score_completed());
+            h.set_leaderboard_state(playing, self.ctrl);
             let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take(), blocked: self.paused || self.screen == PlayPhase::Pause } };
             // The replay hit-error UR/MEAN counters (the legacy skin keeps the line drawn below).
             if h.skin() != osu_lazer::hud::HudSkin::Legacy {
@@ -1273,7 +1319,8 @@ impl App {
                 h.set_hit_error_readout(values);
             }
             let started = Instant::now();
-            h.update_for_player(self.judge.as_mut(), &view, player, entry_ms);
+            h.update_for_player(self.judge.as_mut(), &view, player, entry_ms, hud_ms);
+            h.set_fail_progress(fail_ms);
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);
         }
     }
@@ -1312,8 +1359,9 @@ impl App {
         }
         match &self.raw {
             Some(r) => crate::say!(
-                "input: raw input thread; {} button events judged at their own stamps, stamp to judge: average {:.3} ms, worst {:.3} ms; {} events dropped",
+                "input: raw input thread; {} button events judged {}, stamp to judge: average {:.3} ms, worst {:.3} ms; {} events dropped",
                 s.raw_buttons,
+                if self.args.lazer_input_timing { "on the gameplay clock" } else { "at their own stamps" },
                 s.raw_delay_sum_ms / s.raw_buttons.max(1) as f64,
                 s.raw_delay_max_ms,
                 r.dropped().saturating_sub(self.raw_dropped_base)
@@ -1346,6 +1394,7 @@ impl App {
                 PlayEnd::Esc if self.from_menu => "Esc, back to the menu",
                 PlayEnd::Esc => "Esc",
                 PlayEnd::Retry => "retry, through the player loader",
+                PlayEnd::QuickRetry => "quick retry, through the player loader",
                 PlayEnd::Results => "map finished, results screen",
                 PlayEnd::Closed => "window closed",
             }
@@ -1428,29 +1477,117 @@ impl App {
         }
     }
 
+    // lazer: Player.cs Player.Restart, HotkeyRetryOverlay.Action and Player.onFail
+    // Pure goes back through the suspended loader, including its sound and black layer.
+    // The practice client keeps its instant in-place restart and the current section.
+    fn quick_retry(&mut self) -> bool {
+        if crate::edition::pure() && self.lazer_results() {
+            crate::track_fx::set_hold_progress(None);
+            self.finish(PlayEnd::QuickRetry);
+            true
+        } else {
+            self.restart(true);
+            false
+        }
+    }
+
     /// The play is over for this reason; whoever owns the window takes it from here.
     fn finish(&mut self, end: PlayEnd) {
+        self.flush_frame_mouse();
         self.end = end;
         self.over = true;
     }
 
-    /// Whether the end of the map opens lazer's results screen instead of the legacy one (a play started from the menu under
-    /// Presentation=Lazer, with the lazer screens built).
+    // lazer: Player.cs Player.checkScoreCompleted / Player.progressToResults
+    // The scheduler starts on the host frame of the last judgement. Playback rate, a late
+    // miss and a stopped audio clock cannot move that deadline. A seek cancels it.
+    fn lazer_results_due(&mut self, now: Instant, delay_ms: f64) -> bool {
+        if !self.play || self.result_shown || self.fail_at.is_some() {
+            return false;
+        }
+        if self.score_completed_at.is_none() && self.judge.score_completed() {
+            self.score_completed_at = Some(now);
+        }
+        self.score_completed_at.is_some_and(|at| now.saturating_duration_since(at).as_secs_f64() * 1000.0 >= delay_ms)
+    }
+
+    /// Plays started from the lazer menu use its results screen.
     fn lazer_results(&self) -> bool {
         self.from_menu && self.play && crate::lazer_select::wanted()
     }
 
-    pub(crate) fn retain_loader(&mut self, loader: Option<(crate::lazer_flow::LoaderRun, f64)>) {
+    // lazer: GameplayClockContainer.cs GameplayClockContainer.Start (SchedulerAfterChildren)
+    pub(crate) fn finish_player_entry(&mut self, player: crate::frame::PlayerTransform) {
+        if self.practice_entry.ready(player) && !self.over {
+            self.drain_input();
+            self.feeder.hold_through(&self.input);
+            self.practice_entry.holding = false;
+            if !self.paused && !self.gate.waiting() {
+                self.audio.play();
+            }
+        }
+    }
+
+    pub(crate) fn retain_loader(&mut self, loader: Option<(crate::lazer_flow::LoaderRun, f64)>, retries: u32) {
+        self.stats.d.restarts = retries;
+        if let Some((run, at)) = &loader {
+            self.pf.break_dim = run.player_dim(*at);
+        }
         self.outgoing_loader = loader;
     }
 
+    /// The menu reuses the player's decoded song, including the preview point for its next loop.
+    pub(crate) fn preview_restart(&self) -> Option<f64> {
+        if !self.lazer_results() || self.pending_music.is_some() {
+            return None;
+        }
+        Some(crate::menu_screen::preview_time(&self.osu_bytes).unwrap_or(self.pf.end_ms() * 0.4).max(0.0))
+    }
+
+    pub(crate) fn overlay_pointer(&self) -> Option<[f32; 2]> {
+        self.exits_with_overlay().then_some(self.pointer)
+    }
+
+    pub(crate) fn exits_with_overlay(&self) -> bool {
+        self.lazer_results() && matches!(self.end, PlayEnd::Esc | PlayEnd::Retry)
+            && matches!(self.screen, PlayPhase::Pause | PlayPhase::Fail) && self.lazer_play.is_some()
+    }
+
+    // lazer: Player.cs Player.fadeOut. The beatmap background survives the screen change.
+    pub(crate) fn background_level_at(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f64() * 1000.0;
+        if self.pf.cinema { 1.0 } else { self.pf.break_dim.content_at(elapsed) }
+    }
+
     pub(crate) fn take_outgoing_player(&mut self) -> crate::frame::OutgoingPlayer {
-        crate::frame::OutgoingPlayer { field: self.lazer_field.take(), hud: self.lazer_hud.take(), since: Instant::now(), cinema: self.pf.cinema, fast: crate::settings::fast_mode() }
+        let since = Instant::now();
+        let cinema = self.pf.cinema;
+        let background_level = self.background_level_at(since);
+        let background_blur = if cinema { 0.0 } else { self.pf.background.as_ref().map_or(0.0, |bg| bg.current_blur()) };
+        let menus = if self.exits_with_overlay() {
+            stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
+            self.lazer_play.take()
+        } else {
+            None
+        };
+        crate::frame::OutgoingPlayer {
+            field: self.lazer_field.take(), hud: self.lazer_hud.take(), menus, since, background_level, background_blur, cinema, fast: crate::settings::fast_mode(),
+        }
     }
 
     /// The score of a play that ended with [`PlayEnd::Results`], for lazer's results screen.
     pub(crate) fn take_results(&mut self) -> Option<crate::lazer_flow::ResultsHandoff> {
         self.results_handoff.take()
+    }
+
+    // lazer: SubmittingPlayer.cs SubmittingPlayer.OnExiting also publishes a partial play.
+    // BeatmapOffsetControl.scoreChanged ignores replays, Autoplay and mods with no timed inputs.
+    pub(crate) fn unfinished_attempt(&self) -> Option<(&str, Vec<osu_lazer::results::data::HitEvent>)> {
+        if !self.lazer_results() || !self.scorable || self.args.auto || self.replay.is_some() || self.mods.assist.relax {
+            return None;
+        }
+        let snapshot = self.judge.snapshot()?;
+        Some((&self.md5, snapshot.hit_events.iter().map(Into::into).collect()))
     }
 
     /// Whether the loader's beatmap toggles (`BeatmapSkins`, `BeatmapColours`, `BeatmapHitsounds`) differ from the
@@ -1563,7 +1700,8 @@ impl App {
             // Entering gameplay: the menu's decoded skin-art pixels are uploaded (or unused under lazer) and
             // go now; a later screen re-decodes lazily. (`LazerHud::begin_play` does the same on its path.)
             crate::ui_assets::clear_skin_art_cache();
-            if self.background_bytes.is_some() {
+            let lazer_background = crate::lazer_select::wanted();
+            if self.background_bytes.is_some() || lazer_background {
                 // Only the stable play or results painter needs an atlas sprite.
                 if !self.lazer_results() {
                     if kit.play_bg.is_none() {
@@ -1571,16 +1709,15 @@ impl App {
                     }
                     self.background_slot = kit.play_bg;
                 }
-                // Decoded on a thread: the intro fades the picture out even at 100 % dim (stable's look).
-                if let Some(bytes) = self.background_bytes.take() {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    self.background_rx = Some(rx);
-                    let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
-                        let _ = tx.send(crate::menu_images::prepare(&bytes, 1280, 720));
-                    });
-                    if spawned.is_err() {
-                        self.background_rx = None;
-                    }
+                // The lead-in and breaks can reveal the picture even at 100% dim.
+                let bytes = self.background_bytes.take();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.background_rx = Some(rx);
+                let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
+                    let _ = tx.send(crate::menu_images::play_background(bytes.as_deref(), lazer_background, crate::menu_images::default_play_background));
+                });
+                if spawned.is_err() {
+                    self.background_rx = None;
                 }
             }
             // A map with its own skin gets its own chain (the map's pictures before the user's, `BeatmapSkinProvidingContainer`): the pictures
@@ -1720,9 +1857,7 @@ impl App {
         self.window = window;
         self.init_consistency();
         self.poll_prewarm();
-        // lazer: Player.StartGameplay starts at MasterGameplayClockContainer.StartTime, with its normal lead-in.
-        // A forced practice start skips that lead-in. Hold its clock and inputs until a visible frame is submitted.
-        self.practice_entry.holding &= self.lazer_results();
+        self.practice_entry.attach(self.lazer_results(), crate::settings::fast_mode());
         // The loader is gone (the menu stopped the preview track as it suspended): the play's own music,
         // decoded beside it, takes the engine now.
         if let Some(pending) = self.pending_music.take()
@@ -1771,6 +1906,9 @@ impl App {
             hud.clear_file_skin();
         }
         hud.begin_play(skin);
+        if self.replay.is_none() && !self.args.auto {
+            hud.compare_local_scores(&self.md5);
+        }
         hud.set_map_bytes(Arc::clone(&self.osu_bytes));
         // osu-rs practice tool: the watched replay's timeline marks are handed over below, once
         // the holder's one analysis lands (never analysed here, never per frame).
@@ -1824,7 +1962,7 @@ impl App {
     }
 
     /// Gives the window and renderer back (the play has ended) and puts what was uploaded into `kit`.
-    pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, Renderer)> {
+    pub(crate) fn detach(&mut self, kit: &mut Kit, outgoing: Option<&crate::frame::OutgoingPlayer>) -> Option<(Arc<Window>, Renderer)> {
         // first, so that no way out of a play (a failed attach too) leaves the fonts resting
         osu_render::restore_font_pages();
         kit.assets = Some(std::mem::take(&mut self.assets));
@@ -1851,8 +1989,11 @@ impl App {
         if let Some(background) = self.pf.background.take() {
             background.release(&mut host);
         }
-        // The map's slider meshes are not wanted in the menu.
-        host.clear_slider_meshes();
+        // A suspended field still draws cached slider bodies until the fade completes.
+        // MenuApp::take_finished_player releases those meshes with the outgoing field.
+        if outgoing.is_none() {
+            host.clear_slider_meshes();
+        }
         host.set_clear_color(crate::game::MENU_BACKGROUND);
         w.set_cursor_visible(true);
         // The play's decodes and uploads above are freed; return their heap pages before the menu draws again.
@@ -1969,6 +2110,7 @@ impl App {
                 // Clear the focus flag first, so the pause this opens never warps the host cursor (another
                 // window owns the desktop pointer now).
                 self.sens.focused = false;
+                self.clear_early_redraw();
                 self.forget_held_keys();
                 // Timed, muted autoplay runs unattended. Window activation can briefly lose focus on startup.
                 if self.args.auto && self.args.mute && self.args.exit_after.is_some() {
@@ -1993,12 +2135,17 @@ impl App {
             }
             WindowEvent::Focused(true) => {
                 self.sens.focused = true;
+                self.clear_early_redraw();
                 self.focus_pause_pending = false;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 // The raw thread owns the mouse buttons only while high precision mouse is in force; with it
-                // off (or no raw thread) winit's buttons judge, as before.
-                self.handle_winit_mouse_input(button, state == ElementState::Pressed, self.sens.relative);
+                // off (or no raw thread) winit's buttons judge, at the raw thread's stamp when it has one.
+                let down = state == ElementState::Pressed;
+                self.sens.clicks.arrived = self.take_window_click(button, down);
+                self.handle_winit_mouse_input(button, down, self.sens.relative);
+                self.sens.clicks.arrived = None;
+                self.drain_input(); // the keys that waited behind this click
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -2039,6 +2186,7 @@ impl App {
         if let Some(r) = &mut self.renderer {
             r.set_present_mode(self.args.present_for(s.frame_limit));
         }
+        self.flush_frame_mouse();
         self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);
         self.configure_cursor(s);
     }
@@ -2162,6 +2310,8 @@ mod resume_tests;
 #[cfg(test)]
 #[path = "../tests/it/skin_ahead_tests.rs"]
 mod skin_ahead_tests;
+#[cfg(test)]
+mod input_timing_tests;
 #[cfg(test)]
 mod retry_sync_tests;
 mod stable_fail;

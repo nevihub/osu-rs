@@ -9,7 +9,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
-               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--loop-lead-in MS] [--no-fail-practice] [--no-mouse-buttons] [--slider-dev] [--no-raw-input] [--preview-delay MS]
+               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--loop-lead-in MS] [--no-fail-practice] [--no-mouse-buttons] [--slider-dev] [--no-raw-input] [--lazer-input-timing] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|mod-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
                [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--backend auto|dx12|vulkan] [--menu-script a,b,c]
@@ -105,6 +105,8 @@ pub struct Args {
     /// `--no-raw-input`: stamp Z, X, mouse buttons and the cursor when the window handles them (winit), not when
     /// Windows reports them (the raw input thread). For comparing the two.
     pub no_raw_input: bool,
+    /// Use the last completed gameplay update and Windows lazer's input order for live play.
+    pub lazer_input_timing: bool,
     /// `--preview-delay MS`: how long the menu's selection rests before the music preview starts.
     pub preview_delay: Option<std::time::Duration>,
     /// Pictures: play the section loop through this many attempts before the picture (needs `--loop` and `--replay`).
@@ -272,6 +274,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
         no_mouse_buttons: false,
         slider_dev: false,
         no_raw_input: false,
+        lazer_input_timing: false,
         preview_delay: None,
         loop_cycles: 0,
         menu_script: None,
@@ -292,6 +295,9 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
         match arg.to_str() {
+            Some(flag) if crate::edition::pure() && flag.starts_with("--") && !matches!(flag,
+                "--osz" | "--mods" | "--auto" | "--lazer-input-timing" | "--replay" | "--mute" | "--exit-after" | "--help"
+            ) => return Err(format!("{flag} is unavailable in osu-pure")),
             Some("--pick") => {
                 let n = number(&mut it, "--pick")?;
                 if n < 1.0 || n.fract() != 0.0 {
@@ -400,6 +406,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
             Some("--no-mouse-buttons") => a.no_mouse_buttons = true,
             Some("--slider-dev") => a.slider_dev = true,
             Some("--no-raw-input") => a.no_raw_input = true,
+            Some("--lazer-input-timing") => a.lazer_input_timing = true,
             Some("--preview-delay") => a.preview_delay = Some(std::time::Duration::from_secs_f64(number(&mut it, "--preview-delay")?.max(0.0) / 1000.0)),
             Some("--menu-script") => {
                 let v = value_text(&mut it, "--menu-script")?;

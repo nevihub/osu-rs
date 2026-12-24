@@ -59,6 +59,8 @@ pub struct PartsEnv {
     pub playback: LastHoverPlayback,
     /// `Icons/BeatmapDetails/mod-icon`
     pub mod_icon: Option<Texture>,
+    /// The extended background also determines the hidden sprite's aspect ratio.
+    pub mod_extender: Option<Texture>,
     /// the `OsuIcon` of each mod, by `ModDef::index`
     pub mod_glyphs: Rc<Vec<Option<Texture>>>,
 }
@@ -256,7 +258,9 @@ pub struct ModPanel {
 
 /// `new IncompatibilityDisplayingModPanel(mod)`, loaded, in the idle state.
 pub fn add_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, def: &'static ModDef, env: &PartsEnv) -> ModPanel {
-    add_panel_with(tree, input, parent, PanelSpec { def: Some(def), type_name: "IncompatibilityDisplayingModPanel", title: def.name, description: def.description, accent: for_mod_type(def.ty), idle_w: 54.0, expanded_w: 70.0, shortcut: None }, env)
+    let panel = add_panel_with(tree, input, parent, PanelSpec { def: Some(def), type_name: "IncompatibilityDisplayingModPanel", title: def.name, description: def.description, accent: for_mod_type(def.ty), idle_w: 54.0, expanded_w: 70.0, shortcut: None }, env);
+    tree.set_tooltip(panel.root, Some(super::button_tooltip::provider(def, env)));
+    panel
 }
 
 /// lazer: OsuColour.Orange1 (the accent of the preset column and its panels)
@@ -468,15 +472,16 @@ impl ModPanel {
         let was = self.shown;
         self.shown = Some(look);
         let gradient = ColourInfo::gradient_vertical(SrgbColour(bg), SrgbColour(fg));
-        // shortcut: the border colour changes at once (the framework has no `TransformTo(BorderColour)` op yet)
-        tree.set_border_colour(self.content, gradient);
         if duration == 0.0 {
+            tree.set_border_colour(self.content, gradient);
             tree.set_colour(self.background, ColourInfo::from_color4(bg));
             tree.set_width(self.switch_container, target_w);
             tree.set_padding(self.main_content, pad(0.0, PANEL_CORNER_RADIUS, 0.0, target_w));
             tree.set_colour(self.text_background, ColourInfo::from_color4(fg));
             tree.set_colour(self.text_flow, ColourInfo::from_color4(text));
         } else {
+            // lazer: ModSelectPanel.cs ModSelectPanel.UpdateState
+            tree.transform_to(self.content, Member::BorderColour, Value::Colour(gradient), duration, Easing::OutQuint);
             fade_colour(tree, self.background, bg, duration);
             tree.apply_op(self.switch_container, Op::ResizeWidthTo { width: target_w, duration, easing: Easing::OutQuint });
             tree.apply_op(self.main_content, Op::PaddingTo { padding: pad(0.0, PANEL_CORNER_RADIUS, 0.0, target_w), duration, easing: Easing::OutQuint });
@@ -488,7 +493,7 @@ impl ModPanel {
         if duration == 0.0 {
             tree.set_colour(self.switch_container, ColourInfo::from_color4(switch));
         } else {
-            fade_colour(tree, self.switch_container, switch, duration);
+            fade_colour(tree, self.switch_container, switch, TRANSITION_DURATION);
         }
         if was.map(|w| w.active) != Some(look.active) {
             if let Some(small) = &self.small {

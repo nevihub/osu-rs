@@ -25,6 +25,7 @@ use osu_lazer::results::events::{Outbox as ResultsOutbox, ResultsEvent};
 use osu_lazer::results::screen::{ResultsScreen, ScreenConfig};
 use osu_lazer::results::textures::ResultsTextures;
 use osu_lazer::results::{Config as ResultsConfig, Env as ResultsEnv};
+use osu_lazer::song_select::background;
 use osu_lazer::song_select::host::{container, scaling_content, set_scaling, HostSample};
 use osu_judge::HitResult;
 use osu_render::{FontStore, Scene};
@@ -48,6 +49,9 @@ pub struct Parts {
     pub loader: LoaderAssets,
     pub results: ResultsTextures,
     pub cursor: Option<Texture>,
+    back_icon: Option<Texture>,
+    chevron: Option<Texture>,
+    logo: Option<Texture>,
     fonts: FontPair,
 }
 
@@ -63,8 +67,14 @@ pub fn read_parts(assets: &Path) -> Result<Parts, String> {
     let fonts = read_fonts_pair(assets)?;
     let loader = LoaderAssets::load(assets);
     let results = ResultsTextures::load(assets);
-    let cursor = TextureStore::new(assets, "resources", 2.0).get("Cursor/menu-cursor");
-    Ok(Parts { loader, results, cursor, fonts })
+    let mut textures = TextureStore::new(assets, "resources", 2.0);
+    let cursor = textures.get("Cursor/menu-cursor");
+    // lazer: OsuLogo.cs OsuLogo.load uses the same TextureStore for every arrival at the loader.
+    let logo = textures.get("Menu/logo");
+    let mut icons = osu_ui::icons::IconStore::load(assets).ok();
+    let back_icon = icons.as_mut().and_then(|i| i.osu_icon("LeftCircle"));
+    let chevron = icons.as_mut().and_then(|i| i.solid(osu_ui::icons::fa::CHEVRON_LEFT));
+    Ok(Parts { loader, results, cursor, fonts, back_icon, chevron, logo })
 }
 
 // ---- the tree around a screen ---------------------------------------------------------------------------------------------------
@@ -78,6 +88,9 @@ struct Stage {
     stack: NodeId,
     cursor: crate::menu_cursor::Sprite,
     inputs: Vec<Input>,
+    back_button: Option<NodeId>,
+    solo_footer: Option<osu_lazer::song_select::footer::SoloFooter>,
+    back_pressed: Rc<std::cell::Cell<bool>>,
     size: Vec2,
     started: Instant,
     /// A stepped clock (ms) in place of the wall clock: the offscreen pictures of `offscreen_screens.rs`.
@@ -102,7 +115,85 @@ impl Stage {
         };
         let stack = container(&mut tree, parent, "OsuScreenStack");
         let cursor = crate::menu_cursor::Sprite::new(&mut tree, content, cursor);
-        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor, inputs: Vec::new(), size, started: Instant::now(), manual: None }
+        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor, inputs: Vec::new(), back_button: None, solo_footer: None, back_pressed: Rc::default(), size, started: Instant::now(), manual: None }
+    }
+
+    // lazer: BackButton.PopIn and TwoLayerButton.OnHover. This is a screen-stack
+    // control, outside the actual loader and score panel so their layouts are unchanged.
+    fn add_back_button(&mut self, glyph: Option<Texture>) {
+        let tree = &mut self.tree;
+        let button = tree.add(self.content, Kind::Container);
+        self.back_button = Some(button);
+        tree.set_type_name(button, "BackButton");
+        tree.set_anchor(button, Anchor::BOTTOM_LEFT);
+        tree.set_origin(button, Anchor::BOTTOM_LEFT);
+        tree.set_size(button, v2(100.0, 50.0));
+        tree.set_shear(button, v2(0.1, 0.0));
+        tree.set_x(button, -70.0);
+        tree.set_alpha(button, 0.0);
+        tree.apply_op(button, Op::MoveToX { x: -5.0, duration: 400.0, easing: Easing::OutQuint });
+        tree.apply_op(button, Op::FadeIn { duration: 150.0, easing: Easing::OutQuint });
+        let pink = ColourInfo::single(SrgbColour(Color4::new(1.0, 0.4, 170.0 / 255.0, 1.0)));
+        let dark = ColourInfo::single(SrgbColour(Color4::new(0.8, 82.0 / 255.0, 136.0 / 255.0, 1.0)));
+        let left = container(tree, button, "IconLayer");
+        tree.set_width(left, 0.4);
+        let right = container(tree, button, "TextLayer");
+        tree.set_anchor(right, Anchor::TOP_RIGHT);
+        tree.set_origin(right, Anchor::TOP_RIGHT);
+        tree.set_width(right, 0.6);
+        let fill = |tree: &mut Tree, parent| {
+            let bg = tree.add(parent, Kind::Box);
+            tree.set_relative_size_axes(bg, Axes::BOTH);
+            tree.set_size(bg, v2(1.0, 1.0));
+            tree.set_colour(bg, pink);
+            bg
+        };
+        let icon_bg = fill(tree, left);
+        fill(tree, right);
+        let edge = tree.add(right, Kind::Box);
+        tree.set_relative_size_axes(edge, Axes::Y);
+        tree.set_size(edge, v2(2.0, 1.0));
+        tree.set_colour(edge, ColourInfo::single(SrgbColour(Color4::new(0.0, 0.0, 0.0, 0.2))));
+        let icon = osu_ui::icons::add_sprite_icon(tree, left, glyph);
+        tree.set_size(icon, v2(25.0, 25.0));
+        let label = osu_lazer::text::add_osu_sprite_text(tree, right);
+        tree.set_text(label, "back");
+        for child in [icon, label] {
+            tree.set_anchor(child, Anchor::CENTRE);
+            tree.set_origin(child, Anchor::CENTRE);
+            tree.set_shear(child, v2(-0.1, 0.0));
+        }
+        let pressed = self.back_pressed.clone();
+        tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        self.input.set_handler(button, Box::new(move |tree, _, event| match event.kind {
+            EventKind::Hover | EventKind::HoverLost => {
+                let over = matches!(event.kind, EventKind::Hover);
+                let easing = if over { Easing::OutElastic } else { Easing::Out };
+                let scale = if over { 1.1 } else { 1.0 };
+                tree.apply_op(button, Op::ResizeWidthTo { width: if over { 140.0 } else { 100.0 }, duration: 600.0, easing });
+                tree.apply_op(icon, Op::ScaleTo { scale: v2(scale, scale), duration: 600.0, easing });
+                tree.apply_op(icon_bg, Op::FadeColour { colour: if over { dark } else { pink }, duration: if over { 300.0 } else { 600.0 }, easing: if over { Easing::OutQuint } else { easing } });
+                over
+            }
+            EventKind::Click { button: MouseButton::Left, .. } => {
+                pressed.set(true);
+                true
+            }
+            _ => false,
+        }));
+    }
+
+    // lazer: ScreenStackFooter.cs ScreenStackFooter.footerContentChanged / BackButton.cs BackButton.PopOut
+    // The legacy button lives outside the screen. The player's hidden footer dismisses it
+    // at the push, while the outgoing loader is still drawing over the playfield.
+    fn hide_back_button(&mut self, now: f64) {
+        self.tree.set_clock_time(ClockId(0), now);
+        if let Some(footer) = &self.solo_footer {
+            footer.hide(&mut self.tree);
+        }
+        let Some(button) = self.back_button else { return };
+        self.tree.apply_op(button, Op::MoveToX { x: -70.0, duration: 400.0, easing: Easing::OutQuint });
+        self.tree.apply_op(button, Op::FadeOut { duration: 400.0, easing: Easing::OutQuint });
     }
 
     fn now(&self) -> f64 {
@@ -149,12 +240,10 @@ impl Stage {
         self.inputs.push(Input::Key(key, down));
     }
 
-    /// The window's input of this frame goes to the framework's input manager; true when there was any.
-    fn feed(&mut self, t: f64) -> bool {
-        let inputs = std::mem::take(&mut self.inputs);
-        let any = !inputs.is_empty();
-        self.input.update(&mut self.tree, t, &inputs);
-        any
+    /// Route this frame's window input to the framework's input manager.
+    fn feed(&mut self, t: f64) {
+        self.input.update(&mut self.tree, t, &self.inputs);
+        self.inputs.clear();
     }
 
     /// The cursor sprite follows the pointer.
@@ -197,11 +286,11 @@ impl Level {
     }
 
     fn at(&self, now: f64) -> f32 {
-        if self.duration <= 0.0 {
+        if self.duration <= 0.0 || now >= self.start + self.duration {
             return self.to;
         }
-        let k = self.easing.apply(((now - self.start) / self.duration).clamp(0.0, 1.0)) as f32;
-        self.from + (self.to - self.from) * k
+        let k = self.easing.apply(((now - self.start) / self.duration).clamp(0.0, 1.0));
+        crate::break_dim::fade_grey(self.from, self.to, k)
     }
 
     fn go(&mut self, now: f64, to: f32, duration: f64, easing: Easing) {
@@ -255,25 +344,94 @@ pub enum LoaderAction {
 }
 
 pub struct LoaderRun {
+    logo: Option<osu_lazer::main_menu::OsuLogo>,
+    logo_tracking: Option<(f64, Vec2)>,
     stage: Stage,
     screen: PlayerLoaderScreen,
-    beat: BeatSource,
+    /// The same preview track that drives the song select logo (PlayerLoader.LogoArriving).
+    pub(crate) beat: BeatSource,
     host: LoaderInput,
     entered_at: f64,
     stars: Option<f64>,
     stars_sent: bool,
-    stars_arrive_ms: f64,
+    stars_arrive_ms: Option<f64>,
     level: Level,
+    dim_content: Level,
     ignore_user_settings: bool,
     user_dim: f32,
     /// `Background.BlurAmount` the screen asked for (`PlayerLoader.Update`: 15, or 0 while the visual settings are hovered).
     blur: f32,
 }
 
-/// When the difficulty cache's answer reaches the screen (lazer: a background task; the slice uses 600 ms).
-const STARS_ARRIVE_MS: f64 = 600.0;
-
 impl LoaderRun {
+    // lazer: PlayerLoader.cs PlayerLoader.LogoArriving
+    pub fn arrive_from_select(&mut self, from: osu_lazer::song_select::host::LogoPose) {
+        let Some(logo) = &self.logo else { return };
+        let tree = &mut self.stage.tree;
+        let node = logo.node();
+        tree.clear_transforms(node, None);
+        tree.set_position(node, from.position);
+        tree.set_scale(node, from.scale);
+        tree.set_alpha(node, from.alpha);
+        tree.apply_op(node, Op::MoveTo { position: v2(0.5, 0.5), duration: 300.0, easing: Easing::OutQuint });
+        tree.apply_op(node, Op::ScaleTo { scale: v2(0.15, 0.15), duration: 300.0, easing: Easing::OutQuint });
+        tree.apply_op(node, Op::FadeIn { duration: 350.0, easing: Easing::None });
+    }
+
+    // lazer: PlayerLoader.cs PlayerLoader.LogoArriving and LogoTrackingContainer.cs UpdateAfterChildren
+    // The stack runs before the logo layer. The first 300 ms of MoveTo still run over the tracking position.
+    fn track_logo(&mut self, now: f64) {
+        let Some(logo) = &self.logo else { return };
+        if !self.screen.resuming() && now < self.entered_at + 250.0 {
+            return;
+        }
+        let tree = &mut self.stage.tree;
+        let node = tree.node(logo.node());
+        self.logo_tracking.get_or_insert((now, node.position));
+        let size = logo.size_for_flow(tree) * node.scale.x;
+        let metadata = &self.screen.metadata;
+        if tree.node(metadata.facade).size != v2(size, size) {
+            tree.set_size(metadata.facade, v2(size, size));
+            // ComputeLogoTrackingPosition reads the facade's screen quad. Even before the
+            // metadata fades in, the framework reads its ancestors' automatic sizes.
+            if !tree.node(metadata.root).is_present() {
+                tree.settle_auto_size(metadata.root);
+            }
+        }
+    }
+
+    // lazer: LogoTrackingContainer.cs LogoTrackingContainer.ComputeLogoTrackingPosition
+    fn position_logo(&mut self, now: f64) {
+        let (Some(logo), Some((start, from))) = (&self.logo, self.logo_tracking) else { return };
+        if !self.screen.resuming() && now <= self.entered_at + 300.0 {
+            return;
+        }
+        let tree = &mut self.stage.tree;
+        let parent = self.stage.content;
+        let size = tree.relative_to_absolute_factor(parent);
+        if size.x <= 0.0 || size.y <= 0.0 {
+            return;
+        }
+        let q = tree.screen_space_draw_quad(self.screen.metadata.facade);
+        // The toolbar inset is padding on our flattened screen. Position is relative to its padded corner.
+        let target = osu_lazer::screen_fx::child_position_at(tree, parent, (q.tl + q.tr + q.br + q.bl) * 0.25) / size;
+        let amount = if self.screen.resuming() { 1.0 } else { Easing::InOutExpo.apply(((now - start) / 500.0).clamp(0.0, 1.0)) as f32 };
+        tree.set_position(logo.node(), from + (target - from) * amount);
+    }
+
+    // lazer: PlayerLoader.cs PlayerLoader.LogoSuspending
+    fn suspend_logo(&mut self) {
+        self.logo_tracking = None;
+        if let Some(logo) = &self.logo {
+            let tree = &mut self.stage.tree;
+            let node = logo.node();
+            let scale = tree.node(node).scale * 0.8;
+            let duration = osu_lazer::player_loader::screen::CONTENT_OUT_DURATION;
+            tree.apply_op(node, Op::FadeOut { duration: duration * 0.5, easing: Easing::OutQuint });
+            tree.apply_op(node, Op::ScaleTo { scale, duration: duration * 2.0, easing: Easing::OutQuint });
+        }
+    }
+
     /// Runs on a clock the caller steps (ms) instead of the wall clock.
     pub fn set_manual_clock(&mut self, ms: f64) {
         self.stage.manual = Some(ms);
@@ -285,7 +443,7 @@ impl LoaderRun {
 
     /// When the star rating reaches the screen after it is entered (the oracle's frozen-clock runs fit 540 ms, `player_loader::slice::STARS_ARRIVE_MS`).
     pub fn set_stars_arrive_ms(&mut self, ms: f64) {
-        self.stars_arrive_ms = ms;
+        self.stars_arrive_ms = Some(ms);
     }
 
     pub fn player_loaded(&mut self) {
@@ -349,40 +507,91 @@ impl LoaderRun {
     /// The user's dim changed from the loader's own slider.
     pub fn set_user_dim(&mut self, dim: f32) {
         self.user_dim = dim;
+        self.update_dim(self.stage.now());
+    }
+
+    // lazer: PlayerLoader.cs PlayerLoader.Update -> UserDimContainer.cs UpdateVisuals
+    // The visual settings hover retargets the running fade, including on a quick pass across it.
+    fn update_dim(&mut self, time: f64) {
+        // lazer: SongSelect.cs SongSelect.updateBackgroundDim sets DimWhenUserSettingsIgnored
+        // on the same beatmap background that the loader, player and results reuse.
+        let to = if self.ignore_user_settings { background::brightness() } else { (1.0 - self.user_dim).clamp(0.0, 1.0) };
+        if self.dim_content.to != to {
+            self.dim_content.go(time, to, crate::break_dim::FADE_MS, Easing::OutQuint);
+        }
+    }
+
+    // lazer: Player.cs Player.fadeOut returns the shared background to IgnoreUserSettings.
+    // PlayerLoader.Update previews the user's dim again during a quick restart. Start
+    // that fade from the outgoing player, including any break already in progress.
+    pub(crate) fn inherit_player_dim(&mut self, level: f32, elapsed: f64) {
+        self.dim_content = Level::new(level);
+        self.update_dim(self.stage.now() - elapsed);
+    }
+
+    pub(crate) fn player_dim(&self, time: f64) -> crate::break_dim::BreakDim {
+        crate::break_dim::BreakDim::from_loader(self.level.at(time), self.dim_content.at(time))
     }
 
     /// lazer: PlayerLoader.Update previews the user's blur while hovering VisualSettings or on a quick restart.
     pub fn blur(&self) -> f32 {
-        osu_lazer::song_select::background::blur_target(self.blur, self.screen.groups.blur.get() as f32, self.ignore_user_settings)
+        background::blur_target(self.blur, self.screen.groups.blur.get() as f32, self.ignore_user_settings)
     }
 
     /// The grey level of the picture behind the screen now (`ApplyToBackground`: the brightness, and the user's dim unless the screen
     /// ignores it).
     pub fn level(&self) -> f32 {
-        let g = self.level.at(self.stage.now());
-        if self.ignore_user_settings {
-            g
-        } else {
-            g * (1.0 - self.user_dim).clamp(0.0, 1.0)
-        }
+        let now = self.stage.now();
+        self.level.at(now) * self.dim_content.at(now)
     }
 
     /// One frame at the wall clock (the order of `player_loader::slice::PlayerLoaderSlice::frame`).
     pub fn frame(&mut self) -> Vec<LoaderAction> {
+        self.frame_with_tray(self.stage.cursor.pointer.is_some_and(crate::updater::tray_contains))
+    }
+
+    fn frame_with_tray(&mut self, over_tray: bool) -> Vec<LoaderAction> {
         let t = self.stage.now();
         self.stage.tree.set_clock_time(ClockId(0), t);
         osu_lazer::screen_fx::apply_layout(&mut self.stage.tree, self.stage.content);
-        if self.stage.feed(t) {
+        if !self.stage.inputs.is_empty() {
             self.screen.note_activity(t);
         }
+        // lazer: NotificationOverlay.cs NotificationOverlay.ReceivePositionalInputAt
+        // The tray is in a separate tree. Clear hover only in the loader and restore it
+        // under a stationary pointer when the toast slides off. Neither resets the idle timer.
+        if over_tray {
+            self.stage.inputs.retain(|i| !matches!(i, Input::MouseMove(_)));
+            if self.stage.input.state.cursor_in_window {
+                self.stage.inputs.push(Input::CursorLeft);
+            }
+        } else if !self.stage.input.state.cursor_in_window
+            && let Some(p) = self.stage.cursor.pointer
+            && !self.stage.inputs.iter().any(|i| matches!(i, Input::MouseMove(_)))
+        {
+            self.stage.inputs.insert(0, Input::MouseMove(p));
+        }
+        self.stage.feed(t);
+        if self.stage.back_pressed.replace(false) || self.stage.solo_footer.as_mut().is_some_and(|f| f.update(&mut self.stage.tree)) {
+            self.screen.back(&mut self.stage.tree, t);
+        }
         let mut pending = Pending::default();
+        self.track_logo(t);
+        if let Some(logo) = &self.logo {
+            self.host.logo_hovered = self.stage.input.hovered().contains(&logo.node());
+            logo.update(&mut self.stage.tree, &self.beat, &mut pending, t, 1.0);
+        }
         self.screen.update(&mut self.stage.tree, &self.stage.input, &self.host, &self.beat, &mut pending, t);
         if let Some(stars) = self.stars
             && !self.stars_sent
-            && t - self.entered_at >= self.stars_arrive_ms
+            && self.stars_arrive_ms.map_or_else(|| self.screen.metadata.is_loaded(), |ms| t - self.entered_at >= ms)
         {
             self.stars_sent = true;
-            self.screen.set_star_rating(&mut self.stage.tree, stars);
+            if self.stars_arrive_ms.is_none() {
+                self.screen.metadata.show_cached_rating(&mut self.stage.tree, stars);
+            } else {
+                self.screen.set_star_rating(&mut self.stage.tree, stars);
+            }
         }
         self.stage.place_cursor();
         self.stage.tree.update();
@@ -390,7 +599,15 @@ impl LoaderRun {
             self.stage.tree.update();
         }
         let mut out = Vec::new();
-        for e in self.screen.take_events() {
+        let events = self.screen.take_events();
+        if !events.iter().any(|e| matches!(e, PlayerLoaderEvent::Ready | PlayerLoaderEvent::Back)) {
+            self.position_logo(t);
+        }
+        if let Some(logo) = &self.logo {
+            logo.refresh_input(&mut self.stage.tree);
+            logo.build_bars(&mut self.stage.tree);
+        }
+        for e in events {
             match e {
                 PlayerLoaderEvent::PreparePlayer { .. } => out.push(LoaderAction::Prepare),
                 PlayerLoaderEvent::Ready => out.push(LoaderAction::Ready),
@@ -409,6 +626,7 @@ impl LoaderRun {
                 PlayerLoaderEvent::Background(BackgroundRequest::Settings { ignore_user_settings, blur }) => {
                     // lazer: PlayerLoader.Update `b.BlurAmount.Value`; the one picture moves to it on the renderer (`Background.BlurTo`)
                     self.ignore_user_settings = ignore_user_settings;
+                    self.update_dim(t);
                     self.blur = blur;
                 }
                 PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value, duration, easing }) => self.level.go(t, value, duration, easing),
@@ -418,8 +636,8 @@ impl LoaderRun {
                 // `loader_started`, before the filters come off (lazer's order), and the prepared play's
                 // music — decoded beside the preview — installs at attach. The events of this same frame
                 // (the volume back at 1, the filters removed) still reach `track_fx` below/above in order.
-                // Storyboard and combo colour normalisation have no live setting in
-                // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
+                // Storyboards are outside this client's scope. Combo colour normalisation stays
+                // at its default. `UserBlocked` needs no host answer.
                 PlayerLoaderEvent::TrackStop
                 | PlayerLoaderEvent::ShowStoryboardChanged(_)
                 | PlayerLoaderEvent::ComboColourNormalisationChanged(_)
@@ -457,6 +675,7 @@ pub enum ResultsAction {
     WatchReplay(u64),
     CollectionsChanged(osu_lazer::song_select::collections::CollectionChange),
     Sound(HostSample),
+    Applause(ScoreRank),
 }
 
 pub struct ResultsRun {
@@ -475,6 +694,7 @@ pub struct ResultsRun {
     started: bool,
     last: Option<f64>,
     level: Level,
+    dim_content: Level,
     blur: f32,
 }
 
@@ -534,6 +754,7 @@ impl ResultsRun {
 
     /// `PerformanceBreakdownChart`'s calculation finished (`setPerformance`).
     pub(crate) fn set_performance(&mut self, breakdown: PerformanceBreakdown) {
+        self.screen.set_calculated_pp(self.stage.now(), breakdown.total);
         self.screen.set_performance(&mut self.stage.tree, breakdown);
     }
 
@@ -621,12 +842,24 @@ impl ResultsRun {
 
     /// The grey level of the picture behind the screen (`ApplyToBackground` of the results screen: dimmed to a grey, blurred).
     pub fn level(&self) -> f32 {
-        self.level.at(self.stage.now())
+        let now = self.stage.now();
+        self.level.at(now) * self.dim_content.at(now)
+    }
+
+    // lazer: Player.cs Player.fadeOut and UserDimContainer.cs UserDimContainer.UpdateVisuals
+    // Ignoring user settings releases the play dim over 800 ms. The outer 250 ms results tint
+    // runs independently, starting from the player's white tint.
+    pub(crate) fn inherit_player_dim(&mut self, level: f32) {
+        self.dim_content = Level::new(level);
+        self.dim_content.go(self.stage.now(), background::brightness(), crate::break_dim::FADE_MS, Easing::OutQuint);
     }
 
     fn update_screen(&mut self, t: f64, pending: &mut Pending) {
         {
             let mut env = ResultsEnv { input: &mut self.stage.input, out: &self.out, rep: pending, circulars: &self.circulars, textures: &self.textures, hover: self.hover.clone(), config: &self.config };
+            if self.stage.back_pressed.replace(false) {
+                self.screen.on_back_button(&mut self.stage.tree, &mut env, t);
+            }
             self.screen.update(&mut self.stage.tree, &mut env, t);
         }
         self.circulars.update(&mut self.stage.tree);
@@ -670,9 +903,7 @@ impl ResultsRun {
                     self.screen.set_replay_available(&mut self.stage.tree, self.replays.contains(&id));
                 }
                 ResultsEvent::Sound(p) => out.push(ResultsAction::Sound(host_sample(&p))),
-                ResultsEvent::Applause(rank) => {
-                    out.push(ResultsAction::Sound(HostSample { name: format!("Results/applause-{}", rank.name().to_ascii_lowercase()), frequency: 1.0, volume: 1.0, balance: 0.0 }));
-                }
+                ResultsEvent::Applause(rank) => out.push(ResultsAction::Applause(rank)),
                 ResultsEvent::Background { blur, dim_gray, duration, easing } => {
                     self.blur = blur;
                     self.level.go(t, dim_gray, duration, easing);
@@ -801,9 +1032,38 @@ impl Flow {
         let mut stage = Stage::new(fonts.loader, parts.cursor.clone(), size, false);
         let stack = stage.stack;
         let mut screen = PlayerLoaderScreen::build_with(&mut stage.tree, &mut stage.input, stack, &parts.loader, beatmap, settings, config, cover, size.x);
-        let now = stage.now();
+        // Start the scheduler and the tree on the same frame, after the loader is built.
+        stage.started = Instant::now();
+        let now = 0.0;
         screen.enter(&mut stage.tree, now);
+        // lazer: PlayerLoader.cs PlayerLoader.OnEntering
+        crate::updater::warn_if_muted([size.x, size.y]);
+        // lazer: OsuGame.cs OsuGame.LoadComplete. The logo is above the screens.
+        // Only its layout slot belongs to the metadata display that fades in after 500 ms.
+        let logo = (!config.quick_restart && !config.skip_waiting && !config.fast).then(|| {
+            let logo = osu_lazer::main_menu::OsuLogo::with_texture(&mut stage.tree, &mut stage.input, stage.content, parts.logo.clone(), &Default::default());
+            let node = logo.node();
+            stage.tree.set_position(node, v2(0.5, 0.5));
+            // lazer: PlayerLoader.cs PlayerLoader.LogoSuspending and LogoArriving
+            if config.resuming {
+                stage.tree.set_scale(node, v2(0.15, 0.15) * 0.8);
+                stage.tree.apply_op(node, Op::ScaleTo { scale: v2(0.15, 0.15), duration: 300.0, easing: Easing::OutQuint });
+            } else {
+                stage.tree.set_scale(node, v2(0.15, 0.15));
+            }
+            stage.tree.apply_op(node, Op::FadeIn { duration: 350.0, easing: Easing::None });
+            logo
+        });
+        if !config.quick_restart && config.allow_user_exit {
+            if config.replay {
+                stage.add_back_button(parts.back_icon.clone());
+            } else {
+                stage.solo_footer = Some(osu_lazer::song_select::footer::SoloFooter::build(&mut stage.tree, &mut stage.input, stage.content, parts.chevron.clone(), config.resuming));
+            }
+        }
         self.loader = Some(LoaderRun {
+            logo,
+            logo_tracking: None,
             stage,
             screen,
             beat: BeatSource::default(),
@@ -811,11 +1071,12 @@ impl Flow {
             entered_at: now,
             stars: None,
             stars_sent: false,
-            stars_arrive_ms: if config.fast { 0.0 } else { STARS_ARRIVE_MS },
+            stars_arrive_ms: config.fast.then_some(0.0),
             level: Level::new(1.0),
+            dim_content: Level::new(background::brightness()),
             ignore_user_settings: true,
             user_dim,
-            blur: osu_lazer::song_select::background::LOADER_BLUR,
+            blur: background::LOADER_BLUR,
         });
         Ok(())
     }
@@ -825,7 +1086,11 @@ impl Flow {
     /// `replay_player`: the play was a `ReplayPlayer` (a watched replay or Auto); `autoplay`: it had the Auto mod.
     pub fn begin_results(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>, replays: std::collections::HashSet<u64>, replay_player: bool, autoplay: bool) -> Result<(), String> {
         let screen_config = results_config(replay_player, autoplay);
-        self.begin_results_with(size, score, others, replays, screen_config)
+        self.begin_results_with(size, score, others, replays, screen_config)?;
+        if let Some(run) = self.results.as_mut() {
+            run.stage.add_back_button(self.parts.as_ref().and_then(|p| p.back_icon.clone()));
+        }
+        Ok(())
     }
 
     /// `begin_results` with the screen's own properties (the offscreen pictures show a bare `SoloResultsScreen(info)`, as the oracle does).
@@ -853,13 +1118,15 @@ impl Flow {
             s
         };
         screen.set_replay_available(&mut stage.tree, available);
-        self.results = Some(ResultsRun { selected, totals: Default::default(), classic: false, replays, stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0), blur: osu_lazer::song_select::background::RESULTS_BLUR });
+        self.results = Some(ResultsRun { selected, totals: Default::default(), classic: false, replays, stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0), dim_content: Level::new(background::brightness()), blur: background::RESULTS_BLUR });
         Ok(())
     }
 
     pub fn take_loader(&mut self) -> Option<(LoaderRun, f64)> {
-        self.loader.take().map(|run| {
+        self.loader.take().map(|mut run| {
             let now = run.stage.now();
+            run.stage.hide_back_button(now);
+            run.suspend_logo();
             (run, now)
         })
     }
@@ -870,6 +1137,8 @@ impl Flow {
             let now = run.stage.now();
             // Back has already called OnExiting. A failed load has not.
             run.stage.tree.set_clock_time(ClockId(0), now);
+            run.stage.hide_back_button(now);
+            run.suspend_logo();
             run.screen.exit(&mut run.stage.tree, now);
             // Back's exit events arrived with its frame; a failed load's are still in the outbox (the
             // filters reopening over CONTENT_OUT_DURATION, the volume adjustment coming off). The retiring
@@ -902,6 +1171,7 @@ impl Flow {
         // lazer: ResultsScreen.cs ResultsScreen.OnExiting
         if let Some(mut run) = self.results.take() {
             let now = run.stage.now();
+            run.stage.hide_back_button(now);
             fade_results(&mut run.stage.tree, run.screen.root, now);
             self.exiting_results = Some((run, now + RESULTS_EXIT_MS));
         }
@@ -934,6 +1204,8 @@ impl Flow {
 #[derive(Clone, Debug)]
 pub struct ResultsHandoff {
     pub misses: crate::miss_picker::MissPicker,
+    /// The watched replay's original player and time, separate from the local score identity.
+    pub recording: Option<(String, i64)>,
     pub record: ScoreRecord,
     /// The exact map snapshot played, or the file read when opening a saved score.
     pub map_bytes: Option<std::sync::Arc<[u8]>>,
@@ -1021,11 +1293,11 @@ pub fn local_date(date_ms: i64) -> Option<LocalDateTime> {
     Some(LocalDateTime { year: t.year, month: t.month, day: t.day, hour: t.hour, minute: t.minute })
 }
 
-/// The mods and the score the pp calculators take, from a saved play.
+/// The mods the difficulty and pp calculators take from a saved play.
 // The mods' settings come from the record's `mod_specs` (Hidden's "only fade approach circles", Classic, Magnetised, Deflate, the seeds of
 // Random and Target Practice, Mirror's axes). shortcut: a record with no spec for a mod (a line saved before the specs, an import without
 // settings) gets lazer's defaults, and Mirror, Random and Target Practice without their settings rate the plain map.
-pub(crate) fn pp_inputs(rec: &ScoreRecord) -> (osu_pp::Mods, PerfScore) {
+pub(crate) fn score_mods(rec: &ScoreRecord) -> osu_pp::Mods {
     let mut mods = osu_pp::Mods::NOMOD;
     for code in &rec.mods {
         // a difficulty override is written `AR9.3`, `CS4`, `OD8`, `HP5`
@@ -1053,6 +1325,11 @@ pub(crate) fn pp_inputs(rec: &ScoreRecord) -> (osu_pp::Mods, PerfScore) {
         // a speed with no DT, NC, HT or DC in the codes (`--rate`) is no mod: lazer's score multiplier does not see it
         mods.plain_rate = !rec.mods.iter().any(|c| matches!(c.as_str(), "DT" | "NC" | "HT" | "DC"));
     }
+    mods
+}
+
+pub(crate) fn pp_inputs(rec: &ScoreRecord) -> (osu_pp::Mods, PerfScore) {
+    let mods = score_mods(rec);
     let score = PerfScore {
         accuracy: rec.accuracy,
         max_combo: rec.max_combo as i32,
@@ -1070,20 +1347,19 @@ pub(crate) fn pp_inputs(rec: &ScoreRecord) -> (osu_pp::Mods, PerfScore) {
 /// The map's circle size after the mods of `rec` (`playableBeatmap.Difficulty.CircleSize`, the accuracy heatmap's object radius), without the
 /// calculation of `performance_breakdown`. `None` when the map cannot be loaded.
 pub fn circle_size(rec: &ScoreRecord, osu: &[u8]) -> Option<f32> {
-    osu_pp::circle_size(osu, &pp_inputs(rec).0).ok()
+    osu_pp::circle_size(osu, &score_mods(rec)).ok()
 }
 
-/// The star rating the expanded panel shows for the score: the beatmap's stored rating with no mods, else the rating for the score's mods
+/// The star rating the expanded panel shows for the score, calculated even for NoMod
 /// (`beatmapDifficultyCache.GetDifficultyAsync(beatmap, ruleset, score.Mods) ?? starDifficulty`, which is the stored rating when the
 /// calculation is impossible).
 // lazer: osu.Game/Screens/Ranking/Expanded/ExpandedPanelMiddleContent.cs ExpandedPanelMiddleContent.load
-// Callers run this off the frame thread (the results comparisons worker, and the played score's own stars thread in
-// `menu_screen::results_comparisons::spawn_played_stars`): a map the cache would hold already is still rated again.
 pub fn stars_with_mods(rec: &ScoreRecord, osu: Option<&[u8]>, stored: f64) -> f64 {
-    if rec.mods.is_empty() && (rec.rate - 1.0).abs() < 1e-9 {
-        return stored;
-    }
-    osu.and_then(|bytes| osu_pp::stars(bytes, &pp_inputs(rec).0).ok()).filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(stored)
+    osu.and_then(|bytes| star_rating(bytes, &score_mods(rec))).unwrap_or(stored)
+}
+
+pub(crate) fn star_rating(bytes: &[u8], mods: &osu_pp::Mods) -> Option<f64> {
+    osu_pp::stars(bytes, mods).ok().filter(|s| s.is_finite() && *s >= 0.0)
 }
 
 /// lazer: `PerformanceBreakdownChart.computePerformance` for a saved play of the map `osu` (the bytes of its `.osu`): the pp of the play and of
@@ -1135,7 +1411,8 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
     let tail_result = if classic_slider_tails(rec) { HitResult::SmallTickHit } else { HitResult::SliderTailHit };
     ResultsScore {
         id: rec.date_ms.max(0) as u64,
-        username: "osu-rs".into(),
+        // lazer: LocalUserState.cs LocalUserState.createGuestUser. A recording supplies its own name in played_score.
+        username: if auto { "Autoplay" } else { crate::lazer_hud::GUEST }.into(),
         // lazer: ScoreManager.GetBindableTotalScore: the score in the display mode of the settings
         // shortcut: read once when the screen is built, lazer's bindable also follows a change made while the results show
         total_score: rec.display_score(classic_score) as i64,
@@ -1217,7 +1494,7 @@ mod tests {
         rec.mods.clear();
         rec.rate = 1.0;
         let nomod = osu_pp::stars(OSU, &osu_pp::Mods::NOMOD).unwrap();
-        assert_eq!(stars_with_mods(&rec, Some(OSU), 123.0), 123.0, "no mods: the stored rating");
+        assert_eq!(stars_with_mods(&rec, Some(OSU), 123.0), nomod, "the current ruleset overrides a stale library rating");
         rec.mods = vec!["DT".into()];
         rec.rate = 1.5;
         let dt = stars_with_mods(&rec, Some(OSU), nomod);
@@ -1424,6 +1701,134 @@ mod tests {
         assert!(actions.contains(&ResultsAction::WatchReplay(id)), "F1 watched the replay: {actions:?}");
     }
 
+    #[test]
+    fn loader_and_results_restore_song_select_dim_on_the_oracle_clock() {
+        // capture_port.py --only flow-dim. The shared background uses the player's 70% dim
+        // until 1500 ms, when it starts ignoring the player's settings again.
+        let path = crate::manifest_dir().join("../../reference/golden/break-dim/restore-select.json");
+        let json = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let oracle: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let frames = oracle["snapshots"].as_array().unwrap();
+        assert_eq!(frames.len(), 16);
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 0.7).unwrap();
+        let mut loader = flow.loader.take().unwrap();
+        loader.ignore_user_settings = false;
+        loader.update_dim(0.0);
+        loader.ignore_user_settings = true;
+        loader.update_dim(1500.0);
+
+        let score = crate::scores::tests::sample("map", 900_000, 1, true);
+        let primary = results_score(&score, Vec::new(), &BeatmapDisplay::default(), false, false);
+        flow.begin_results([1280.0, 720.0], primary, Vec::new(), Default::default(), true, false).unwrap();
+        let run = flow.results.as_mut().unwrap();
+        run.set_manual_clock(0.0);
+        run.inherit_player_dim(0.3);
+        for frame in frames {
+            let time = frame["time"].as_f64().unwrap();
+            let node = frame["nodes"].as_array().unwrap().iter().find(|n| n["type"] == "Container").unwrap();
+            let content = node["colour"][0].as_f64().unwrap() as f32;
+            loader.set_manual_clock(time);
+            assert!((loader.level() - content).abs() < 1e-6, "loader at {time} ms");
+            if time >= 1500.0 {
+                let t = time - 1500.0;
+                run.set_manual_clock(t);
+                run.frame();
+                let tint = crate::break_dim::fade_grey(1.0, 0.5, (t / 250.0).min(1.0));
+                assert!((run.level() - tint * content).abs() < 1e-6, "results at {t} ms");
+            }
+        }
+        assert_eq!(run.level(), 0.45);
+    }
+
+    #[test]
+    fn quick_restart_black_layer_fades_over_the_incoming_player() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let config = LoaderConfig { resuming: true, quick_restart: true, ..Default::default() };
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &LoaderSettings::default(), config, None, 1.0).unwrap();
+        let loader = flow.loader.as_mut().unwrap();
+        loader.set_manual_clock(0.0);
+        loader.inherit_player_dim(0.0, 0.0);
+        assert_eq!(loader.level(), 0.0, "retry starts on the dimmed play, not the song-select picture");
+        loader.set_window_active(true);
+        loader.mouse_move(640.0, 360.0);
+        for t in (0..=100).step_by(4) {
+            loader.set_manual_clock(f64::from(t));
+            let actions = loader.frame();
+            if actions.contains(&LoaderAction::Prepare) {
+                loader.player_loaded();
+            }
+            if actions.contains(&LoaderAction::Ready) {
+                break;
+            }
+        }
+        let root = loader.screen.root;
+        let tree = &loader.stage.tree;
+        let black = *tree.node(root).children.iter().find(|&&id| tree.node(id).depth == f32::MAX).expect("restart layer");
+        let (mut outgoing, pushed) = flow.take_loader().unwrap();
+        assert!(pushed < 100.0, "immediately loaded restart pushed at {pushed}");
+        // lazer: PlayerLoader.cs PlayerLoader.OnSuspending fades the black box over 500 ms, OutQuint.
+        for ms in [0.0, 50.0, 100.0, 250.0] {
+            outgoing.set_transition_time(pushed + ms);
+            outgoing.stage.tick_drawables();
+            let tree = &outgoing.stage.tree;
+            let alpha = tree.node(black).alpha * tree.node(root).alpha;
+            let expected = (1.0 - ms as f32 / 500.0).powi(5);
+            assert!((alpha - expected).abs() < 0.001, "at +{ms} ms expected {expected}, got {alpha}");
+        }
+    }
+
+    #[test]
+    fn back_button_slides_away_as_the_player_enters() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 0.0).unwrap();
+        let loader = flow.loader.as_mut().unwrap();
+        loader.set_manual_clock(700.0);
+        loader.frame();
+        let button = loader.stage.solo_footer.as_ref().unwrap().root;
+        let (mut outgoing, pushed) = flow.take_loader().unwrap();
+        for (elapsed, alpha, y) in [(0.0, 1.0_f32, 0.0), (250.0, 1.0, 75.0 * 0.96875), (500.0, 0.0, 75.0)] {
+            outgoing.set_transition_time(pushed + elapsed);
+            outgoing.stage.tick_drawables();
+            let node = outgoing.stage.tree.node(button);
+            assert_eq!(node.alpha, alpha);
+            assert_eq!(node.position.y, y);
+        }
+    }
+
+    #[test]
+    fn back_button_leaves_the_loader_and_results() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let size = [1280.0, 720.0];
+        flow.begin_loader(size, &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 0.0).unwrap();
+        let loader = flow.loader.as_mut().unwrap();
+        for t in (0..=600).step_by(50) {
+            loader.set_manual_clock(f64::from(t));
+            loader.frame();
+        }
+        loader.mouse_move(40.0, 697.0);
+        loader.frame();
+        loader.mouse_button(MouseButton::Left, true);
+        loader.frame();
+        loader.mouse_button(MouseButton::Left, false);
+        assert!(loader.frame().contains(&LoaderAction::Back));
+
+        let score = crate::scores::tests::sample("map", 900_000, 1, true);
+        let primary = results_score(&score, Vec::new(), &BeatmapDisplay::default(), false, false);
+        flow.begin_results(size, primary, Vec::new(), Default::default(), true, false).unwrap();
+        let results = flow.results.as_mut().unwrap();
+        for t in (0..=600).step_by(50) {
+            results.set_manual_clock(f64::from(t));
+            results.frame();
+        }
+        results.mouse_move(40.0, 697.0);
+        results.frame();
+        results.mouse_button(MouseButton::Left, true);
+        results.frame();
+        results.mouse_button(MouseButton::Left, false);
+        assert!(results.frame().contains(&ResultsAction::Back));
+    }
+
     /// `+` and `-` on the loader are `GlobalAction.IncreaseOffset` / `DecreaseOffset` (lazer:
     /// `BeatmapOffsetControl.OnPressed` moves the offset by 1 ms), through `key_of` and `LoaderRun::key`.
     #[test]
@@ -1443,6 +1848,119 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_logo_tracks_the_loader_on_the_oracle_clock() {
+        // capture_port.py --only loader-logo. The oracle starts from the visible song-select logo.
+        let base = crate::manifest_dir().join("../../reference");
+        let golden: serde_json::Value = serde_json::from_slice(&std::fs::read(base.join("golden/ui/player-loader/logo.json")).unwrap()).unwrap();
+        let frames = golden["snapshots"].as_array().unwrap();
+        assert_eq!(frames.len(), 48);
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let beatmap = osu_lazer::player_loader::slice::read_beatmap(&base.join("maps/linear.osu"));
+        flow.begin_loader([1280.0, 720.0], &beatmap, &LoaderSettings::default(), LoaderConfig::default(), None, 0.0).unwrap();
+        let loader = flow.loader.as_mut().unwrap();
+        loader.set_stars(0.0);
+        loader.arrive_from_select(osu_lazer::song_select::host::LogoPose {
+            position: v2(1.0 - 76.0 * 0.9375 / 1280.0, 1.0 - 36.0 * 0.9375 / 720.0),
+            scale: v2(0.4, 0.4),
+            alpha: 1.0,
+        });
+        let mut next = 0.0;
+        let mut outgoing: Option<(LoaderRun, f64)> = None;
+        let mut failures = Vec::new();
+        for snap in frames {
+            let t = snap["time"].as_f64().unwrap();
+            while next <= t {
+                if let Some((run, _)) = outgoing.as_mut() {
+                    run.set_manual_clock(next);
+                    run.stage.tick_drawables();
+                } else {
+                    let loader = flow.loader.as_mut().unwrap();
+                    loader.set_manual_clock(next);
+                    let actions = loader.frame();
+                    if actions.contains(&LoaderAction::Prepare) {
+                        loader.player_loaded();
+                    }
+                    if actions.contains(&LoaderAction::Ready) {
+                        outgoing = flow.take_loader();
+                    }
+                }
+                next += 4.0;
+            }
+            let run = outgoing.as_ref().map(|(run, _)| run).or(flow.loader.as_ref()).unwrap();
+            let n = run.stage.tree.node(run.logo.as_ref().unwrap().node());
+            let expected = &snap["nodes"][0];
+            assert_eq!(expected["type"], "OsuLogo");
+            let pair = |k: &str| v2(expected[k][0].as_f64().unwrap() as f32, expected[k][1].as_f64().unwrap() as f32);
+            let px = (n.position - pair("position")) * v2(1280.0, 720.0);
+            let scale = n.scale - pair("scale");
+            let alpha = n.alpha - expected["alpha"].as_f64().unwrap() as f32;
+            if px.x.abs() > 0.5 || px.y.abs() > 0.5 || scale.x.abs() > 1e-6 || scale.y.abs() > 1e-6 || alpha.abs() > 1e-6 {
+                failures.push(format!("{t} ms delta {px:?} px, scale {scale:?}, alpha {alpha}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    // lazer: PlayerLoader.cs PlayerLoader.LogoArriving and LogoTrackingContainer.cs UpdateAfterChildren
+    #[test]
+    fn loader_logo_centres_on_its_slot_with_a_toolbar_and_on_retry() {
+        use osu_lazer::screen_fx;
+        let base = crate::manifest_dir().join("../../reference");
+        let beatmap = osu_lazer::player_loader::slice::read_beatmap(&base.join("maps/linear.osu"));
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let previous = screen_fx::layout();
+        let mut deltas = Vec::new();
+        for (resuming, top_inset, until) in [(false, 40.0, 1050), (true, 0.0, 240)] {
+            screen_fx::set_layout(screen_fx::ScreenLayout { top_inset, ..Default::default() });
+            let config = LoaderConfig { resuming, ..Default::default() };
+            flow.begin_loader([1280.0, 720.0], &beatmap, &LoaderSettings::default(), config, None, 0.0).unwrap();
+            let loader = flow.loader.as_mut().unwrap();
+            for t in (0..=until).step_by(4) {
+                loader.set_manual_clock(f64::from(t));
+                loader.frame();
+            }
+            let tree = &loader.stage.tree;
+            let centre = |id| {
+                let q = tree.screen_space_draw_quad(id);
+                (q.tl + q.tr + q.br + q.bl) * 0.25
+            };
+            let logo = loader.logo.as_ref().unwrap().node();
+            let slot = loader.screen.metadata.facade;
+            deltas.push(centre(logo) - centre(slot));
+            flow.take_loader();
+        }
+        screen_fx::set_layout(previous);
+        for delta in &deltas {
+            assert!(delta.x.abs() <= 0.5 && delta.y.abs() <= 0.5, "logo offsets in pixels: {deltas:?}");
+        }
+    }
+
+    #[test]
+    fn loader_logo_samples_the_preview_and_decays_when_it_stops() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 0.0).unwrap();
+        let run = flow.loader.as_mut().unwrap();
+        let mut levels = osu_audio::MusicLevels::default();
+        levels.frequency[7] = 0.8;
+        crate::lazer_menu::set_clock(&mut run.beat, Some(1200.0));
+        crate::lazer_menu::set_levels(&mut run.beat, &levels);
+        // Let the logo fade in and run its 50 ms visualiser across several updates.
+        for t in (0..=600).step_by(25) {
+            run.set_manual_clock(f64::from(t));
+            run.frame();
+        }
+        let peak = |r: &LoaderRun| r.logo.as_ref().unwrap().bars().into_iter().fold(0.0_f32, f32::max);
+        let loud = peak(run);
+        let disc = run.stage.tree.node(run.logo.as_ref().unwrap().node());
+        assert!(loud > 0.0, "alpha={}, present={}, bin={}", disc.alpha, disc.is_present(), run.beat.frequency_amplitudes[7]);
+        crate::lazer_menu::set_clock(&mut run.beat, None);
+        crate::lazer_menu::set_levels(&mut run.beat, &osu_audio::MusicLevels::default());
+        run.set_manual_clock(650.0);
+        run.frame();
+        assert!(peak(run) < loud);
+    }
+
+    #[test]
     fn loader_previews_user_blur_while_hovered_and_reports_slider_changes() {
         let mut flow = Flow::new(crate::skin::asset_dir());
         let settings = LoaderSettings { blur: 0.5, ..Default::default() };
@@ -1456,6 +1974,13 @@ mod tests {
         let q = run.stage.tree.screen_space_draw_quad(run.screen.groups.visual.root);
         run.mouse_move((q.tl.x + q.br.x) * 0.5, (q.tl.y + q.br.y) * 0.5);
         run.frame();
+        assert_eq!(run.blur(), 12.5);
+        // The low-volume toast covers this group, then slides away without another mouse event.
+        let original = run.stage.cursor.pointer;
+        run.frame_with_tray(true);
+        assert_eq!(run.blur(), 15.0);
+        assert_eq!(run.stage.cursor.pointer, original);
+        run.frame_with_tray(false);
         assert_eq!(run.blur(), 12.5);
         run.screen.groups.blur.set(0.75);
         assert!(run.frame().contains(&LoaderAction::Blur(0.75)));
@@ -1518,11 +2043,36 @@ mod tests {
     }
 
     #[test]
+    fn loader_preview_retargets_the_current_fade_and_carries_it_into_play() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 1.0).unwrap();
+        let run = flow.loader.as_mut().unwrap();
+        run.set_manual_clock(0.0);
+        run.ignore_user_settings = false;
+        run.update_dim(0.0);
+        assert_eq!(run.level(), 0.9);
+        run.set_manual_clock(120.0);
+        let midway = run.level();
+        assert!(midway > 0.0 && midway < 0.9);
+        run.ignore_user_settings = true;
+        run.update_dim(120.0);
+        assert_eq!(run.level(), midway);
+        run.set_manual_clock(240.0);
+        assert!(run.level() > midway && run.level() < 0.9);
+        let mut play = run.player_dim(240.0);
+        assert_eq!(play.brightness_from_white(0.0, 1.0, 0.0), run.level());
+        assert_eq!(play.brightness_from_white(800.0, 1.0, 0.0), 0.0);
+        run.set_manual_clock(920.0);
+        assert_eq!(run.level(), 0.9);
+    }
+
+    #[test]
     fn the_level_moves_to_its_target() {
         let mut l = Level::new(1.0);
         l.go(100.0, 0.8, 200.0, Easing::None);
         assert_eq!(l.at(100.0), 1.0);
-        assert!((l.at(200.0) - 0.9).abs() < 1e-6);
+        // Framework FadeColour interpolates linear RGB, then converts to sRGB for drawing.
+        assert!((l.at(200.0) - 0.9072892).abs() < 1e-6);
         assert!((l.at(400.0) - 0.8).abs() < 1e-6);
     }
 }

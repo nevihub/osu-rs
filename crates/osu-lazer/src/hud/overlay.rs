@@ -65,7 +65,7 @@ pub struct HudConfig {
     pub counter_stores: CounterStores,
     /// The textures of the key counters, the mod icons and the avatars.
     pub textures: HudTextures,
-    /// The gameplay clock the HUD's transforms run on (`IGameplayClock`).
+    /// Beatmap time for the progress, break and skip overlays (`IGameplayClock`).
     pub clock: ClockId,
     /// `PlayfieldSkinLayer`'s place in the HUD's own units (`DrawableRuleset.Playfield.SkinnableComponentScreenSpaceDrawQuad` mapped
     /// into the HUD): position and size. The playfield decides it; the host passes it on.
@@ -150,6 +150,11 @@ pub struct Hud {
     failing: FailingLayer,
     layout_applied: bool,
     last_time: Option<f64>,
+    /// `ScoreProcessor.Combo` of the last frame.
+    last_combo: Option<i32>,
+    animation_time: f64,
+    animation_clock: Option<ClockId>,
+    playback_rate: f64,
     show_hud: bool,
     /// `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic` (the score counters and the gameplay leaderboard show `HudState::classic_score`).
     classic_score: bool,
@@ -221,8 +226,10 @@ impl Hud {
         tree.set_padding(top_left, MarginPadding::all(44.0));
         tree.set_spacing(top_left, v2(5.0, 5.0));
 
-        // TopRightElements: `ModDisplay = CreateModsContainer()`
-        let mod_display = ModDisplay::add_with_mods(tree, top_right, &cfg.setup.hud_mods, &cfg.textures, cfg.setup.replay_loaded || cfg.setup.key_overlay, true);
+        // lazer: HUDOverlay.cs HUDOverlay.LoadComplete binds the mod fade to replayLoaded alone.
+        let mod_display = ModDisplay::add_with_mods(tree, top_right, &cfg.setup.hud_mods, &cfg.textures, cfg.setup.replay_loaded, true);
+        // lazer: KeyCounterDisplay.cs KeyCounterDisplay.UpdateVisibility
+        let show_keys = cfg.setup.replay_loaded || cfg.setup.key_overlay;
 
         // the skin's containers: SkinnableContainer.Reload wraps the skin's `DefaultSkinComponentsContainer`
         let main_content = composite(tree, main_components, "DefaultSkinComponentsContainer");
@@ -249,7 +256,7 @@ impl Hud {
                 let pp = PerformancePointsCounter::add(tree, main_content, cfg.counter_stores);
                 tree.set_scale(pp.root, v2(0.8, 0.8));
                 let song_progress = SongProgress::add(tree, main_content, &mut uprights, &cfg.setup);
-                let key_counter = KeyCounterDisplay::add(tree, main_content, &mut uprights, &mut circulars, cfg.setup.replay_loaded || cfg.setup.key_overlay);
+                let key_counter = KeyCounterDisplay::add(tree, main_content, &mut uprights, &mut circulars, show_keys);
                 let list = vec![wedge0, wedge1, score.root, health.root, health_line, accuracy.root, pp.root, song_progress.root, key_counter.root];
                 // `with a ruleset` follows below; the combo counter is part of it
                 let combo = ComboCounter::add(tree, ruleset_content, cfg.counter_stores);
@@ -269,7 +276,7 @@ impl Hud {
                 let accuracy = DefaultAccuracyCounter::add(tree, main_content);
                 let health = DefaultHealthDisplay::add(tree, main_content);
                 let song_progress = DefaultSongProgress::add(tree, main_content, &mut uprights, &cfg.setup);
-                let key_counter = DefaultKeyCounterDisplay::add(tree, main_content, &cfg.textures, cfg.setup.replay_loaded);
+                let key_counter = DefaultKeyCounterDisplay::add(tree, main_content, &cfg.textures, show_keys);
                 let pp = TrianglesPerformancePointsCounter::add(tree, main_content);
                 let list = vec![combo.root, score.root, accuracy.root, health.root, song_progress.root, key_counter.root, pp.root];
                 // ... with a ruleset
@@ -289,7 +296,7 @@ impl Hud {
                 let list = vec![score.root, accuracy.root, song_progress.root, health.root];
                 // OsuLegacySkinTransformer.GetDrawableComponent, MainHUDComponents with the osu! ruleset
                 let combo = LegacyComboCounter::add(tree, ruleset_content, &skin.combo_font);
-                let key_counter = LegacyKeyCounterDisplay::add(tree, ruleset_content, &mut uprights, skin, cfg.setup.replay_loaded || cfg.setup.key_overlay);
+                let key_counter = LegacyKeyCounterDisplay::add(tree, ruleset_content, &mut uprights, skin, show_keys);
                 let spectators = SpectatorList::add(tree, ruleset_content);
                 let leaderboard = GameplayLeaderboard::add(tree, ruleset_content, &cfg.setup, &cfg.textures);
                 gameplay_leaderboard = Some(leaderboard);
@@ -361,22 +368,66 @@ impl Hud {
             failing,
             layout_applied: false,
             last_time: None,
+            last_combo: None,
+            animation_time: 0.0,
+            animation_clock: None,
+            playback_rate: 1.0,
             show_hud: true,
             main_list,
             ruleset_list,
         }
     }
 
+    /// lazer: Player.createOverlayComponents and GameplayClockContainer.Content.
+    /// A recorded map timeline needs its rate to recover the host's elapsed time.
+    pub fn set_playback_rate(&mut self, rate: f64) {
+        if rate.is_finite() && rate > 0.0 {
+            self.playback_rate = rate;
+        }
+    }
+
+    /// Bind the host's clock before applying visibility and leaderboard transforms. A live tree
+    /// can reuse this clock when a seek rebuilds the HUD. Break and skip are siblings of the HUD.
+    // lazer: Player.cs Player.createOverlayComponents and GameplayClockContainer.cs GameplayClockContainer.Content
+    pub fn set_animation_clock(&mut self, tree: &mut Tree, clock: ClockId) {
+        if self.animation_clock != Some(clock) {
+            tree.set_clock(self.root, Some(clock));
+            self.animation_clock = Some(clock);
+        }
+    }
+
     /// Applies the frame's values (before `Tree::update`).
     pub fn pre_update(&mut self, tree: &mut Tree, frame: &HudFrame) {
+        self.pre_update_at(tree, frame, None);
+    }
+
+    fn pre_update_at(&mut self, tree: &mut Tree, frame: &HudFrame, host_ms: Option<f64>) {
         let now = frame.time;
         let s = &frame.state;
         // lazer: a rolling counter's `TransformTo(DisplayedCount, ...)` starts at the counter's `Clock.CurrentTime` (`TransformStartTime`): the
-        // gameplay clock's time of the host frame, though the judgement that changed the value was applied in a FrameStabilityContainer sub-step
+        // host frame's time, though the judgement that changed the value was applied in a FrameStabilityContainer sub-step
         // at the replay frame's time. PROVEN: with the judge run at the oracle's 4 ms host step the score text agrees with the oracle's at
         // each of 58 frames (every 8 ms from 5992 to 6448 ms, `hud_check --golden`); the earlier misfit was the feed's 16 ms judge steps.
-        let at = now;
         let elapsed = self.last_time.map_or(0.0, |t| now - t);
+        // lazer: Player.cs Player.createOverlayComponents. HUDOverlay inherits the host clock, unlike
+        // BreakOverlay. Stalls, pauses and corrections of the music clock must not stretch a running roll.
+        // Offline fixtures have only a map clock, so integrate their rate-adjusted deltas.
+        let host = if let Some(t) = host_ms {
+            t
+        } else if self.last_time.is_none() || elapsed < 0.0 || (self.playback_rate == 1.0 && self.last_time == Some(self.animation_time)) {
+            now
+        } else {
+            self.animation_time + elapsed / self.playback_rate
+        };
+        let host_elapsed = self.last_time.map_or(0.0, |_| host - self.animation_time);
+        self.animation_time = host;
+        if let Some(clock) = self.animation_clock {
+            tree.set_clock_time(clock, host);
+        } else if host_ms.is_some() || self.playback_rate != 1.0 {
+            let clock = tree.add_clock(host);
+            self.set_animation_clock(tree, clock);
+        }
+        let animation = HudFrame { time: host, ..*frame };
         self.cursor = frame.cursor;
         if !self.skip_built {
             // Player: `CreateSkipOverlay(DrawableRuleset.GameplayStartTime)`, `GameplayStartTime` = first object's start - 2000
@@ -392,28 +443,34 @@ impl Hud {
         }
         // lazer: GameplayScoreCounter.updateDisplayScore: `scoreProcessor.GetDisplayScore(scoreDisplayMode.Value)`
         let shown_score = if self.classic_score { s.classic_score } else { s.total_score };
+        // lazer: `Combo.BindValueChanged` runs once per judgement, so a miss and a hit in one frame (a hit that note lock lets through
+        // misses the notes before it) both animate: the break, then the first count.
+        for combo in combo_changes(self.last_combo.replace(s.combo), s.combo, frame.judgements) {
+            match &mut self.parts {
+                Parts::Argon(a) => a.combo.update(tree, host, host, combo),
+                Parts::Triangles(t) => t.combo.update(tree, host, host, combo),
+                Parts::Legacy(l) => l.combo.update(tree, host, combo),
+            }
+        }
         match &mut self.parts {
             Parts::Argon(a) => {
-                a.score.update(tree, now, at, shown_score);
-                a.accuracy.update(tree, now, at, s.accuracy);
-                a.combo.update(tree, now, at, s.combo);
-                a.pp.update(tree, now, s.performance_points);
-                a.health.update(tree, frame);
+                a.score.update(tree, host, host, shown_score);
+                a.accuracy.update(tree, host, host, s.accuracy);
+                a.pp.update(tree, host, s.performance_points);
+                a.health.update(tree, &animation);
                 a.key_counter.update(tree, &s.keys);
             }
             Parts::Triangles(t) => {
-                t.combo.update(tree, now, at, s.combo);
-                t.score.update(tree, now, at, shown_score);
-                t.accuracy.update(tree, now, at, s.accuracy);
-                t.health.update(tree, frame);
+                t.score.update(tree, host, host, shown_score);
+                t.accuracy.update(tree, host, host, s.accuracy);
+                t.health.update(tree, &animation);
                 t.key_counter.update(tree, &s.keys);
-                t.pp.update(tree, now, s.performance_points);
+                t.pp.update(tree, host, s.performance_points);
             }
             Parts::Legacy(l) => {
-                l.score.update(tree, now, at, shown_score);
-                l.accuracy.update(tree, now, at, s.accuracy);
-                l.combo.update(tree, now, s.combo);
-                l.health.update(tree, frame);
+                l.score.update(tree, host, host, shown_score);
+                l.accuracy.update(tree, host, host, s.accuracy);
+                l.health.update(tree, &animation);
                 l.key_counter.update(tree, &s.keys);
                 l.hit_error.update(tree, now, frame.judgements);
             }
@@ -423,15 +480,15 @@ impl Hud {
         // lazer: osu.Game/Screens/Play/Leaderboards/GameplayLeaderboardScore.cs GameplayLeaderboardScore
         self.gameplay_leaderboard.update(tree, shown_score, s.accuracy, s.max_combo);
         for m in &mut self.hit_errors {
-            m.update(tree, now, frame.judgements);
+            m.update(tree, host, frame.judgements);
         }
         self.last_time = Some(now);
         match &mut self.parts {
-            Parts::Argon(a) => a.song_progress.update(tree, now, elapsed),
-            Parts::Triangles(t) => t.song_progress.update(tree, now, elapsed),
+            Parts::Argon(a) => a.song_progress.update(tree, now, host_elapsed),
+            Parts::Triangles(t) => t.song_progress.update(tree, now, host_elapsed),
             Parts::Legacy(l) => l.song_progress.update(tree, now),
         }
-        self.failing.update(tree, s.health, elapsed);
+        self.failing.update(tree, s.health, host_elapsed);
     }
 
     /// Gives the emit walk the uniform blocks of the nodes drawn by lazer's own shaders (the Argon health bar). After `Tree::update`.
@@ -489,7 +546,7 @@ impl Hud {
             tree.refresh();
         }
         update_circulars(tree, &self.circulars);
-        let now = self.last_time.unwrap_or(0.0);
+        let now = self.animation_time;
         for m in &mut self.hit_errors {
             m.post_update(tree, now);
         }
@@ -527,7 +584,13 @@ impl Hud {
 
     /// One whole frame for a host that owns the tree.
     pub fn frame(&mut self, tree: &mut Tree, frame: &HudFrame) {
-        self.pre_update(tree, frame);
+        self.frame_with_host_time(tree, frame, None);
+    }
+
+    /// A live frame carries the monotonic update timestamp sampled alongside the gameplay clock.
+    /// Offline renders use `None` to advance deterministically from the supplied map timeline.
+    pub fn frame_with_host_time(&mut self, tree: &mut Tree, frame: &HudFrame, host_ms: Option<f64>) {
+        self.pre_update_at(tree, frame, host_ms);
         tree.update_layout();
         self.post_update(tree);
     }
@@ -875,9 +938,81 @@ fn box_element(tree: &mut Tree, parent: NodeId) -> NodeId {
     e
 }
 
+/// The values the combo takes in a frame: after each of its judgements, then `now`. Only `now` when the judgements do not lead there from
+/// `last` (a HUD's first frame, a combo the host set).
+// lazer: ScoreProcessor.cs ScoreProcessor.ApplyResultInternal (`IncreasesCombo`: `Combo.Value++`, `BreaksCombo`: `Combo.Value = 0`)
+fn combo_changes(last: Option<i32>, now: i32, judgements: &[HudJudgement]) -> impl Iterator<Item = i32> + '_ {
+    let step = |combo: i32, j: &HudJudgement| {
+        if j.result.increases_combo() {
+            combo + 1
+        } else if j.result.breaks_combo() {
+            0
+        } else {
+            combo
+        }
+    };
+    let start = last.filter(|&last| judgements.iter().fold(last, step) == now);
+    let steps = if start.is_some() { judgements } else { &[] };
+    steps
+        .iter()
+        .scan(start.unwrap_or(now), move |combo, j| {
+            *combo = step(*combo, j);
+            Some(*combo)
+        })
+        .chain(std::iter::once(now))
+}
+
 #[cfg(test)]
 mod transition_tests {
     use super::*;
+    use osu_judge::{HitResult, JudgementScore};
+
+    fn judged(result: HitResult) -> HudJudgement {
+        HudJudgement { result, time_offset: 0.0, applied_at: 0.0, has_hit_window: true, health_change: 0.0, object_end_time: 0.0, score: JudgementScore::default() }
+    }
+
+    #[test]
+    fn every_judgement_of_a_frame_changes_the_combo() {
+        use HitResult::{Great, IgnoreHit, Miss};
+        let changes = |last, now, results: &[HitResult]| {
+            let judgements: Vec<_> = results.iter().map(|&r| judged(r)).collect();
+            combo_changes(last, now, &judgements).collect::<Vec<_>>()
+        };
+        assert_eq!(changes(Some(50), 1, &[Miss, Great]), [0, 1, 1]);
+        assert_eq!(changes(Some(50), 0, &[Great, Miss]), [51, 0, 0]);
+        assert_eq!(changes(Some(50), 52, &[Great, IgnoreHit, Great]), [51, 51, 52, 52]);
+        assert_eq!(changes(Some(50), 50, &[]), [50]);
+        assert_eq!(changes(None, 7, &[Great]), [7]);
+        assert_eq!(changes(Some(3), 7, &[Great]), [7], "judgements that do not lead to the combo are not replayed");
+    }
+
+    /// lazer: ArgonComboCounter.load: a miss flashes the number red, also when a hit follows in the same frame.
+    #[test]
+    fn a_miss_and_a_hit_in_one_frame_still_flash_the_combo() {
+        for (results, flashes) in [(&[HitResult::Miss, HitResult::Great][..], true), (&[HitResult::Great][..], false)] {
+            let mut tree = Tree::new();
+            let root = tree.root();
+            tree.set_size(root, v2(1366.0, 768.0));
+            let clock = tree.add_clock(0.0);
+            let text = tree.add_font_store(osu_render::FontStore::new(100.0));
+            let wireframes = tree.add_font_store(osu_render::FontStore::new(100.0));
+            let mut hud = Hud::new(&mut tree, root, HudConfig {
+                skin: HudSkin::Argon, setup: HudSetup::default(),
+                counter_stores: CounterStores { text, wireframes }, textures: HudTextures::default(),
+                clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: None,
+            });
+            let judgements: Vec<_> = results.iter().map(|&r| judged(r)).collect();
+            let combo = if flashes { 1 } else { 51 };
+            for (time, combo, judgements) in [(0.0, 50, &[][..]), (16.0, combo, &judgements[..]), (32.0, combo, &[][..])] {
+                tree.set_clock_time(clock, time);
+                let state = HudState { combo, ..Default::default() };
+                hud.frame_with_host_time(&mut tree, &HudFrame { time, state, cursor: Vec2::ZERO, judgements }, Some(time));
+            }
+            let Parts::Argon(parts) = &hud.parts else { unreachable!() };
+            let colour = tree.node(parts.combo.text.root).colour.tl.0;
+            assert_eq!(colour.g < 0.9, flashes, "{results:?}: {colour:?}");
+        }
+    }
 
     #[test]
     fn gameplay_leaderboard_respects_configuration_and_player_visibility() {
@@ -896,6 +1031,68 @@ mod transition_tests {
             tree.set_clock_time(ClockId(0), (index + 1) as f64 * 100.0);
             tree.update();
             assert_eq!(tree.node(board.flow).alpha, expected);
+        }
+    }
+
+    #[test]
+    fn rolling_counters_follow_elapsed_time_across_rate_changes() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let clock = tree.add_clock(0.0);
+        let text = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let wireframes = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let mut hud = Hud::new(&mut tree, root, HudConfig {
+            skin: HudSkin::Argon, setup: HudSetup::default(),
+            counter_stores: CounterStores { text, wireframes }, textures: HudTextures::default(),
+            clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: None,
+        });
+        for (time, rate, expected) in [(0.0, 1.5, 0.0), (150.0, 1.5, 100.0), (225.0, 0.75, 200.0), (250.0, 1.0, 225.0)] {
+            hud.set_playback_rate(rate);
+            tree.set_clock_time(clock, time);
+            hud.frame(&mut tree, &HudFrame { time, state: Default::default(), cursor: Vec2::ZERO, judgements: &[] });
+            assert_eq!(hud.animation_time, expected);
+            assert_eq!(tree.time_of(hud.main_components), expected);
+            assert_eq!(tree.time_of(hud.break_overlay.root), time);
+        }
+
+        // A live score counter advances on the update clock even if the map stops or is corrected.
+        // Argon takes 250 ms with Easing.Out, so its halfway value is 75% of the target.
+        hud.set_playback_rate(1.5);
+        for (host, time, expected) in [(1000.0, 400.0, "0"), (1125.0, 400.0, "750"), (1250.0, 405.0, "1000")] {
+            tree.set_clock_time(clock, time);
+            let state = HudState { total_score: 1000, ..Default::default() };
+            hud.frame_with_host_time(&mut tree, &HudFrame { time, state, cursor: Vec2::ZERO, judgements: &[] }, Some(host));
+            assert_eq!(hud.argon_score_text(&tree).unwrap().0, expected);
+            assert_eq!(tree.time_of(hud.main_components), host);
+            assert_eq!(tree.time_of(hud.break_overlay.root), time);
+        }
+    }
+
+    #[test]
+    fn key_overlay_shows_keys_without_pinning_the_mod_icons() {
+        for (replay_loaded, key_overlay) in [(false, true), (true, false), (false, false)] {
+            let mut tree = Tree::new();
+            let root = tree.root();
+            tree.set_size(root, v2(1366.0, 768.0));
+            let clock = tree.add_clock(0.0);
+            let text = tree.add_font_store(osu_render::FontStore::new(100.0));
+            let wireframes = tree.add_font_store(osu_render::FontStore::new(100.0));
+            let setup = HudSetup { key_overlay, replay_loaded, hud_mods: vec!["DT".into(), "HD".into()], ..HudSetup::default() };
+            let mut hud = Hud::new(&mut tree, root, HudConfig {
+                skin: HudSkin::Triangles, setup, counter_stores: CounterStores { text, wireframes },
+                textures: HudTextures::default(), clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: None,
+            });
+            hud.set_playback_rate(1.5);
+            for (host, alpha) in [(0.0, 1.0), (2000.0, 1.0), (2100.0, 0.5), (2200.0, 0.0)] {
+                let time = host * 1.5;
+                tree.set_clock_time(clock, time);
+                hud.frame_with_host_time(&mut tree, &HudFrame { time, state: Default::default(), cursor: Vec2::ZERO, judgements: &[] }, Some(host));
+                assert_eq!(tree.node(hud.mod_display.root).alpha, if replay_loaded { 1.0 } else { alpha });
+            }
+            let Parts::Triangles(t) = &hud.parts else { unreachable!() };
+            let keys = tree.node(t.key_counter.root).children[0];
+            assert_eq!(tree.node(keys).alpha, if replay_loaded || key_overlay { 1.0 } else { 0.0 });
         }
     }
 

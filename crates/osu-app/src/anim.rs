@@ -114,6 +114,7 @@ pub fn tinted(c: [f32; 3], factor: f32) -> [f32; 3] {
 }
 
 /// A colour times another one, channel by channel, in linear light (white on either side leaves the other).
+/// lazer: SRGBColour.cs SRGBColour.operator *
 pub fn tinted_by(c: [f32; 3], t: [f32; 3]) -> [f32; 3] {
     let mut out = c;
     for i in 0..3 {
@@ -139,6 +140,7 @@ pub fn srgb_from_linear(c: f64) -> f64 {
 }
 
 /// `circle_look` for a circle hit at `hit` (map time) instead of exactly on time.
+/// lazer: DrawableHitCircle.cs DrawableHitCircle.UpdateInitialTransforms, UpdateStartTimeStateTransforms; ArgonMainCirclePiece.cs ArgonMainCirclePiece.updateStateTransforms
 pub fn circle_look_at(t: f64, start: f64, hit: f64, preempt: f64, fade_in: f64) -> Option<CircleLook> {
     let appear = start - preempt;
     if t < appear || t >= hit + CIRCLE_LIFETIME {
@@ -237,6 +239,7 @@ pub const MISS_FADE: f64 = 100.0;
 /// A slider tick with a result. lazer: DrawableSliderTick.UpdateHitStateTransforms: a hit fades out in 150 ms
 /// (OutQuint) while growing; a miss fades out in the same time without growing. Before its result it sits
 /// there as it was at its start time.
+/// lazer: DrawableSliderTick.cs DrawableSliderTick.UpdateHitStateTransforms
 pub fn tick_look_fate(t: f64, appear: f64, start: f64, fate: Fate) -> Option<(f32, f32)> {
     match fate {
         Fate::Hit(h) => tick_look(t, appear, h),

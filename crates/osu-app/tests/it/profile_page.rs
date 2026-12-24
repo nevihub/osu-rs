@@ -103,7 +103,7 @@ fn frames(n: usize) {
 }
 
 fn toolbar_up() {
-    lazer_toolbar::set_wanted(true, SIZE);
+    lazer_toolbar::set_wanted(true, false, SIZE);
     // the toolbar's slide in (500 ms) and the first layout
     std::thread::sleep(Duration::from_millis(600));
     frames(40);

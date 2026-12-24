@@ -92,7 +92,19 @@ pub fn apply_layout(tree: &mut osu_ui::Tree, content: osu_ui::NodeId) {
     use osu_ui::{v2, Color4, ColourInfo, MarginPadding, SrgbColour};
     let l = layout();
     crate::ui_scale::refresh(tree, content);
-    tree.set_padding(content, MarginPadding { left: 0.0, top: l.top_inset, right: 0.0, bottom: 0.0 });
+    // lazer: OsuGame.cs OsuGame.UpdateAfterChildren pads ScreenOffsetContainer *outside*
+    // ScreenContainer. DrawSizePreservingFillContainer.Update then fits 1024 x 768 into
+    // the remaining area. Our tree flattens the two containers, so convert the toolbar
+    // height back to units of the fitted content. The toolbar itself stays at outer scale.
+    let window = tree.node(tree.root()).size;
+    let outer = crate::song_select::host::ui_scale(window);
+    let toolbar = l.top_inset * outer;
+    let ui = tree.node(content).parent.map_or(1.0, |p| tree.node(p).scale.y);
+    let scale = (window.x / 1024.0).min((window.y - toolbar * ui) / 768.0);
+    let scale = if scale > 0.0 { scale } else { outer };
+    crate::song_select::host::set_content_scale(tree, content, scale);
+    let top = if scale > 0.0 { toolbar / scale } else { 0.0 };
+    tree.set_padding(content, MarginPadding { top, ..MarginPadding::ZERO });
     tree.set_position(content, v2(l.shift_px, 0.0));
     tree.set_colour(content, ColourInfo::single(SrgbColour(Color4::new(l.grey, l.grey, l.grey, 1.0))));
 }

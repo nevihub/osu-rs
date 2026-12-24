@@ -19,7 +19,7 @@ use crate::filter::{AudioFilter, FILTER_SLOTS, TrackFx};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, SteadyLatency};
 use crate::resample::{catmull_rom, MusicBuffer, SpeedMode, SpeedProcessor, make_speed_processor};
 use crate::voices::{
-    LoopBank, LoopPlayer, MAX_LOOPS, Trigger, TriggerQueue, clean_balance, clean_ratio, clean_volume, pan_gains,
+    LoopBank, LoopPlayer, MAX_LOOPS, Trigger, TriggerKind, TriggerQueue, clean_balance, clean_ratio, clean_volume, pan_gains,
 };
 
 /// How many samples `AudioEngine::load_sample` can load.
@@ -503,7 +503,7 @@ impl Mixer {
         self.voice_seq += 1;
         let voice = Voice {
             id,
-            gameplay: t.gameplay,
+            gameplay: t.kind == TriggerKind::Hit,
             pos: 0,
             step: (f64::from(clean_ratio(t.ratio)) * ONE_FRAME as f64).round() as u64,
             gain_l: volume * pl,
@@ -915,19 +915,23 @@ impl Mixer {
         // `reported_delay` is the delay of that frame (see `latency`).
         let mut rendered_qpc = 0i64;
         while let Some(t) = self.triggers.pop() {
+            if t.kind == TriggerKind::Stop {
+                self.voices.retain(|voice| voice.id.0 != t.sample);
+                continue;
+            }
             // A seek may have overtaken hits queued by the previous attempt. Keep UI samples
             // and hits queued after the seek, even if both queues drain in this same callback.
-            if t.gameplay && t.seek_epoch < self.seek_epoch {
+            if t.kind == TriggerKind::Hit && t.seek_epoch < self.seek_epoch {
                 continue;
             }
             if rendered_qpc == 0 {
                 rendered_qpc = crate::latency::qpc_now();
             }
             if self.start_voice(t) {
-                if t.gameplay {
+                if t.kind == TriggerKind::Hit {
                     self.stats.hits.record(t.stamps, t.queued_qpc, rendered_qpc, reported_delay.as_nanos() as u64);
                 }
-            } else if t.gameplay {
+            } else if t.kind == TriggerKind::Hit {
                 self.stats.hits.note_no_voice_drop();
             }
         }
@@ -1174,7 +1178,7 @@ mod tests {
         tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: Arc::from(vec![0.1; long * 2]), frames: long, concurrency: MAX_VOICES }) }).unwrap();
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
-        shared.triggers.push(Trigger { seek_epoch: 0, sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
+        shared.triggers.push(Trigger { sample: 0, volume: 0.5, ratio: 1.0, kind: TriggerKind::Hit, ..Trigger::default() });
         for _ in 0..300 {
             m.render(&mut out, Duration::from_millis(5));
         }
@@ -1200,7 +1204,7 @@ mod tests {
         }
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
-        let play = |sample| shared.triggers.push(Trigger { seek_epoch: 0, sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
+        let play = |sample| shared.triggers.push(Trigger { sample, volume: 0.5, ratio: 1.0, kind: TriggerKind::Hit, ..Trigger::default() });
         play(1);
         for _ in 0..5 {
             play(0);
@@ -1219,7 +1223,7 @@ mod tests {
         play(0);
         tx.push(Cmd::Seek { playing: false, epoch: 1, seek_epoch: 1, at_time_ns: 1, map_ms: 0.0 }).unwrap();
         for (sample, gameplay, seek_epoch) in [(0, false, 0), (1, true, 1)] {
-            assert!(shared.triggers.push(Trigger { seek_epoch, sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay }));
+            assert!(shared.triggers.push(Trigger { seek_epoch, sample, volume: 0.5, ratio: 1.0, kind: if gameplay { TriggerKind::Hit } else { TriggerKind::Effect }, ..Trigger::default() }));
         }
         m.render(&mut out, Duration::from_millis(5));
         assert_eq!(of(&m, 0), 1);

@@ -19,19 +19,7 @@ use std::cmp::Ordering;
 /// `GroupedBeatmap.Group == null`
 pub const NO_GROUP: u32 = u32::MAX;
 
-/// lazer: osu.Game/Scoring/ScoreRank.cs
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
-pub enum ScoreRank {
-    F = -1,
-    D = 0,
-    C = 1,
-    B = 2,
-    A = 3,
-    S = 4,
-    SH = 5,
-    X = 6,
-    XH = 7,
-}
+pub use crate::results::data::ScoreRank;
 
 impl ScoreRank {
     /// The code a saved score stores (`X`, `XH`, `S`, `SH`, `A`, `B`, `C`, `D`, `F`).
@@ -48,19 +36,6 @@ impl ScoreRank {
             "F" => ScoreRank::F,
             _ => return None,
         })
-    }
-
-    /// lazer: DrawableRank.GetRankLetter
-    pub fn letter(self) -> &'static str {
-        match self {
-            ScoreRank::XH | ScoreRank::X => "SS",
-            ScoreRank::SH | ScoreRank::S => "S",
-            ScoreRank::A => "A",
-            ScoreRank::B => "B",
-            ScoreRank::C => "C",
-            ScoreRank::D => "D",
-            ScoreRank::F => "F",
-        }
     }
 
     /// `GetLocalisableDescription` (`BeatmapsStrings.RankD` and so on)

@@ -166,6 +166,7 @@ impl Stars {
 
     /// One frame: the cursor is at `pos` (window pixels) at map time `t` with these buttons down; `in_break` is
     /// `Player.IsBreakTime`, `kiai_tracking` that a slider or spinner of a kiai section is tracked now.
+    /// lazer: LegacyCursorParticles.cs LegacyCursorParticles.handleInput, LegacyCursorParticleSpewer.OnMouseMove; ParticleSpewer.cs ParticleSpewer.Update
     pub fn update(&mut self, t: f64, pos: [f32; 2], left: bool, right: bool, in_break: bool, kiai_tracking: bool) {
         if t < self.last_t {
             self.clear();
@@ -329,6 +330,7 @@ struct Resampler {
 }
 
 impl Resampler {
+    /// lazer: InputResampler.cs InputResampler.AddPosition
     fn add(&mut self, p: [f32; 2]) -> Option<[f32; 2]> {
         if self.raw {
             self.last_relevant = Some(p);
@@ -459,6 +461,7 @@ impl Trail {
 
     /// The cursor is at `pos` at map time `t` (a mouse event or a frame), its expanded scale then being `scale`
     /// (lazer's `NewPartScale`, stored on every part made now). A time that goes backwards (a seek) starts a new trail.
+    /// lazer: CursorTrail.cs CursorTrail.AddTrail; LegacyCursorTrail.cs LegacyCursorTrail.Update
     pub fn push(&mut self, t: f64, pos: [f32; 2], scale: f32) {
         if self.points.back().is_some_and(|&(last_t, _, _)| t < last_t) || t < self.last_part_t {
             self.clear();
@@ -501,6 +504,7 @@ impl Trail {
         }
     }
 
+    /// lazer: CursorTrail.cs CursorTrail.addPart
     fn add_part(&mut self, t: f64, pos: [f32; 2], scale: f32) {
         if self.points.len() == MAX_PARTS {
             self.points.pop_front();

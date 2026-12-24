@@ -141,7 +141,7 @@ pub fn rest_font_pages() {
     let mut resting = RESTING.lock().unwrap_or_else(|e| e.into_inner());
     let list = resting.get_or_insert_default();
     for source in SOURCES.lock().unwrap_or_else(|e| e.into_inner()).values().filter_map(Weak::upgrade) {
-        for page in source.loaded.get().filter(|l| l.big()).iter().flat_map(|l| &l.pages) {
+        for page in source.loaded.get().filter(|l| l.big()).iter().flat_map(|l| l.pages()) {
             if page.image.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
                 list.push(Arc::downgrade(page));
             }
@@ -272,6 +272,28 @@ impl Font {
     }
 }
 
+/// A skin picture used as a whole glyph, with the name and scale of the file that supplied it.
+pub struct TextureGlyph {
+    pub character: char,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub rgba: Arc<[u8]>,
+}
+
+enum GlyphBitmaps {
+    Pages(Vec<Arc<SharedPage>>),
+    // Moved into the UI registry on first use so atlas order follows the drawables.
+    Pictures(Mutex<HashMap<char, TextureGlyph>>),
+}
+
+impl Default for GlyphBitmaps {
+    fn default() -> Self {
+        GlyphBitmaps::Pages(Vec::new())
+    }
+}
+
 /// What a font's `.bin` and pages give. `chars` is a sorted table (a binary search over a vector holds a Noto font's
 /// twenty thousand characters in about half of what a hash map would).
 #[derive(Default)]
@@ -280,13 +302,20 @@ struct Loaded {
     base: u16,
     chars: Vec<(char, RawGlyph)>,
     kerning: Kerning,
-    pages: Vec<Arc<SharedPage>>,
+    bitmaps: GlyphBitmaps,
 }
 
 impl Loaded {
     /// See [`rest_font_pages`]; an icon font (its pages come as bytes) never rests, whatever its size.
     fn big(&self) -> bool {
-        self.pages.len() > 8 && matches!(self.pages[0].png, PageSource::File(_))
+        self.pages().len() > 8 && matches!(self.pages()[0].png, PageSource::File(_))
+    }
+
+    fn pages(&self) -> &[Arc<SharedPage>] {
+        match &self.bitmaps {
+            GlyphBitmaps::Pages(pages) => pages,
+            GlyphBitmaps::Pictures(_) => &[],
+        }
     }
 
     fn glyph(&self, c: char) -> Option<&RawGlyph> {
@@ -358,7 +387,7 @@ impl FontSource {
                 }
             };
             let pages = (0..parsed.page_count as u32).map(|p| shared_file_page(dir.join(page_file_name(prefix, p, parsed.page_count)))).collect();
-            Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages }
+            Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, bitmaps: GlyphBitmaps::Pages(pages) }
         })
     }
 
@@ -369,10 +398,12 @@ impl FontSource {
     /// (U+1100) or radicals (U+2E80) is left to its first glyph). The `.bin` parse (`get`) is warmed with it. Idempotent.
     fn warm_pages(&self, all_pages: bool) {
         let loaded = self.get();
-        if loaded.pages.is_empty() {
+        // A skin's pictures are decoded already.
+        let GlyphBitmaps::Pages(pages) = &loaded.bitmaps else { return };
+        if pages.is_empty() {
             return;
         }
-        let mut warm = vec![false; loaded.pages.len()];
+        let mut warm = vec![false; pages.len()];
         warm[0] = true;
         if all_pages {
             warm.iter_mut().for_each(|w| *w = true);
@@ -389,7 +420,7 @@ impl FontSource {
         // a dozen fonts at once. A glyph a frame needs meanwhile decodes its page itself, without waiting here.
         static SLOTS: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        for (page, w) in loaded.pages.iter().zip(warm) {
+        for (page, w) in pages.iter().zip(warm) {
             if w {
                 let _slot = SLOTS[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SLOTS.len()].lock().unwrap_or_else(|e| e.into_inner());
                 page.warm(loaded.big());
@@ -587,7 +618,7 @@ impl FontStore {
             pages.push(shared_page(png));
         }
         let loaded = OnceLock::new();
-        let _ = loaded.set(Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages });
+        let _ = loaded.set(Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, bitmaps: GlyphBitmaps::Pages(pages) });
         let font = Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
             scales: scales.into(),
@@ -596,6 +627,43 @@ impl FontStore {
         };
         font.warm_async();
         self.push_font(font);
+        Ok(())
+    }
+
+    /// Adds a skin's number pictures without encoding a font page and cutting the pictures back out on the play thread.
+    /// Each glyph's texture is leased to the font on first lookup, preserving atlas placement and mipmap alignment.
+    // lazer: LegacySpriteText.cs LegacyGlyphStore.Get
+    pub fn add_texture_font(&mut self, name: &str, glyphs: Vec<TextureGlyph>) -> Result<(), FontError> {
+        let mut chars = Vec::with_capacity(glyphs.len());
+        let mut scales = Vec::new();
+        let mut line_height = 1;
+        let mut pictures = HashMap::with_capacity(glyphs.len());
+        for glyph in glyphs {
+            let c = glyph.character;
+            if glyph.width == 0 || glyph.width > i16::MAX as u32 || glyph.height == 0 || glyph.height > u16::MAX as u32
+                || glyph.rgba.len() as u64 != u64::from(glyph.width) * u64::from(glyph.height) * 4
+                || !glyph.scale.is_finite() || glyph.scale <= 0.0
+            {
+                return Err(FontError(format!("{name}: invalid texture glyph {}", glyph.name)));
+            }
+            let (w, h) = (glyph.width as u16, glyph.height as u16);
+            line_height = line_height.max(h);
+            chars.push((c, RawGlyph { x: 0, y: 0, w, h, x_offset: 0, y_offset: 0, x_advance: w as i16, page: 0 }));
+            if 1.0 / glyph.scale != self.scale {
+                scales.push((c, glyph.scale));
+            }
+            if pictures.insert(c, glyph).is_some() {
+                return Err(FontError(format!("{name}: repeated texture glyph {c}")));
+            }
+        }
+        chars.sort_unstable_by_key(|e| e.0);
+        let loaded = OnceLock::from(Loaded { line_height, base: 0, chars, kerning: Kerning::default(), bitmaps: GlyphBitmaps::Pictures(Mutex::new(pictures)) });
+        self.push_font(Font {
+            name: name.to_string(),
+            scales: scales.into(),
+            source: Arc::new(FontSource { files: None, loaded, glyph_images: Arc::default(), leased: true.into(), leases: Default::default(), warming: Default::default() }),
+            texture_name: None,
+        });
         Ok(())
     }
 
@@ -734,7 +802,7 @@ impl FontStore {
             }
             let loaded = font.source.get();
             if let Some(raw) = loaded.glyph(character) {
-                if let Some(page) = loaded.pages.get(raw.page as usize) {
+                if let GlyphBitmaps::Pages(pages) = &loaded.bitmaps && let Some(page) = pages.get(raw.page as usize) {
                     page.image();
                 }
                 return;
@@ -776,7 +844,17 @@ fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name:
     if c.w == 0 || c.h == 0 {
         return (None, None);
     }
-    let Some(page) = font.pages.get(c.page as usize) else { return (None, None) };
+    let pages = match &font.bitmaps {
+        GlyphBitmaps::Pages(pages) => pages,
+        GlyphBitmaps::Pictures(pictures) => {
+            let glyph = pictures.lock().unwrap_or_else(|e| e.into_inner()).remove(&character).expect("uncached skin glyph");
+            let lease = crate::registry::register_ui_image_leased_shared(
+                UiStore::Textures, Some(&glyph.name), glyph.rgba, glyph.width, glyph.height, Wrap::None, Wrap::None,
+            );
+            return (lease.as_ref().map(crate::UiImageLease::image), lease);
+        }
+    };
+    let Some(page) = pages.get(c.page as usize) else { return (None, None) };
     let page = page.image();
     let (w, h) = (c.w as usize, c.h as usize);
     let readable_h = (h as i64).min(page.h as i64 - c.y as i64);
@@ -818,6 +896,49 @@ fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_glyphs_keep_their_pixels_and_register_in_first_use_order() {
+        use crate::registry::{capture_ui_registrations, ui_image_data};
+
+        let pixels: Arc<[u8]> = Arc::from([17, 31, 48, 0, 201, 4, 253, 177]);
+        let picture = |character, scale| TextureGlyph {
+            character, name: format!("digits-{character}"), width: 2, height: 1, scale, rgba: pixels.clone(),
+        };
+        let mut store = FontStore::new(1.0);
+        let (_, made) = capture_ui_registrations(|| {
+            store.add_texture_font("digits", vec![picture('1', 1.0), picture('7', 2.0)]).unwrap();
+            assert!(store.get("digits", '8').is_none());
+        });
+        assert!(made.is_empty());
+        let mut second = store.downgrade().upgrade().unwrap();
+        let ((a, b), made) = capture_ui_registrations(|| {
+            let a = store.get("digits", '7').unwrap();
+            let b = second.get("digits", '1').unwrap();
+            assert_eq!(Some(a), second.get("digits", '7'));
+            assert_eq!(Some(b), store.get("digits", '1'));
+            (a, b)
+        });
+        assert_eq!(made, [a.texture.unwrap(), b.texture.unwrap()]);
+        assert_eq!((a.width, a.height, a.x_advance, a.baseline), (1.0, 0.5, 1.0, 0.0));
+        assert_eq!((b.width, b.height, b.x_advance), (2.0, 1.0, 2.0));
+        for img in made {
+            assert!(Arc::ptr_eq(&ui_image_data(img.0).unwrap().rgba, &pixels));
+        }
+    }
+
+    #[test]
+    fn invalid_texture_glyphs_leave_the_catalogue_unchanged() {
+        let picture = |width| TextureGlyph {
+            character: '2', name: "score-2".into(), width, height: 1, scale: 1.0, rgba: Arc::from([255u8; 4]),
+        };
+        let mut store = FontStore::new(1.0);
+        assert!(store.add_texture_font("score", vec![picture(2)]).is_err());
+        assert!(store.add_texture_font("score", vec![picture(1), picture(1)]).is_err());
+        assert_eq!(store.font_names().count(), 0);
+        store.add_texture_font("score", vec![]).unwrap();
+        assert!(store.get("score", '2').is_none());
+    }
 
     /// A `.bin` whose info block declares one byte more than it holds (four of lazer's Noto fonts): the blocks after it are still found, as
     /// SharpFNT's reader (fields in turn) finds them.
@@ -866,7 +987,7 @@ mod tests {
         store.add_font_files(&dir, "Fonts.Test.Rest-Big").unwrap();
         store.add_font_files(&dir, "Fonts.Test.Rest-Small").unwrap();
         let decoded = |store: &FontStore| -> Vec<Vec<bool>> {
-            store.fonts().iter().map(|f| f.source.get().pages.iter().map(|p| p.image.lock().unwrap().is_some()).collect()).collect()
+            store.fonts().iter().map(|f| f.source.get().pages().iter().map(|p| p.image.lock().unwrap().is_some()).collect()).collect()
         };
         store.warm();
         let warmed = vec![vec![true, false, true, false, false, false, false, false, false], vec![true]];

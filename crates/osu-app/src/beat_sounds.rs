@@ -192,16 +192,20 @@ fn sample_cache_key(name: &str, bytes: &[u8]) -> PathBuf {
     PathBuf::from(format!("skin/{hash:016x}-{}/{name}", bytes.len()))
 }
 
+pub(crate) fn skin_sample_id(audio: &AudioEngine, name: &str, layers: &[&osu_skin::Skin]) -> Option<Option<SampleId>> {
+    skin_sample(name, layers, |key, bytes| audio.load_ui_sample_bytes(key, bytes))
+}
+
 /// lazer: `PausableSkinnableSound`'s lookup through the skin layers: the first layer that has `name` answers with its
 /// file (`Some(None)` when the layer silences it); `None` when no layer has it and lazer's resources answer instead.
-fn skin_sample_id(audio: &AudioEngine, name: &str, layers: &[&osu_skin::Skin]) -> Option<Option<SampleId>> {
+pub(crate) fn skin_sample<T>(name: &str, layers: &[&osu_skin::Skin], mut load: impl FnMut(&std::path::Path, Vec<u8>) -> Result<T, osu_audio::AudioError>) -> Option<Option<T>> {
     for layer in layers {
         if let Ok(Some(sample)) = layer.sample(&[name]) {
             if sample.silent {
                 return Some(None);
             }
             let key = sample_cache_key(sample.file.as_deref().unwrap_or(name), &sample.bytes);
-            if let Ok(id) = audio.load_ui_sample_bytes(&key, sample.bytes) {
+            if let Ok(id) = load(&key, sample.bytes) {
                 return Some(Some(id));
             }
         }

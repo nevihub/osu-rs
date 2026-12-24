@@ -84,6 +84,7 @@ impl Legacy {
 
     /// The overlay layer of the piece: the overlay and the number, in the order `HitCircleOverlayAboveNumber`
     /// says (overlay on top by default).
+    /// lazer: LegacyMainCirclePiece.cs LegacyMainCirclePiece.load, updateStateTransforms
     pub fn circle_front(&self, scene: &mut Scene, set: &CircleSet, p: &PieceArgs) {
         let (alpha, k) = hit_look(p);
         let over = |scene: &mut Scene| {
@@ -754,6 +755,7 @@ impl Legacy {
 
     /// How this skin's cursor trail lays parts down, and how long they live. lazer: LegacyCursorTrail
     /// (`InterpolateMovements`, `IntervalMultiplier`, `AvoidDrawingNearCursor`, `FadeDuration`).
+    /// lazer: LegacyCursorTrail.cs LegacyCursorTrail.FadeDuration, IntervalMultiplier, InterpolateMovements, AvoidDrawingNearCursor
     fn configure_trail(&self, cs: f32, trail: &mut crate::cursor::Trail) {
         use crate::cursor::TrailMode;
         let (mode, life) = match self.cursor.as_ref().and_then(|c| c.trail.as_ref().map(|t| (t, c.trail_disjoint))) {

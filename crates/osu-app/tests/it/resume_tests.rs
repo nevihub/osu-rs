@@ -76,6 +76,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         prewarm: None,
         skin_failed: false,
         result_shown: false,
+        score_completed_at: None,
         results_handoff: None,
         outgoing_loader: None,
         practice_entry: crate::frame::PracticeEntry::new(first, lead_in),
@@ -109,6 +110,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         last_frame: now,
         next_frame: now,
         pacing: Default::default(),
+        early_redraw: crate::motion_early_redraw::EarlyRedraw::default(),
         occluded: false,
         occluded_tick: now,
         stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },
@@ -142,6 +144,8 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         raw: None,
         sens: SensState::default(),
         feeder: Feeder::new(),
+        frame_mouse: Vec::new(),
+        resume_hud_button: None,
         events: Vec::with_capacity(DRAIN_BATCH),
     };
     (app, Box::new(dev))
@@ -1460,6 +1464,57 @@ fn retry_during_the_stable_fail_sweep_restores_the_play_rate_and_pitch_mode() {
     let streamed_rate = (app.clock.now_ms() - at_one) / 200.0;
     assert!((streamed_rate - app.rate).abs() < 0.05, "the rate the sweep ran down to ({streamed_rate}) comes back at the retry ({})", app.rate);
     assert_eq!(app.fail_pitch_restore, None);
+}
+
+#[test]
+fn lazer_key_overlay_counts_the_finishing_press_even_when_late() {
+    let saved = crate::settings::current();
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
+    for ms in [9970.0, 10032.0] {
+        let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+        app.practice_entry.holding = false;
+        let event = |time_ms, kind| TimedInput { time_ms, kind, stamp_qpc: 0 };
+        app.feed_events(&[
+            event(9300.0, InputKind::Move { cursor: [256.0, 192.0] }),
+            event(ms, InputKind::Button { button: Button::Z, down: true }),
+            event(ms + 12.0, InputKind::Button { button: Button::X, down: true }),
+        ]);
+        assert!(app.judge.score_completed());
+        assert_eq!(app.key_overlay.count, [1, 0, 0, 0]);
+        assert_eq!(app.key_overlay.down, [true, true, false, false]);
+        assert!(app.pf.break_for_score(ms + 12.0, app.judge.score_completed()));
+        app.seek_to(9000.0);
+        assert!(!app.pf.break_for_score(9000.0, app.judge.score_completed()));
+    }
+    crate::settings::update_live(|s| *s = saved);
+}
+
+#[test]
+fn lazer_results_wait_for_the_first_score_poll_after_the_actual_final_judgement() {
+    let delay = results_open_delay(false, true);
+    for (ms, hit) in [(9970, true), (10032, true), (10200, false)] {
+        let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+        let start = Instant::now();
+        let mut input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
+        for t in (9000..ms).step_by(5) {
+            if !hit && t > 10000 { break; }
+            app.judge.frame(t as f64, &input);
+        }
+        assert!(!app.lazer_results_due(start, delay));
+        input.z = hit;
+        app.judge.frame(ms as f64, &input);
+        let completed = start + Duration::from_millis(200);
+        assert!(!app.lazer_results_due(completed, delay));
+        assert_eq!(app.score_completed_at, Some(completed));
+        app.rate = 1.5;
+        assert!(!app.lazer_results_due(completed + Duration::from_millis(999), delay));
+        assert!(!app.lazer_results_due(completed + Duration::from_millis(1000), delay));
+        assert!(!app.lazer_results_due(completed + Duration::from_millis(1049), delay));
+        assert!(app.lazer_results_due(completed + Duration::from_millis(1050), delay));
+        app.seek_to(9000.0);
+        assert!(!app.lazer_results_due(completed + Duration::from_secs(2), delay));
+        assert_eq!(app.score_completed_at, None);
+    }
 }
 
 /// The practice seek-forward key near the end of a map must land at the end, not jump past the last

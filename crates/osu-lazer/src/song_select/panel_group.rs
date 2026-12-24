@@ -39,31 +39,7 @@ pub struct GroupPanel {
     expanded_applied: bool,
 }
 
-/// lazer: OsuColour.ForRank
-pub(crate) fn rank_colour(rank: ScoreRank) -> Color4 {
-    from_hex(match rank {
-        ScoreRank::XH | ScoreRank::X => "de31ae",
-        ScoreRank::SH | ScoreRank::S => "02b5c3",
-        ScoreRank::A => "88da20",
-        ScoreRank::B => "e3b130",
-        ScoreRank::C => "ff8e5d",
-        ScoreRank::D => "ff5a5a",
-        ScoreRank::F => "3f3f3f",
-    })
-}
-
-/// lazer: DrawableRank.GetRankLetterColour
-pub(crate) fn rank_letter_colour(rank: ScoreRank) -> ColourInfo {
-    match rank {
-        ScoreRank::XH | ScoreRank::SH => gradient_v(Color4::WHITE, from_hex("afdff0")),
-        ScoreRank::X | ScoreRank::S => gradient_v(from_hex("ffe7a8"), from_hex("ffb800")),
-        ScoreRank::A => ColourInfo::from_color4(from_hex("275227")),
-        ScoreRank::B => ColourInfo::from_color4(from_hex("553a2b")),
-        ScoreRank::C => ColourInfo::from_color4(from_hex("593b2e")),
-        ScoreRank::D => ColourInfo::from_color4(from_hex("562d2d")),
-        ScoreRank::F => ColourInfo::from_color4(from_hex("ffffff")),
-    }
-}
+pub(crate) use crate::results::accuracy::{rank_colour, rank_letter_colour};
 
 impl GroupPanel {
     // lazer: PanelGroup..ctor, load (the three subclasses build the same tree)

@@ -243,7 +243,7 @@ pub fn add_mod_icon(tree: &mut Tree, parent: NodeId, m: &Mod, env: &ModIconEnv, 
     icon
 }
 
-/// `ModDisplay`: the flow of icons (`ExpansionMode.AlwaysContracted`).
+/// `ModDisplay`: the flow of icons in the footer and mod tooltips.
 pub struct ModDisplay {
     pub root: NodeId,
     pub flow: NodeId,
@@ -253,6 +253,15 @@ pub struct ModDisplay {
 impl ModDisplay {
     /// `new ModDisplay(showExtendedInformation: true)`, loaded and showing `mods`.
     pub fn new(tree: &mut Tree, parent: NodeId, env: ModIconEnv, mods: &[Mod]) -> ModDisplay {
+        Self::with_spacing(tree, parent, env, mods, v2(-25.0, -25.0))
+    }
+
+    /// lazer: ModDisplay.cs ModDisplay.expand, ExpansionMode.AlwaysExpanded
+    pub(crate) fn expanded(tree: &mut Tree, parent: NodeId, env: ModIconEnv) -> ModDisplay {
+        Self::with_spacing(tree, parent, env, &[], v2(5.0, -10.0))
+    }
+
+    fn with_spacing(tree: &mut Tree, parent: NodeId, env: ModIconEnv, mods: &[Mod], spacing: Vec2) -> ModDisplay {
         let root = named(tree, parent, "ModDisplay");
         tree.set_auto_size_axes(root, Axes::BOTH);
         let flow = tree.add(root, Kind::FillFlow);
@@ -261,8 +270,8 @@ impl ModDisplay {
         tree.set_auto_size_axes(flow, Axes::BOTH);
         let d = ModDisplay { root, flow, env };
         d.set_mods(tree, mods);
-        // ModDisplay.LoadComplete: `updateExpansionMode(0)`: contract(0)
-        tree.apply_op(flow, Op::SpacingTo { spacing: v2(-25.0, -25.0), duration: 0.0, easing: Easing::OutQuint });
+        // ModDisplay.LoadComplete: `updateExpansionMode(0)`
+        tree.apply_op(flow, Op::SpacingTo { spacing, duration: 0.0, easing: Easing::OutQuint });
         d
     }
 

@@ -20,13 +20,13 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 pub(crate) const UI_PAGE: u32 = 1024;
-/// framework: TextureAtlas.PADDING = (1 << MAX_MIPMAP_LEVELS) * Sprite.MAX_EDGE_SMOOTHNESS = 8 * 3.
+/// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas.PADDING = (1 << MAX_MIPMAP_LEVELS) * Sprite.MAX_EDGE_SMOOTHNESS = 8 * 3.
 pub(crate) const PADDING: u32 = 24;
 /// framework: `BackingAtlasTexture` is made with PADDING / 2: the padding of one picture on each side.
 pub(crate) const PAD: u32 = PADDING / 2;
-/// framework: TextureAtlas.WHITE_PIXEL_SIZE.
+/// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas.WHITE_PIXEL_SIZE.
 pub(crate) const WHITE_PIXEL_SIZE: u32 = 1;
-/// framework: TextureAtlas.maxFittableWidth: the biggest picture a page holds.
+/// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas.maxFittableWidth: the biggest picture a page holds.
 pub(crate) const MAX_IMAGE: u32 = UI_PAGE - 2 * PADDING;
 
 /// `Placement::page` of a picture no atlas page holds: it has a texture of its own (framework: `TextureStore.Get` falls back to
@@ -53,7 +53,7 @@ pub(crate) struct Placement {
     pub y: u32,
 }
 
-/// framework: the state of one `TextureAtlas`.
+/// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas (its placement state)
 struct Atlas {
     /// The page being filled; `None` until the first picture (framework: `atlasTexture == null`).
     page: Option<u32>,
@@ -69,7 +69,7 @@ impl Atlas {
         Atlas { page: None, x: 0, y: 0, max_bottom: 0 }
     }
 
-    /// framework: TextureAtlas.Reset.
+    /// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas.Reset
     fn reset(&mut self, next_page: &mut u32) {
         self.page = Some(*next_page);
         *next_page += 1;
@@ -79,7 +79,7 @@ impl Atlas {
         self.y = PADDING;
     }
 
-    /// framework: TextureAtlas.canFitEmptyTextureAtlas.
+    /// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas.canFitEmptyTextureAtlas
     fn can_fit(w: u32, h: u32) -> bool {
         let max = MAX_IMAGE;
         if w > max || h > max {
@@ -88,7 +88,7 @@ impl Atlas {
         !(w + WHITE_PIXEL_SIZE > max && h + WHITE_PIXEL_SIZE > max)
     }
 
-    /// framework: TextureAtlas.Add (without the texture object): `None` when the picture cannot fit an empty page.
+    /// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas.Add (without the texture object): `None` when the picture cannot fit an empty page.
     fn add(&mut self, next_page: &mut u32, w: u32, h: u32) -> Option<Placement> {
         if !Self::can_fit(w, h) {
             return None;
@@ -98,7 +98,7 @@ impl Atlas {
         Some(Placement { page: self.page.expect("a page after find_position"), x, y })
     }
 
-    /// framework: TextureAtlas.findPosition (its recursion is a loop).
+    /// lazer: osu.Framework/Graphics/Textures/TextureAtlas.cs TextureAtlas.findPosition (its recursion is a loop).
     fn find_position(&mut self, next_page: &mut u32, w: u32, h: u32) -> (u32, u32) {
         if self.page.is_none() {
             self.reset(next_page);

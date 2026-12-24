@@ -375,7 +375,7 @@ fn key_down_text_colour() -> Color4 {
 }
 
 impl DefaultKeyCounterDisplay {
-    /// `visible` is `AlwaysVisible` (a replay is loaded).
+    /// `visible` is `AlwaysVisible || ConfigVisibility` (replay or key overlay).
     pub fn add(tree: &mut Tree, parent: NodeId, textures: &HudTextures, visible: bool) -> DefaultKeyCounterDisplay {
         let root = composite(tree, parent, "DefaultKeyCounterDisplay");
         let content = composite(tree, root, "Container");

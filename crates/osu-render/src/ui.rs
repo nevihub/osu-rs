@@ -163,7 +163,7 @@ pub struct SpriteTextPart {
     pub texture: UiImage,
 }
 
-/// framework: osu.Framework/Graphics/Rendering/MaskingInfo.cs (without the fields only the opaque-interior pass reads).
+/// lazer: osu.Framework/Graphics/Rendering/MaskingInfo.cs MaskingInfo (without the fields only the opaque-interior pass reads).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MaskingInfo {
     /// `ScreenSpaceAABB`, `[x, y, width, height]` in whole pixels.
@@ -183,7 +183,7 @@ pub struct MaskingInfo {
     pub hollow_corner_radius: f32,
 }
 
-/// framework: osu.Framework/Graphics/Effects/EdgeEffectType.cs
+/// lazer: osu.Framework/Graphics/Effects/EdgeEffectType.cs EdgeEffectType
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EdgeEffectKind {
     #[default]
@@ -192,7 +192,7 @@ pub enum EdgeEffectKind {
     Shadow,
 }
 
-/// framework: osu.Framework/Graphics/Effects/EdgeEffectParameters.cs
+/// lazer: osu.Framework/Graphics/Effects/EdgeEffectParameters.cs EdgeEffectParameters
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EdgeEffect {
     pub kind: EdgeEffectKind,
@@ -304,7 +304,7 @@ impl UiState {
 
 const ROOT_SCISSOR: [i32; 4] = [-1_000_000, -1_000_000, 1_000_000, 1_000_000];
 
-/// framework: osu.Framework/Graphics/Primitives/RectangleI.cs RectangleI.Intersect (an empty result is all zeros).
+/// lazer: osu.Framework/Graphics/Primitives/RectangleI.cs RectangleI.Intersect (an empty result is all zeros).
 fn intersect(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
     let x1 = a[0].max(b[0]);
     let x2 = a[2].min(b[2]);
@@ -332,7 +332,7 @@ fn mask_record(info: &MaskingInfo, scissor: [i32; 4], is_masking: bool) -> MaskR
     }
 }
 
-/// framework: osu.Framework/Graphics/Colour/SRGBColour.cs `operator *` (multiplied in linear light, with the white fast paths).
+/// lazer: osu.Framework/Graphics/Colour/SRGBColour.cs SRGBColour.operator * (multiplied in linear light, with the white fast paths).
 fn srgb_mul(a: Color, b: Color) -> Color {
     let white = |c: Color| c[0] == 1.0 && c[1] == 1.0 && c[2] == 1.0;
     if white(a) {
@@ -351,7 +351,7 @@ fn srgb_mul(a: Color, b: Color) -> Color {
     [to_srgb(la[0] * lb[0]), to_srgb(la[1] * lb[1]), to_srgb(la[2] * lb[2]), la[3] * lb[3]]
 }
 
-// framework: osu.Framework/Extensions/Color4Extensions/Color4Extensions.cs ToLinear / ToSRGB (gamma 2.4)
+/// lazer: osu.Framework/Extensions/Color4Extensions/Color4Extensions.cs Color4Extensions.ToLinear (gamma 2.4)
 fn to_linear(c: f32) -> f32 {
     if c == 1.0 {
         return 1.0;
@@ -359,6 +359,7 @@ fn to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
+/// lazer: osu.Framework/Extensions/Color4Extensions/Color4Extensions.cs Color4Extensions.ToSRGB
 fn to_srgb(c: f32) -> f32 {
     if c == 1.0 {
         return 1.0;
@@ -381,7 +382,7 @@ fn transform(m: &[[f32; 3]; 3], p: [f32; 2]) -> [f32; 2] {
     [m[0][0] * p[0] + m[1][0] * p[1] + m[2][0], m[0][1] * p[0] + m[1][1] * p[1] + m[2][1]]
 }
 
-/// framework: osu.Framework/Graphics/Primitives/Quad.cs Quad.AABB
+/// lazer: osu.Framework/Graphics/Primitives/Quad.cs Quad.AABB
 fn quad_aabb(q: &[[f32; 2]; 4]) -> [i32; 4] {
     let min_x = q.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min).floor() as i32;
     let min_y = q.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min).floor() as i32;
@@ -597,7 +598,7 @@ impl Scene {
         }
     }
 
-    /// framework: osu.Framework/Graphics/Rendering/Renderer.cs Renderer.setMaskingInfo, pushing (the viewport scale is 1,
+    /// lazer: osu.Framework/Graphics/Rendering/Renderer.cs Renderer.setMaskingInfo, pushing (the viewport scale is 1,
     /// the scissor offset zero, and nothing is batched by state here, so no flush).
     ///
     /// `overwrite_scissor` is `PushMaskingInfo(info, overwritePreviousScissor: true)`: the scissor is the info's own box, not its
@@ -622,7 +623,7 @@ impl Scene {
     /// drawn first (with the composite's own mask not yet pushed), then the mask is pushed for the children. Pair with
     /// [`Scene::composite_masking_end`] after the children.
     ///
-    /// framework: CompositeDrawable.cs CompositeDrawableDrawNode.ApplyState, drawEdgeEffect, Draw
+    /// lazer: osu.Framework/Graphics/Containers/CompositeDrawable.DrawNode.cs CompositeDrawableDrawNode.ApplyState, drawEdgeEffect, Draw
     pub fn composite_masking_begin(&mut self, c: &CompositeMasking) {
         // ApplyState
         let scale = extract_scale(&c.matrix_inverse);
@@ -704,7 +705,7 @@ impl Scene {
     /// final shadow colour (`DrawColourInfo.Colour.ApplyChild(shadowColour.MultiplyAlpha(shadowAlpha))`, with
     /// `shadowAlpha = pow(max(avg.r, avg.g, avg.b), 2)`); this call draws them in the framework's order.
     ///
-    /// framework: Graphics/Sprites/SpriteText.DrawNode.cs SpriteTextDrawNode.Draw
+    /// lazer: osu.Framework/Graphics/Sprites/SpriteText.DrawNode.cs SpriteTextDrawNode.Draw
     pub fn ui_sprite_text(&mut self, parts: &[SpriteTextPart], colour: Corners<Color>, shadow: Option<(Corners<Color>, [f32; 2])>, blend: Blend) {
         for p in parts {
             if let Some((shadow_colour, off)) = shadow {

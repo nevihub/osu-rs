@@ -49,6 +49,7 @@ mod prepare_play_tests {
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
             mods: ModifiersState::empty(),
+            cursor_taps: Default::default(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
@@ -118,6 +119,7 @@ mod prepare_play_tests {
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
             mods: ModifiersState::empty(),
+            cursor_taps: Default::default(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
@@ -199,6 +201,7 @@ mod prepare_play_tests {
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
             mods: ModifiersState::empty(),
+            cursor_taps: Default::default(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
@@ -219,7 +222,17 @@ mod prepare_play_tests {
         play.attach(window, renderer, &mut game.kit).expect("the play attaches");
         let progress = audio.music_progress().expect("the play's music is installed");
         assert!(progress.duration_ms > 60_000.0, "the map's track (not the 3 s preview) is installed: {} ms", progress.duration_ms);
+        // lazer: Player.OnEntering and GameplayClockContainer.Start hold the new track
+        // until SchedulerAfterChildren runs on the first visible player frame.
+        if crate::lazer_select::wanted() && !crate::settings::fast_mode() {
+            assert!(!audio.is_playing(), "a hidden player cannot advance the newly installed track");
+            for (elapsed, playing) in [(250.0, false), (254.0, true)] {
+                let (scale, alpha) = crate::frame::player_entry(elapsed);
+                play.finish_player_entry(crate::frame::PlayerTransform { scale, alpha });
+                assert_eq!(audio.is_playing(), playing, "player at {elapsed} ms");
+            }
+        }
         assert!(audio.is_playing(), "the play's music is playing from its start");
-        let _ = play.detach(&mut game.kit);
+        let _ = play.detach(&mut game.kit, None);
     }
 }

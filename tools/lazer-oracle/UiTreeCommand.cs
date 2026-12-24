@@ -834,7 +834,32 @@ namespace LazerOracle
                         SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() }.Concat(extraMods).ToArray();
                         stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
                         // OsuGame wraps the screen stack in ScalingContainer(ExcludeOverlays); the Everything one is the host's (CreateScalingContainer)
-                        if (Scaling != null && Scaling.Equals("ExcludeOverlays", StringComparison.OrdinalIgnoreCase))
+                        if (target == "player-loader" && Environment.GetEnvironmentVariable("ORACLE_LOADER_LOGO") == "1")
+                        {
+                            // Pass in a visible, untracked song-select logo. PlayerLoader and LogoTrackingContainer
+                            // drive every subsequent transform on the shared logo above the stack.
+                            var logo = new osu.Game.Screens.Menu.OsuLogo
+                            {
+                                RelativePositionAxes = Axes.Both,
+                                Position = new osuTK.Vector2(0.9443359375f, 0.953125f),
+                                Scale = new osuTK.Vector2(0.4f),
+                            };
+                            var music = new osu.Game.Overlays.MusicController();
+                            var above = new Container { RelativeSizeAxes = Axes.Both };
+                            logo.SetupDefaultContainer(above);
+                            Add(new DependencyProvidingContainer
+                            {
+                                RelativeSizeAxes = Axes.Both,
+                                CachedDependencies = new (Type, object)[]
+                                {
+                                    (typeof(osu.Game.Screens.Menu.OsuLogo), logo),
+                                    (typeof(osu.Game.Overlays.MusicController), music),
+                                },
+                                Children = new Drawable[] { music, stack, above },
+                            });
+                            dumpRoot = () => logo;
+                        }
+                        else if (Scaling != null && Scaling.Equals("ExcludeOverlays", StringComparison.OrdinalIgnoreCase))
                             Add(new ScalingContainer(ScalingMode.ExcludeOverlays) { Child = stack });
                         else
                             Add(stack);
@@ -1189,8 +1214,19 @@ namespace LazerOracle
                         root = dimmable;
                         ready = () => dimmable.LoadState >= LoadState.Loaded;
                         pauseAt = PauseAt ?? 1500;
-                        pauseAction = () => ((osu.Framework.Bindables.Bindable<bool>)dimmable.IsBreakTime).Value = true;
-                        RootDescription = $"DimmableBackground, DimLevel {dim}, IsBreakTime true at --pause-at";
+                        if (Environment.GetEnvironmentVariable("ORACLE_DIM_WHEN_IGNORED") is string ignoredDim)
+                        {
+                            // SongSelect.updateBackgroundDim sets this on the shared background. Player.fadeOut
+                            // and leaving PlayerLoader's visual settings both restore IgnoreUserSettings.
+                            dimmable.DimWhenUserSettingsIgnored.Value = float.Parse(ignoredDim, System.Globalization.CultureInfo.InvariantCulture);
+                            pauseAction = () => dimmable.IgnoreUserSettings.Value = true;
+                            RootDescription = $"DimmableBackground, DimLevel {dim}, IgnoreUserSettings true at --pause-at with dim {ignoredDim}";
+                        }
+                        else
+                        {
+                            pauseAction = () => ((osu.Framework.Bindables.Bindable<bool>)dimmable.IsBreakTime).Value = true;
+                            RootDescription = $"DimmableBackground, DimLevel {dim}, IsBreakTime true at --pause-at";
+                        }
                         break;
                     }
 

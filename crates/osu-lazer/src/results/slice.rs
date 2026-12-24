@@ -41,7 +41,7 @@ pub fn oracle_score() -> ResultsScore {
         configured_mods: Vec::new(),
         statistics: stats(&[(HitResult::Great, 300), (HitResult::Ok, 12), (HitResult::Meh, 3), (HitResult::Miss, 2), (HitResult::LargeTickHit, 50), (HitResult::SliderTailHit, 20)]),
         maximum_statistics: stats(&[(HitResult::Great, 317), (HitResult::LargeTickHit, 50), (HitResult::SliderTailHit, 20)]),
-        beatmap: BeatmapDisplay { difficulty_name: "GoldenMine's Hard".into(), stars: -1.0, online_id: 0, set_online_id: 1, ..BeatmapDisplay::default() },
+        beatmap: BeatmapDisplay { difficulty_name: "GoldenMine's Hard".into(), base_stars: -1.0, stars: -1.0, online_id: 0, set_online_id: 1, ..BeatmapDisplay::default() },
         // FIXED_DATE: 4 December 2026 06:00
         date: Some(LocalDateTime { year: 2026, month: 12, day: 4, hour: 6, minute: 0 }),
         // the oracle's made-up play has no `PP`: the performance calculator's result arrives later and reads 0

@@ -1054,7 +1054,7 @@ fn stable_play_with_each_skin() {
         let ours = loop {
             replay.advance(t, |f| {
                 input = Replay::input_as(f, mouse);
-                let counting = pf.keys_counting(f.time);
+                let counting = pf.keys_counting(f.time, play.score_completed());
                 keys.observe_counting(&input, f.time, counting);
                 play.frame(f.time, &input);
                 trail.push(f.time, input.cursor, keys.cursor.scale(f.time));

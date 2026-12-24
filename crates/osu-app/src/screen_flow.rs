@@ -110,6 +110,7 @@ enum State {
 pub struct ScreenFlow {
     state: State,
     next_ticket: u64,
+    retries: u32,
     /// An overlay (the options panel, lazer's settings or the beatmap listing) is up. Not a screen.
     overlay: bool,
     /// A message for the player (a play that could not start), drawn over the menu for a few seconds.
@@ -121,7 +122,7 @@ pub struct ScreenFlow {
 
 impl ScreenFlow {
     pub fn new(base_mods: Mods) -> Self {
-        ScreenFlow { state: State::Intro, next_ticket: 0, overlay: false, notice: None, stable_main: false, base_mods }
+        ScreenFlow { state: State::Intro, next_ticket: 0, retries: 0, overlay: false, notice: None, stable_main: false, base_mods }
     }
 
     /// The flow of a run that plays one map and has no menus.
@@ -162,7 +163,12 @@ impl ScreenFlow {
         Refused { call, screen: self.screen() }
     }
 
-    fn ticket(&mut self, launch: Launch) -> Loading {
+    pub(crate) fn retries(&self) -> u32 {
+        self.retries
+    }
+
+    fn ticket(&mut self, launch: Launch, retry: bool) -> Loading {
+        self.retries = if retry { self.retries.saturating_add(1) } else { 0 };
         self.next_ticket += 1;
         let id = self.next_ticket;
         self.state = State::Loader { launch: launch.clone(), id };
@@ -268,7 +274,7 @@ impl ScreenFlow {
             return Err(self.refuse("play"));
         }
         let launch = launch_of(req, &self.base_mods);
-        Ok(Build::Loader(self.ticket(launch)))
+        Ok(Build::Loader(self.ticket(launch, false)))
     }
 
     /// A replay is watched, through the loader: the saved replay of a score on the results
@@ -279,7 +285,7 @@ impl ScreenFlow {
         if !self.list_live() {
             return Err(self.refuse("watch_replay"));
         }
-        Ok(Build::Loader(self.ticket(launch)))
+        Ok(Build::Loader(self.ticket(launch, false)))
     }
 
     /// An older score of the map was clicked on song select: its results screen shows.
@@ -310,7 +316,7 @@ impl ScreenFlow {
         let State::Results(launch) = &self.state else { return Err(self.refuse("retry")) };
         let mut launch = launch.clone();
         launch.quick_restart = quick_restart;
-        Ok(Build::Loader(self.ticket(launch)))
+        Ok(Build::Loader(self.ticket(launch, true)))
     }
 
     /// A miss on the played score starts a live section with its exact difficulty and mods.
@@ -326,7 +332,7 @@ impl ScreenFlow {
             launch.rate = mods.rate;
         }
         launch.practice = Some(range);
-        Ok(Build::Loader(self.ticket(launch)))
+        Ok(Build::Loader(self.ticket(launch, false)))
     }
 
     /// The loader could not be built (no GPU resources, no assets): the play starts straight away.
@@ -375,19 +381,18 @@ impl ScreenFlow {
             _ => return Err(self.refuse("play_ended")),
         };
         // a closed window or `--exit-after` ends the program
-        if !matches!(ended.end, PlayEnd::Esc | PlayEnd::Finished | PlayEnd::Results | PlayEnd::Retry) {
+        if !matches!(ended.end, PlayEnd::Esc | PlayEnd::Finished | PlayEnd::Results | PlayEnd::Retry | PlayEnd::QuickRetry) {
             return Ok(Build::Quit);
         }
         let Some(launch) = launch else { return Ok(Build::Quit) };
         if let Some(message) = ended.failure {
             self.set_notice(message);
         }
-        if ended.end == PlayEnd::Retry {
-            // lazer: the pause/fail overlay Retry buttons call `Player.Restart()` (not quick), so the next
-            // `PlayerLoader` does not skip the intro, whatever this play was launched with.
+        if matches!(ended.end, PlayEnd::Retry | PlayEnd::QuickRetry) {
+            // lazer: Player.cs Player.Restart. Only the current request determines whether to skip the intro.
             let mut launch = launch;
-            launch.quick_restart = false;
-            return Ok(Build::Loader(self.ticket(launch)));
+            launch.quick_restart = ended.end == PlayEnd::QuickRetry;
+            return Ok(Build::Loader(self.ticket(launch, true)));
         }
         if ended.results {
             self.state = State::Results(launch.clone());
@@ -692,6 +697,20 @@ mod tests {
             Ok(Build::Loader(loading)) => assert!(!loading.launch().quick_restart, "the Retry button must not skip the next intro"),
             other => panic!("retry(false) from results: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_hotkey_retry_counts_once_and_a_new_selection_clears_the_count() {
+        let mut flow = ScreenFlow::new(Mods::none());
+        for (i, end) in [PlayEnd::QuickRetry, PlayEnd::Retry].into_iter().enumerate() {
+            flow.state = State::Player(launch(i != 0));
+            let Ok(Build::Loader(loading)) = flow.play_ended(PlayEnded { end, results: false, failure: None }) else { panic!("missing loader") };
+            assert_eq!(loading.launch().quick_restart, i == 0);
+            assert_eq!(flow.retries(), i as u32 + 1);
+        }
+        flow.state = State::SongSelect;
+        assert!(matches!(flow.watch_replay(launch(false)), Ok(Build::Loader(_))));
+        assert_eq!(flow.retries(), 0);
     }
 
     // lazer: PauseOverlay/FailOverlay OnRetry call `Restart()` (not quick), so a play that was itself launched

@@ -83,14 +83,24 @@ fn play(app: &mut App, kit: &mut Kit, r: Renderer) -> Vec<u8> {
     let (before, started) = (mb(&r), Instant::now());
     app.attach(None, r, kit).expect("attaches");
     let attached = started.elapsed();
+    // the background is decoded on a thread of its own: every way of loading is compared with it in place
+    while app.background_rx.is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the background never arrives");
+        let mut r = app.renderer.take().unwrap();
+        app.upload_background(&mut r);
+        app.renderer = Some(r);
+        std::thread::sleep(Duration::from_millis(1));
+    }
     app.audio.pause();
     app.from_menu = false; // (the HUD of a play from the menu fades in on real time)
     if let Some(h) = app.lazer_hud.as_mut() { h.set_pp_sync(true) }
     if let Some(f) = app.lazer_field.as_mut() { f.set_trail_on_play_time(true) }
     let (mut shots, mut frames) = (Vec::new(), Vec::new());
-    for t in [app.lead_in, 600.0, 1400.0, 2200.0] {
+    for (i, t) in [app.lead_in, 600.0, 1400.0, 2200.0].into_iter().enumerate() {
         app.audio.seek(t);
         let started = Instant::now();
+        // the dim and the HUD's entry run on the screen's clock (`Player.OnEntering`): each picture is taken after they have ended
+        app.start = started - Duration::from_secs(10 * (i as u64 + 1));
         app.frame();
         frames.push(started.elapsed().as_secs_f64() * 1e3);
         shots.extend(app.renderer.as_mut().unwrap().read_pixels().unwrap().into_raw());

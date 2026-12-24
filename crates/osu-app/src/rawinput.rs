@@ -62,15 +62,17 @@ pub struct Overflow {
 /// undrained, which a human cannot do (a few per second against a drain every frame); that failure is only counted.
 /// Allocation-free.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn push_event(out: &mut rtrb::Producer<RawEvent>, o: &Overflow, ev: RawEvent) {
+pub fn push_event(out: &mut rtrb::Producer<RawEvent>, o: &Overflow, ev: RawEvent) -> bool {
     use std::sync::atomic::Ordering;
     if matches!(ev.kind, RawKind::Move { .. }) && out.slots() < KEEP_FREE_FOR_BUTTONS {
         o.dropped.fetch_add(1, Ordering::Relaxed);
-        return;
+        return false;
     }
     if out.push(ev).is_err() {
         o.dropped.fetch_add(1, Ordering::Relaxed);
+        return false;
     }
+    true
 }
 
 pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
@@ -78,6 +80,7 @@ pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
 #[cfg(windows)]
 mod imp {
     use super::{push_event, Overflow, RawEvent, RawKind, QUEUE_CAPACITY};
+    use crate::motion_early_redraw::MotionWakeLatch;
     use crate::timed::Button;
     use std::sync::atomic::{fence, AtomicBool, AtomicIsize, Ordering};
     use std::sync::{mpsc, Arc};
@@ -177,6 +180,8 @@ mod imp {
         /// The game window; events are kept only while it is the foreground window.
         hwnd: AtomicIsize,
         over: Overflow,
+        /// Coalesced one-shot wakeup latch for experimental early redraw on raw motion.
+        motion_wake: MotionWakeLatch,
     }
 
     /// The input thread and the queue it feeds. Dropping it stops the thread.
@@ -199,7 +204,7 @@ mod imp {
         /// Windows refuses the window or the registration.
         pub fn start(wake: impl Fn() + Send + 'static) -> Result<RawInput, String> {
             let (producer, queue) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
-            let shared = Arc::new(Shared { wake_on_move: AtomicBool::new(false), hwnd: AtomicIsize::new(0), over: Overflow::default() });
+            let shared = Arc::new(Shared { wake_on_move: AtomicBool::new(false), hwnd: AtomicIsize::new(0), over: Overflow::default(), motion_wake: MotionWakeLatch::default() });
             let (tx, rx) = mpsc::channel::<Result<u32, String>>();
             let thread_shared = Arc::clone(&shared);
             let thread = std::thread::Builder::new()
@@ -219,6 +224,9 @@ mod imp {
         /// Tells the thread which window is the game's (a `HWND` as an integer). Events are kept only while it is the
         /// foreground window, and the cursor is turned into its client pixels.
         pub fn set_window(&self, hwnd: isize) {
+            if hwnd == 0 {
+                self.shared.motion_wake.disarm();
+            }
             self.shared.hwnd.store(hwnd, Ordering::Release);
         }
 
@@ -227,6 +235,15 @@ mod imp {
         pub fn wake_on_move(&self, on: bool) {
             self.shared.wake_on_move.store(on, Ordering::SeqCst);
             fence(Ordering::SeqCst);
+        }
+
+        /// Arms or disarms the coalesced one-shot wakeup for movement-only raw reports.
+        pub fn arm_motion_wake(&self, armed: bool) {
+            self.shared.motion_wake.set_armed(armed);
+        }
+
+        pub fn wait_for_input(&self, target: Instant) {
+            self.shared.motion_wake.wait_for_input(target, || self.is_empty());
         }
 
         /// The next event in the order Windows reported them.
@@ -247,7 +264,7 @@ mod imp {
             for ev in events {
                 producer.push(ev).expect("test queue capacity");
             }
-            RawInput { queue, shared: Arc::new(Shared { wake_on_move: AtomicBool::new(false), hwnd: AtomicIsize::new(0), over: Overflow::default() }), thread: None, thread_id: 0, base: QpcBase::new() }
+            RawInput { queue, shared: Arc::new(Shared { wake_on_move: AtomicBool::new(false), hwnd: AtomicIsize::new(0), over: Overflow::default(), motion_wake: MotionWakeLatch::default() }), thread: None, thread_id: 0, base: QpcBase::new() }
         }
 
         /// Events dropped because the queue was full (moves first).
@@ -340,8 +357,8 @@ mod imp {
         }
     }
 
-    fn push(out: &mut rtrb::Producer<RawEvent>, shared: &Shared, ev: RawEvent) {
-        push_event(out, &shared.over, ev);
+    fn push(out: &mut rtrb::Producer<RawEvent>, shared: &Shared, ev: RawEvent) -> bool {
+        push_event(out, &shared.over, ev)
     }
 
     /// The cursor in the game window's client pixels, if the game window is the foreground window.
@@ -377,7 +394,7 @@ mod imp {
         }
         // SAFETY: GetRawInputData filled `buf` (aligned to 8 bytes, like RAWINPUT) with a RAWINPUT of `n` bytes.
         let ri: &RAWINPUT = unsafe { &*(buf.as_ptr().cast::<RAWINPUT>()) };
-        let (mut woke, mut moved_on) = (false, false);
+        let (mut woke, mut moved_on, mut moved_pushed) = (false, false, false);
         if ri.header.dwType == RIM_TYPEKEYBOARD.0 {
             // SAFETY: the header says this report is a keyboard one, so the `keyboard` member is the one that was written.
             let kb = unsafe { ri.data.keyboard };
@@ -421,7 +438,8 @@ mod imp {
                 crate::tablet_view::RING.note(qpc, absolute);
             }
             // The position first: a report's movement happens before its click.
-            push(out, shared, RawEvent { qpc, kind: RawKind::Move { client, delta: (!absolute).then_some([m.lLastX, m.lLastY]) } });
+            let move_pushed = push(out, shared, RawEvent { qpc, kind: RawKind::Move { client, delta: (!absolute).then_some([m.lLastX, m.lLastY]) } });
+            moved_pushed = moved && move_pushed;
             for (f, button, down) in buttons {
                 if flags & f != 0 {
                     push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client } });
@@ -430,7 +448,16 @@ mod imp {
             }
         }
         fence(Ordering::SeqCst);
-        if (moved_on && shared.wake_on_move.swap(false, Ordering::SeqCst)) || woke {
+        if (woke || moved_pushed) && crate::motion_early_redraw::input_wait_enabled() {
+            shared.motion_wake.notify_input();
+        }
+        if woke {
+            shared.motion_wake.disarm();
+        }
+        // Take both one-shot latches, whichever pacing armed one: a latch left set would wake the loop once more.
+        let early = !woke && moved_pushed && crate::motion_early_redraw::enabled() && shared.motion_wake.take_for_motion();
+        let moved = moved_on && shared.wake_on_move.swap(false, Ordering::SeqCst);
+        if woke || early || moved {
             wake();
         }
     }
@@ -508,6 +535,7 @@ mod imp {
         }
         pub fn set_window(&self, _hwnd: isize) {}
         pub fn wake_on_move(&self, _on: bool) {}
+        pub fn arm_motion_wake(&self, _armed: bool) {}
         /// Test-only queue preloaded with `events` (no thread), as on Windows.
         #[cfg(test)]
         pub fn test_queue(events: Vec<RawEvent>) -> RawInput {
@@ -531,6 +559,23 @@ mod imp {
             &self.base
         }
     }
+}
+
+/// The logical button of a raw report's physical one: Windows swaps the window's messages for a left-handed mouse
+/// (`SM_SWAPBUTTON`) but not raw input.
+pub fn logical_button(button: Button) -> Button {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+        // SAFETY: plain call, no arguments but the metric's index.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        match button {
+            Button::MouseLeft if swapped => return Button::MouseRight,
+            Button::MouseRight if swapped => return Button::MouseLeft,
+            _ => {}
+        }
+    }
+    button
 }
 
 /// The window handle of `window` as an integer, for [`RawInput::set_window`].

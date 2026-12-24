@@ -333,7 +333,6 @@ fn composing_a_play_frame_never_allocates() {
             loop_b: Some(60_000.0),
             attempts: 3,
             notice: Some(("AR 9.5".into(), 400.0)),
-            pitch_kept: true,
             show_ur: true,
             fail_on: true,
             mouse_buttons: true,

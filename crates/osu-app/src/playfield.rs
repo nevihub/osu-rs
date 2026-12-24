@@ -287,16 +287,21 @@ impl Playfield {
     /// the map says), before the gameplay start (`first start - max(2000, first preempt)`), or once the score has completed.
     /// Feeds the background dim, the legacy cursor's stars and the Flashlight; call it with the frame's time before reading.
     /// lazer: BreakTracker.updateBreakTime
-    /// shortcut: "completed" is `t >= last object end` (lazer: `ScoreProcessor.HasCompleted`, the last judgement is in); upgrade when
-    /// the judge exposes its completion through `Judging`.
+    /// Map-only queries have no judge. During a play use `break_for_score` with the actual completion state.
     pub fn is_break_time(&mut self, t: f64) -> bool {
-        self.breaks.update(t, t >= self.end_ms)
+        self.break_for_score(t, t >= self.end_ms)
     }
 
-    /// Whether the key counters count a press at `t`: lazer's `InputCountController.IsCounting` (`Player.onBreakTimeChanged`: `!IsBreakTime`).
-    /// Stable's key overlay counts every press, so only Presentation=Lazer stops in breaks.
-    pub fn keys_counting(&mut self, t: f64) -> bool {
-        crate::settings::presentation() != crate::settings::Presentation::Lazer || !self.is_break_time(t)
+    // lazer: BreakTracker.cs BreakTracker.updateBreakTime
+    pub(crate) fn break_for_score(&mut self, t: f64, completed: bool) -> bool {
+        self.breaks.update(t, completed)
+    }
+
+    /// The input that completes the score still counts. The next input sees the completed score.
+    /// Stable's key overlay counts every press, including in breaks.
+    // lazer: Player.cs Player.onBreakTimeChanged and InputTrigger.cs InputTrigger.Activate
+    pub fn keys_counting(&mut self, t: f64, completed_before_press: bool) -> bool {
+        crate::settings::presentation() != crate::settings::Presentation::Lazer || !self.break_for_score(t, completed_before_press)
     }
 
     /// lazer: `DrawableOsuRuleset.GameplayStartTime` (`first start - max(2000, first preempt)`), the time before which it is break time.
@@ -798,6 +803,7 @@ impl Playfield {
         skin::spinner(scene, &piece);
     }
 
+    /// lazer: DrawableSlider.cs DrawableSlider.load (the order of the parts), UpdateAfterChildren, UpdateHitStateTransforms
     fn draw_slider_parts(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
@@ -878,6 +884,7 @@ impl Playfield {
     /// The parts of a slider drawn with a legacy skin, back to front as lazer's DrawableSlider orders them: the tail
     /// circle (proxied beneath the ticks), the ticks, the repeats' end circles, the head circle, then the overlay
     /// layer (reverse arrows, then the head's overlay and number), the follow circle and the ball.
+    /// lazer: DrawableSlider.cs DrawableSlider.load (the order of the parts), UpdateAfterChildren, UpdateHitStateTransforms
     fn draw_slider_parts_legacy(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let Some(l) = ctx.legacy else { return };
         let o = &self.map.objects[i];
@@ -976,6 +983,7 @@ impl Playfield {
     /// A slider's tail circle or a repeat's end circle (lazer: `LegacyMainCirclePiece("sliderendcircle", false)`).
     /// Before its result it fades in once the body has snaked there (`ApplyRepeatFadeIn`); a hit explodes it like
     /// a circle (a repeat's drawable also fades out over `min(300, span)`), a miss fades it out.
+    /// lazer: DrawableSliderTail.cs DrawableSliderTail and DrawableSliderRepeat.cs DrawableSliderRepeat: UpdateInitialTransforms, UpdateHitStateTransforms
     #[allow(clippy::too_many_arguments)]
     fn end_piece(
         &self,
@@ -1070,6 +1078,7 @@ impl Playfield {
         0.0
     }
 
+    /// lazer: DrawableSliderRepeat.cs DrawableSliderRepeat.UpdateHitStateTransforms, UpdateSnakingPosition
     #[allow(clippy::too_many_arguments)]
     fn draw_repeat(
         &self,
@@ -1184,6 +1193,7 @@ impl Playfield {
         skin::judgement_rings(scene, self.judgement_pos(i), self.map.objects[i].scale, r.kind, t - r.time_ms, i as u32);
     }
 
+    /// lazer: DrawableOsuJudgement.cs DrawableOsuJudgement.Apply, ApplyHitAnimations
     fn draw_judgement_text(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         // lazer: the Classic mod's `NoSliderHeadAccuracy` (`ClassicSliderBehaviour`): the slider's own result shows on its tail; a head that was
@@ -1258,6 +1268,7 @@ impl Playfield {
     /// The small marks of missed ticks, repeats and tails. lazer: OsuArgonSkinTransformer maps `LargeTickMiss`
     /// and `IgnoreMiss` to ArgonJudgementPieceSliderTickMiss; hits of those parts show nothing, and the
     /// slider itself shows no result (DrawableSlider.DisplayResult is `ClassicSliderBehaviour`, off).
+    /// lazer: OsuPlayfield.cs OsuPlayfield.onNewResult (the judgements of nested slider objects)
     fn draw_part_misses(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };

@@ -183,7 +183,8 @@ impl App {
         // (a piece that is not there is not waiting in the kit either: no window has the size 0)
         let built = self.lazer_hud.is_some() && self.lazer_field.is_some();
         self.warmed_for = Some((crate::settings::current(), if built { (w, h) } else { (0, 0) }));
-        self.update_pieces(start, [w as f32, h as f32], crate::frame::PlayerTransform::IDENTITY, None);
+        // the HUD's own clock stands at 0 until the play draws (`PracticeEntry::hud_time`), so its entry animations do not start here
+        self.update_pieces(start, [w as f32, h as f32], crate::frame::PlayerTransform::IDENTITY, None, Some(0.0));
         let mut scene = Scene::new();
         if let Some(f) = self.lazer_field.as_mut() { f.draw(&mut scene) }
         if let Some(h) = self.lazer_hud.as_mut() { h.draw(&mut scene) }

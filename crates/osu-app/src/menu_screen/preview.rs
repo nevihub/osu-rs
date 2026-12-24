@@ -143,6 +143,8 @@ pub(super) struct Preview {
     pub(super) segment_done: bool,
     /// Where in the song the preview segment starts (ms): the clock of the playing engine is relative to it.
     from_ms: f64,
+    /// Loop target within the installed song. Preview segments begin here already.
+    loop_ms: f64,
     delay: Duration,
     pub(super) lib: Arc<Library>,
     /// Where the next track starts (the intro starts 2.6 s ahead of the preview point; a next track starts at 0).
@@ -256,6 +258,7 @@ impl Preview {
             segment_ms: 0.0,
             segment_done: true,
             from_ms: 0.0,
+            loop_ms: 0.0,
             delay: args.preview_delay.unwrap_or(PREVIEW_DELAY),
             lib,
             start: TrackStart::Preview(0.0),
@@ -317,6 +320,33 @@ impl Preview {
         self.engine = engine;
     }
 
+    // lazer: SongSelect.cs SongSelect.OnResuming resets adjustments and resumes the existing track.
+    // The play installed a full track with an absolute clock. Do not replace it with
+    // a preview segment until the selection actually changes.
+    pub(super) fn continue_player(&mut self, d: DifficultyRef, restart_ms: f64) {
+        let Some(engine) = &self.engine else { return };
+        let Some(progress) = engine.music_progress() else { return };
+        let pos = engine.clock().now_ms();
+        if progress.error.is_some() || pos < 0.0 || pos >= progress.duration_ms - 50.0 {
+            return;
+        }
+        self.next_id += 1;
+        self.latest.store(self.next_id, Ordering::Release);
+        self.asked = None;
+        self.want = None;
+        self.playing = Some(self.key_of(d));
+        self.requested = Some(d);
+        self.from_ms = 0.0;
+        self.segment_ms = progress.duration_ms;
+        self.segment_done = progress.complete;
+        self.loop_ms = if (0.0..progress.duration_ms).contains(&restart_ms) { restart_ms } else { 0.0 };
+        self.paused = false;
+        self.ended = false;
+        self.fade_in = None;
+        engine.play();
+        self.apply_volumes();
+    }
+
     /// The preview track is still installed and wanted: a loader that kept it playing (its music was decoded
     /// off the engine) hands it straight back to song select on Back, filters reopening, no restart.
     pub(super) fn still_playing(&self) -> bool {
@@ -327,6 +357,19 @@ impl Preview {
     pub(super) fn track_time_ms(&self) -> Option<f64> {
         let e = self.engine.as_ref()?;
         (self.segment_ms > 0.0 && e.is_playing()).then(|| self.from_ms + e.clock().now_ms())
+    }
+
+    /// lazer: BeatSyncedContainer.cs BeatSyncedContainer.Update and LogoVisualisation.cs LogoVisualisation.Update
+    /// use the current music clock and amplitudes, including while the logo is on the loader.
+    pub(super) fn update_beat(&self, beat: &mut BeatSource, levels: &mut osu_audio::MusicLevels) -> Option<f64> {
+        let track = self.track_time_ms();
+        lazer_menu::set_clock(beat, track);
+        match self.engine.as_ref() {
+            Some(e) => e.music_levels(levels),
+            None => *levels = osu_audio::MusicLevels::default(),
+        }
+        lazer_menu::set_levels(beat, levels);
+        track
     }
 
     /// lazer: MusicController.prev checks the absolute song time even when paused.
@@ -395,7 +438,7 @@ impl Preview {
 
     /// Once per frame: hands the wanted preview to the worker when the selection has rested, installs a finished
     /// one, and keeps the playing segment looping.
-    pub(super) fn tick(&mut self) {
+    pub(super) fn tick(&mut self, screen: Shown) {
         // The output device may have changed (headphones unplugged): re-open it so the preview keeps playing.
         if let Some(e) = self.engine.as_ref()
             && let Some(Ok(())) = e.recover()
@@ -403,8 +446,14 @@ impl Preview {
             crate::say!("audio output re-opened (menu)");
             crate::diag::info("audio_recover", "audio output re-opened on the menu");
         }
-        self.start_wanted();
-        self.install_finished();
+        // lazer: SongSelect.cs SongSelect.onLeavingScreen / beginLooping.
+        // The player's outro can finish behind results. Keep its restart point (or
+        // the pending preview if the track already ended) until song select resumes.
+        let suspended = matches!(screen, Shown::Loader | Shown::Results);
+        if !suspended {
+            self.start_wanted();
+            self.install_finished();
+        }
         if let Some(e) = self.engine.as_ref()
             && self.segment_ms > 0.0
         {
@@ -416,9 +465,9 @@ impl Preview {
                 self.segment_ms = p.duration_ms;
                 crate::say!("preview: the whole track is decoded, {:.1} s of music from {:.1} s", p.duration_ms / 1000.0, self.from_ms / 1000.0);
             }
-            if !self.paused && e.clock().now_ms() >= self.segment_ms - 50.0 {
+            if !suspended && !self.paused && e.clock().now_ms() >= self.segment_ms - 50.0 {
                 if self.looping {
-                    e.seek(0.0);
+                    e.seek(self.loop_ms);
                 } else if self.segment_done && !self.ended {
                     // lazer: `MusicController` plays the next track when the current one ends (`Track.HasCompleted`)
                     self.ended = true;
@@ -479,6 +528,7 @@ impl Preview {
             self.segment_ms = len_ms;
             self.segment_done = complete;
             self.from_ms = from_ms;
+            self.loop_ms = 0.0;
             crate::say!(
                 "preview: music playing {:.0} ms after the selection changed (rest {:.0}, read {:.1}, decode of the head {:.1}, {:.1} s of music from {:.1} s, install {:.1} ms)",
                 changed_at.elapsed().as_secs_f64() * 1000.0,

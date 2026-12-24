@@ -38,7 +38,7 @@ pub struct LegacyKeyCounterDisplay {
 }
 
 impl LegacyKeyCounterDisplay {
-    /// `visible` is `AlwaysVisible` (a replay is loaded).
+    /// `visible` is `AlwaysVisible || ConfigVisibility` (replay or key overlay).
     // lazer: osu.Game/Skinning/LegacyKeyCounterDisplay.cs LegacyKeyCounterDisplay (the constructor and LoadComplete)
     pub fn add(tree: &mut Tree, parent: NodeId, uprights: &mut Uprights, skin: &LegacyHudSkin, visible: bool) -> LegacyKeyCounterDisplay {
         let root = composite(tree, parent, "LegacyKeyCounterDisplay");

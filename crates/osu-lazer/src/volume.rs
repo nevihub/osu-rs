@@ -781,12 +781,13 @@ impl VolumeOverlay {
                     }
                     EventKind::MouseDown { .. } => true,
                     EventKind::Hover => {
-                        // shortcut: lazer tweens `BorderColour` to `PinkLight` over 500 ms (OutQuint); osu-ui has no BorderColour transform, so it jumps
-                        tree.set_border_colour(border, col(from_hex("ff99cc")));
+                        // lazer: MuteButton.cs MuteButton.OnHover (`PinkLight`)
+                        tree.transform_to(border, Member::BorderColour, Value::Colour(col(from_hex("ff99cc"))), 500.0, Easing::OutQuint);
                         false
                     }
                     EventKind::HoverLost => {
-                        tree.set_border_colour(border, col(gray1()));
+                        // lazer: MuteButton.cs MuteButton.OnHoverLost
+                        tree.transform_to(border, Member::BorderColour, Value::Colour(col(gray1())), 500.0, Easing::OutQuint);
                         false
                     }
                     _ => false,
@@ -806,7 +807,11 @@ impl VolumeOverlay {
         let s = if muted { 12.0 } else { 16.0 };
         tree.set_size(self.mute_icon, v2(s, s));
         tree.set_margin(self.mute_icon, MarginPadding { right: if muted { 2.0 } else { 0.0 }, ..MarginPadding::ZERO });
-        let _ = self.mute_border;
+    }
+
+    /// The mute button's ring.
+    pub fn mute_border(&self) -> NodeId {
+        self.mute_border
     }
 
     pub fn root(&self) -> NodeId {

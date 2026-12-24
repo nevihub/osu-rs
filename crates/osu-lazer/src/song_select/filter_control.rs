@@ -1036,7 +1036,8 @@ fn sheared_nub(tree: &mut Tree, parent: NodeId, accent: Color4, label: &str, tex
 /// lazer: DifficultyBoundSliderBar.UpdateDisplay: the nub's accent, its glowing accent and its text colour for `value`.
 fn nub_colours(value: f64, is_upper: bool, is_default: bool) -> (Color4, Color4, Color4) {
     let gray4 = hex_colour("444444");
-    let mut nub = super::theme::for_star_difficulty(value);
+    // lazer: FilterControl.DifficultyRangeSlider.cs spectrum skips the grey unrated stop.
+    let mut nub = super::theme::for_star_difficulty(value.max(0.1));
     // Handle edge case colors for color harmony
     if (7.5..8.0).contains(&value) {
         nub = osu_ui::colour::lerp_color4(value, nub, gray4, 7.5, 8.0, |x| x);
@@ -1053,6 +1054,14 @@ fn nub_colours(value: f64, is_upper: bool, is_default: bool) -> (Color4, Color4,
     };
     // Nub.GlowingAccentColour = nubColour.Lighten(0.1f)
     (nub, crate::colour::multiply(nub, 1.1), text)
+}
+
+#[test]
+fn zero_star_filter_uses_the_blue_endpoint_without_recolouring_unrated_maps() {
+    assert_eq!(nub_colours(0.0, false, true).0, hex_colour("4290fb"));
+    assert_eq!(nub_colours(0.05, false, false).0, hex_colour("4290fb"));
+    assert_eq!(nub_colours(1.25, false, false).0, hex_colour("4fc0ff"));
+    assert_eq!(super::theme::for_star_difficulty(0.0), hex_colour("aaaaaa"));
 }
 
 /// lazer: DifficultyBoundSliderBar.UpdateDisplay + ShearedNub.updateDisplay: the nub takes the colour of its value and glows while the bar is

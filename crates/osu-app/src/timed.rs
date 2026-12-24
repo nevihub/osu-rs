@@ -227,7 +227,8 @@ impl Feeder {
         Some((t, after))
     }
 
-    /// Gives `events` (oldest first) to the judge with [`Feeder::event`]. A burst of cursor moves less than
+    /// Gives `events` (oldest first) to the judge with [`Feeder::event`]. Pure preserves all changed positions.
+    /// In the extended client a burst of cursor moves less than
     /// [`MOVE_MERGE_MS`] apart is judged as its last position (the first of the burst and every later one at least
     /// that far from the last one judged are kept), so an 8 kHz mouse does not turn a stall into thousands of passes.
     /// `after` is called for each event that changed the input, with the judge, the input after the event and the time
@@ -247,8 +248,10 @@ impl Feeder {
                 after(judge, &judged, ev, t);
             }
         };
+        // lazer: InputManager.cs GetPendingInputs and Update apply each accepted position in order.
+        let merge_moves = !crate::edition::pure();
         for ev in events {
-            if matches!(ev.kind, InputKind::Move { .. }) {
+            if merge_moves && matches!(ev.kind, InputKind::Move { .. }) {
                 if ev.time_ms - last_move >= MOVE_MERGE_MS {
                     held = None;
                     last_move = ev.time_ms;

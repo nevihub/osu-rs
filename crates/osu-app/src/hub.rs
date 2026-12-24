@@ -219,7 +219,7 @@ pub fn startup_scope(what: impl FnOnce() -> String) -> Option<StartupScope> {
     (!FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed)).then(|| StartupScope(what(), Instant::now()))
 }
 
-/// The settings panel and (when `toolbar`) the toolbar, built before any frame is presented so an idle menu never
+/// The settings panel and the menu toolbar, built before any frame is presented so an idle menu never
 /// pays for them. No-ops once built; a panel whose assets are not warm yet is built by its first open instead.
 ///
 /// Also uploads the Triangles intro logo's two standalone pictures (1295x1295) here, not on the frame the logo first
@@ -228,8 +228,12 @@ pub fn startup_scope(what: impl FnOnce() -> String) -> Option<StartupScope> {
 pub fn prebuild_overlays(size: (u32, u32), toolbar: bool, menu: Option<&crate::lazer_menu::LazerMenu>, host: Option<&mut Renderer>) {
     let mut t = Instant::now();
     crate::lazer_settings::prepare_panel(size);
-    if toolbar {
-        crate::lazer_toolbar::set_wanted(true, [size.0 as f32, size.1 as f32]);
+    if menu.is_some() || toolbar {
+        // Warm the toolbar even when the intro initially hides it.
+        let viewport = [size.0 as f32, size.1 as f32];
+        if crate::lazer_toolbar::ensure(viewport) {
+            crate::lazer_toolbar::set_wanted(toolbar, false, viewport);
+        }
     }
     startup_lap("attach: settings panel and toolbar built", &mut t);
     let intro_images = menu.map_or_else(Vec::new, |menu| menu.intro_prewarm_images());

@@ -41,7 +41,7 @@ pub struct KeyCounterDisplay {
 }
 
 impl KeyCounterDisplay {
-    /// `new ArgonKeyCounterDisplay()` loaded with the triggers of `InputCountController`; `visible` is `AlwaysVisible` (a replay is loaded).
+    /// `new ArgonKeyCounterDisplay()` loaded with the triggers of `InputCountController`; `visible` is `AlwaysVisible || ConfigVisibility` (replay or key overlay).
     pub fn add(tree: &mut Tree, parent: NodeId, uprights: &mut Uprights, circulars: &mut Vec<NodeId>, visible: bool) -> KeyCounterDisplay {
         let root = composite(tree, parent, "ArgonKeyCounterDisplay");
         tree.set_auto_size_axes(root, Axes::BOTH);

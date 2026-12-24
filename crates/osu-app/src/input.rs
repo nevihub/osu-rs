@@ -384,6 +384,12 @@ pub trait Judging {
     /// Appends the hits made in the `window_ms` before `time_ms`, oldest first.
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>);
 
+    /// Whether the final judgement has been applied. This is cheap to poll and does not
+    /// construct a score snapshot. Watch-only mode has no score processor.
+    fn score_completed(&self) -> bool {
+        false
+    }
+
     /// The result screen numbers once every object is judged; `None` before.
     fn summary(&self) -> Option<Summary> {
         None

@@ -56,6 +56,18 @@ struct Live {
 }
 
 impl Live {
+    // lazer: PanelLocalRankDisplay.localScoresChanged, keyed by the exact difficulty revision.
+    fn refresh_rank(&mut self, tree: &mut Tree, model: &Carousel) {
+        let Model::Beatmap(s, d, _) = self.model else { return };
+        let display = match &mut self.panel {
+            Kinded::Beatmap(p) => &mut p.local_rank,
+            Kinded::Standalone(p) => &mut p.local_rank,
+            _ => return,
+        };
+        let hash = &model.sets[s as usize].difficulties[d as usize].md5;
+        display.set_rank(tree, hash.as_ref().and_then(|m| m.with_str(|m| model.local_ranks().get(m).copied())));
+    }
+
     fn core(&self) -> &PanelCore {
         match &self.panel {
             Kinded::Set(p) => &p.core,
@@ -677,7 +689,9 @@ impl CarouselView {
             Kinded::Standalone(p) => p.core.id,
             Kinded::Group(p) => p.core.id,
         };
-        Live { panel, draw_y: item.y, item: Some(item_index), model: item.model, expires_at: None, id }
+        let mut live = Live { panel, draw_y: item.y, item: Some(item_index), model: item.model, expires_at: None, id };
+        live.refresh_rank(tree, model);
+        live
     }
 
     /// `Carousel.updateDisplayedRange`
@@ -878,6 +892,8 @@ impl CarouselView {
             if let (Kinded::Set(p), Model::Set(s, g), Some(_)) = (&mut l.panel, l.model, l.item) {
                 model.visible_difficulties_into(s, g, &mut self.visible);
                 p.set_spread(tree, &model.sets[s as usize], model.stars_of(s), &self.visible);
+            } else if l.item.is_some() {
+                l.refresh_rank(tree, model);
             }
         }
     }

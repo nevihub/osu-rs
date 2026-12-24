@@ -102,6 +102,33 @@ Most Rust types keep lazer's class name. Where a name was shortened, the `// laz
 - `// shortcut: <limit>` marks a known gap in the port, with when to fix it.
 - Tests for a crate live in its `tests/it` folder. `cargo test -p osu-judge --tests` runs one crate's tests.
 
+## Layout and owners
+
+Each worker owns one folder and edits only that folder. A change you need in another folder goes in your report as a proposal.
+
+| Folder | Job | May depend on |
+|---|---|---|
+| `crates/osu-core` | Game rules. Headless: runs with no window, sound or GPU. | `rosu-map`, `md5`, `serde_json` |
+| `crates/osu-audio` | Sound output and the game clock. | `osu-stretch`, `cpal`, `symphonia`, `windows` (Windows) |
+| `crates/osu-render` | Draws a `Scene` (a list of shapes). Knows no game rules. | `wgpu`, `winit`, `bytemuck`, `fontdue`, `image`, `pollster` |
+| `crates/osu-judge` | Hit judging, combo, accuracy. Headless. Matches lazer's judge files. | `osu-core`, `serde_json` |
+| `crates/osu-stretch` | Speed change that keeps pitch. Pure maths, no sound device. | nothing |
+| `crates/osu-library` | Finds maps in the user's lazer library (read-only) and in `.osz` files. | `osu-pp`, `zip`, `serde_json`, `md5`, `windows-sys` (Windows) |
+| `crates/osu-skin` | Reads a lazer skin: files, `skin.ini`, images, sounds. No drawing. | `image`, `zip`, `serde_json`, `sha2` |
+| `crates/osu-ui` | A small retained layer copied from osu-framework (drawables, layout, transforms, easing, hit-testing) that writes a `Scene`; lazer screens are ported onto it. Checked against `framework-fixtures` oracle output. | `osu-render`, `image` |
+| `crates/osu-lazer` | Lazer's game-side UI and gameplay drawables ported onto `osu-ui` (pause overlay, dialog buttons, Argon pieces, ...). Headless; checked with tree, event and pixel compares against the oracle. | `osu-ui`, `osu-render`, `osu-core`, `osu-judge`, `image`, `memchr`, `icu_collator` |
+| `crates/osu-menu` | The song menu: search, list, pick. Builds a `Scene`; no window, no sound. | `osu-render`, `osu-library`, `fontdue`, `memchr`, `image` |
+| `crates/osu-pp` | Star rating and performance points (pp) for osu!standard. Headless: reads `.osu` bytes, no window, no sound, no files. | `osu-core` |
+| `crates/osu-replay` | Reads and writes lazer `.osr` replay files. Headless. | `osu-judge`, `lzma-rust2`, `serde_json` |
+| `crates/osu-update` | Update checks against GitHub releases, download with SHA-256 check, install or portable swap. Also owns the program's one TLS setup (`ring_tls`). Headless. | `ureq`, `rustls`, `zip`, `sha2`, `serde_json` |
+| `crates/osu-mirror` | The beatmap mirror client behind the beatmap listing: search and direct `.osz` download, no osu! login. Headless. | `osu-update`, `ureq`, `serde_json` |
+| `crates/osu-practice` | Practice tools' headless data: replay analysis, replay folder watcher, replay report. Headless. | `osu-core`, `osu-judge`, `osu-replay`, `osu-pp`, `osu-library`, `serde_json` |
+| `crates/osu-app` | The window. Joins rules, sound and drawing. | every crate above |
+| `tools/lazer-oracle` | C# program that runs lazer's own code and prints its answers as JSON. | lazer NuGet packages |
+| `reference/golden` | Oracle answers. Format: `reference/golden/SCHEMA.md`. | |
+| `reference/maps` | Test maps copied from the user's library. | |
+| `reference/upstream` | Read-only source of lazer, osu-framework, taiko-rs, rosu-map. Versions: `reference/upstream.lock`. | |
+
 ## Credits
 
 osu-rs includes MIT-licensed code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map). See the [licence notices](../LICENSES).

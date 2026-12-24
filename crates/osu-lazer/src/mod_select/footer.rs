@@ -5,7 +5,7 @@
 //! ModFooterInformationDisplay.cs, VerticalAttributeDisplay.cs, osu.Game/Graphics/UserInterface/ShearedButton.cs,
 //! osu.Game/Screens/Footer/ScreenFooter.cs, osu.Game.Rulesets.Osu/OsuRuleset.cs GetBeatmapAttributesForDisplay
 //!
-//! The BPM and the four attribute values are `RollingCounter`s (250 ms, `OutQuad`) that roll to each new value. The star rating is the
+//! The score multiplier, BPM and four attribute values are `RollingCounter`s (250 ms, `OutQuad`) that roll to each new value. The star rating is the
 //! map's own: lazer's `BeatmapAttributesDisplay` asks `GetBindableDifficulty(BeatmapInfo.Value, ...)` without the mods (STRONG).
 //!
 //! shortcut: the footer is always laid out horizontally; lazer's `DisplaysStackedVertically` (the attributes beside the
@@ -67,7 +67,9 @@ pub struct ModFooter {
     pub deselect_clicked: Rc<Cell<bool>>,
     deselect_enabled: Option<bool>,
     deselect_hover_shown: bool,
+    counter: NodeId,
     multiplier: NodeId,
+    multiplier_roll: Rolling,
     ranked_text: NodeId,
     front_background: NodeId,
     flash_layer: NodeId,
@@ -78,7 +80,7 @@ pub struct ModFooter {
     right_content: NodeId,
     attributes: Vec<AttributeDisplay>,
     ranked: Option<bool>,
-    shown_multiplier: Option<f64>,
+    multiplier_end: Option<f64>,
     provider: super::super::song_select::theme::OverlayColourProvider,
 }
 
@@ -270,7 +272,9 @@ impl ModFooter {
             deselect_clicked: clicked,
             deselect_enabled: None,
             deselect_hover_shown: false,
+            counter,
             multiplier,
+            multiplier_roll: Rolling::new(1.0, false),
             ranked_text,
             front_background: ranking_parts.front,
             flash_layer,
@@ -280,7 +284,7 @@ impl ModFooter {
             right_content: attrs_parts.right,
             attributes,
             ranked: None,
-            shown_multiplier: None,
+            multiplier_end: None,
             provider: p,
         };
         footer.set_deselect_enabled(tree, false, true);
@@ -345,8 +349,9 @@ impl ModFooter {
     fn flash(&self, tree: &mut Tree) {
         // flashLayer.FadeOutFromOne().FadeTo(0.15, 60, OutQuint).Then().FadeOut(500, OutQuint)
         tree.apply_op(self.flash_layer, Op::FadeOutFromOne { duration: 0.0, easing: Easing::None });
-        tree.apply_op(self.flash_layer, Op::FadeTo { alpha: 0.15, duration: 60.0, easing: Easing::OutQuint });
-        tree.apply_op(self.flash_layer, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
+        let flash = tree.apply_op(self.flash_layer, Op::FadeTo { alpha: 0.15, duration: 60.0, easing: Easing::OutQuint });
+        tree.seq_then(flash, 0.0);
+        tree.seq_append_op(flash, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
     }
 
     fn set_ranked(&mut self, tree: &mut Tree, ranked: bool, first: bool) {
@@ -415,10 +420,11 @@ impl ModFooter {
     /// `ModSelectFooterContent.updateInformation` and the button's enabled state, for the current `mods` and `map`.
     pub fn set_state(&mut self, tree: &mut Tree, map: &MapInfo, mods: &[Mod], now: f64) {
         let multiplier = score_multiplier(mods, &Difficulty { circle_size: map.cs, approach_rate: map.ar, overall_difficulty: map.od, drain_rate: map.hp });
-        if self.shown_multiplier != Some(multiplier) {
-            let old = self.shown_multiplier.unwrap_or(1.0);
-            self.shown_multiplier = Some(multiplier);
-            tree.set_text(self.multiplier, &format_multiplier(multiplier));
+        // lazer: RankingInformationDisplay.cs RankingInformationDisplay.LoadComplete, EffectCounter
+        let old = self.multiplier_roll.current;
+        if old != multiplier {
+            self.multiplier_roll.set_current(now, now, multiplier, ROLLING_DURATION, Easing::OutQuad);
+            self.multiplier_end = Some(now + ROLLING_DURATION);
             let c = if multiplier > 1.0 {
                 for_mod_type(ModType::DifficultyIncrease)
             } else if multiplier < 1.0 {
@@ -426,9 +432,13 @@ impl ModFooter {
             } else {
                 Color4::WHITE
             };
-            tree.apply_op(self.multiplier, Op::FadeColour { colour: col(c), duration: 200.0, easing: Easing::OutQuint });
+            tree.apply_op(self.counter, Op::FadeColour { colour: col(c), duration: 200.0, easing: Easing::OutQuint });
             self.flash(tree);
-            let _ = old;
+            let y = tree.node(self.counter).position.y;
+            let y = if multiplier > old { (y - 4.0).max(-8.0) } else { (y + 4.0).min(8.0) };
+            let bounce = tree.apply_op(self.counter, Op::MoveToY { y, duration: 0.0, easing: Easing::None });
+            tree.seq_then(bounce, 0.0);
+            tree.seq_append_op(bounce, Op::MoveToY { y: 0.0, duration: 400.0, easing: Easing::OutQuint });
         }
         self.set_ranked(tree, mods.iter().all(crate::song_select::footer_mods::is_ranked), false);
         self.apply_map(tree, map, mods, false, now);
@@ -439,6 +449,12 @@ impl ModFooter {
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.star.update(tree, now);
         // the rolling counters: `DisplayedCount` follows `Current`; the text is rewritten while it moves
+        if let Some(end) = self.multiplier_end {
+            tree.set_text(self.multiplier, &format_multiplier(self.multiplier_roll.displayed(now)));
+            if now >= end {
+                self.multiplier_end = None;
+            }
+        }
         tree.set_text(self.bpm, &format!("{} BPM", self.bpm_rolling.displayed(now) as i64));
         for d in &mut self.attributes {
             tree.set_text(d.value, &format_attribute(d.rolling.displayed(now)));

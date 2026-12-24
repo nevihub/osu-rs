@@ -376,8 +376,8 @@ impl Playfield {
     }
 
     /// The gameplay cursor's scale, `OsuCursor.CalculateCursorScale`: see [`Playfield::cursor_scale_for`].
-    pub fn set_cursor_scale(&mut self, tree: &mut Tree, scale: f32) {
-        self.cursor.set_scale(tree, scale);
+    pub fn set_cursor_size(&mut self, tree: &mut Tree, user: f32, auto: bool, circle_size: f32) {
+        self.cursor.set_scale(tree, Self::cursor_scale_for(user, auto, circle_size), user);
     }
 
     /// lazer: OsuCursor.CalculateCursorScale: `GameplayCursorSize * ModScaleAdjust` (1), times `GetScaleForCircleSize(CS)` when
@@ -430,9 +430,7 @@ impl Playfield {
 
     /// Deliver the ordered mouse positions that arrived before this pass.
     pub fn cursor_moves(&mut self, tree: &mut Tree, moves: &[[f32; 2]]) {
-        if !self.cursor.has_particles() {
-            return;
-        }
+        // lazer: CursorTrail.cs CursorTrail.OnMouseMove also runs on skins without particles.
         for &[x, y] in moves {
             self.cursor.move_to(tree, x, y);
         }

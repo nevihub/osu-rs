@@ -47,6 +47,7 @@ pub fn map_key(code: KeyCode) -> Option<Key> {
         KeyCode::F1 => Key::F(1),
         KeyCode::F2 => Key::F(2),
         KeyCode::F3 => Key::F(3),
+        _ if crate::edition::pure() => return None,
         KeyCode::F4 => Key::F(4),
         KeyCode::F5 => Key::F(5),
         KeyCode::F6 => Key::F(6),

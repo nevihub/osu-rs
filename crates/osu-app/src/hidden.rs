@@ -17,24 +17,28 @@ const TICK_ANIM_DURATION: f64 = 150.0;
 
 /// A circle, a slider head, a slider tail or a repeat's circle: the fade starts when the fade-in is complete and
 /// takes `0.3 * preempt` (`FadeOut` is linear). `start`, `preempt` and `fade_in` are the head's (or the circle's).
+/// lazer: OsuModHidden.cs OsuModHidden.applyHiddenState, getFadeOutParameters (default case)
 pub fn circle_alpha(t: f64, start: f64, preempt: f64, fade_in: f64) -> f32 {
     let fade_start = start - preempt + fade_in;
     (1.0 - progress(t, fade_start, preempt * FADE_OUT_DURATION_MULTIPLIER)) as f32
 }
 
 /// A slider's body: it fades from the end of its fade-in to the slider's end with `Easing.Out`.
+/// lazer: OsuModHidden.cs OsuModHidden.applyHiddenState, getFadeOutParameters (Slider)
 pub fn slider_body_alpha(t: f64, start: f64, end: f64, preempt: f64, fade_in: f64) -> f32 {
     let fade_start = start - preempt + fade_in;
     (1.0 - out_quad(progress(t, fade_start, end - fade_start))) as f32
 }
 
 /// A slider tick: it fades during the `min(preempt - 150, 1000)` ms before its time.
+/// lazer: OsuModHidden.cs OsuModHidden.applyHiddenState, getFadeOutParameters (SliderTick)
 pub fn tick_alpha(t: f64, start: f64, preempt: f64) -> f32 {
     let dur = (preempt - TICK_ANIM_DURATION).min(1000.0);
     (1.0 - progress(t, start - dur, dur)) as f32
 }
 
 /// A spinner: it stays until its end, then fades over `0.3 * preempt`.
+/// lazer: OsuModHidden.cs OsuModHidden.applyHiddenState, getFadeOutParameters (Spinner)
 pub fn spinner_alpha(t: f64, end: f64, preempt: f64) -> f32 {
     (1.0 - progress(t, end, preempt * FADE_OUT_DURATION_MULTIPLIER)) as f32
 }

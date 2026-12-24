@@ -49,7 +49,9 @@ impl ModsLayer {
         let cell = tree.add(footer_root, Kind::Container);
         tree.set_name(cell, "Overlay-provided content");
         rel(tree, cell, Axes::BOTH);
-        tree.set_padding(cell, pad(0.0, 12.0, 0.0, 312.0));
+        // lazer: ScreenFooter keeps FooterButtonMods visible while the overlay is open.
+        let left = 312.0 + crate::song_select::footer::BUTTON_WIDTH;
+        tree.set_padding(cell, pad(0.0, 12.0, 0.0, left));
         let slot = tree.add(cell, Kind::Container);
         rel(tree, slot, Axes::BOTH);
         tree.set_y(slot, -12.0);

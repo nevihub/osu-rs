@@ -126,7 +126,10 @@ pub fn scaling_content(tree: &mut Tree, root: NodeId) -> NodeId {
 }
 
 pub fn set_scaling(tree: &mut Tree, content: NodeId, window: Vec2) {
-    let scale = ui_scale(window);
+    set_content_scale(tree, content, ui_scale(window));
+}
+
+pub(crate) fn set_content_scale(tree: &mut Tree, content: NodeId, scale: f32) {
     tree.set_scale(content, v2(scale, scale));
     let inv = if scale == 0.0 { 0.0 } else { 1.0 / scale };
     tree.set_width(content, inv);
@@ -196,7 +199,19 @@ pub enum HostKey {
     Digit(u8),
 }
 
+/// The shared logo as the screen stack hands it to the next screen.
+#[derive(Clone, Copy)]
+pub struct LogoPose {
+    /// The centre in relative coordinates of the logo's parent.
+    pub position: Vec2,
+    pub scale: Vec2,
+    pub alpha: f32,
+}
+
 pub struct SongSelectHost {
+    pub logo_beat: crate::main_menu::BeatSource,
+    logo: crate::main_menu::OsuLogo,
+    logo_clicked: Rc<std::cell::Cell<bool>>,
     pub tree: Tree,
     pub input: InputManager,
     pub screen: SongSelectScreen,
@@ -208,13 +223,14 @@ pub struct SongSelectHost {
     emitter: Emitter,
     circulars: Circulars,
     content: NodeId,
+    cursor_layer: NodeId,
     cursor: NodeId,
     actions: Rc<RefCell<Vec<Action>>>,
     scrolls: DragHandle,
     samples: Rc<RefCell<Vec<HostSample>>>,
     inputs: Vec<Input>,
     size: Vec2,
-    time: f64,
+    time: Option<f64>,
     keys_down: Vec<HostKey>,
     shift: bool,
     ctrl: bool,
@@ -277,14 +293,32 @@ impl SongSelectHost {
         let options = OptionsController::new(&mut tree, &mut input, content, env.glyphs.clone(), env.hover_playback.clone());
         let mut footer = Footer::build(&mut tree, &mut input, options.popovers.content(), &env, assets);
         footer.show(&mut tree);
+        // lazer: ScreenFooter.StartTrackingLogo and SongSelect.LogoArriving.
+        let mut art = crate::main_menu::Assets::load(assets);
+        let logo = crate::main_menu::OsuLogo::new(&mut tree, &mut input, content, &mut art, &Default::default());
+        let node = logo.node();
+        tree.set_relative_position_axes(node, Axes::NONE);
+        tree.set_anchor(node, Anchor::BOTTOM_RIGHT);
+        tree.set_position(node, v2(-76.0, -36.0));
+        tree.set_scale(node, v2(0.4, 0.4));
+        tree.set_alpha(node, 1.0);
+        let logo_clicked = Rc::new(std::cell::Cell::new(false));
+        let pressed = Rc::clone(&logo_clicked);
+        logo.set_action(Some(Rc::new(move |_, _| { pressed.set(true); false })));
         // lazer's ManageCollectionsDialog (OsuGame loads it into the overlay content the screens sit under)
         let collections_dialog = super::collections::ManageCollectionsDialog::build(&mut tree, &mut input, content, &env, &[]);
         // lazer: OsuGameBase wraps the game's screens in an `OsuTooltipContainer`, so its tooltip is over them (and under the cursor)
         let dialogs = crate::dialog::add_dialog_overlay(&mut tree, &mut input, content);
         let trash = env.glyphs.trash.clone();
-        let mut tooltips = OsuTooltipContainer::new(&mut tree, content, None);
+        // lazer: OsuGameBase.cs OsuGameBase.load and OsuGame.cs OsuGame.UpdateAfterChildren
+        // The toolbar reduces ScreenOffsetContainer, but the tooltip and GlobalCursorDisplay
+        // are outside it. They share the full window scale and the user's UI scale.
+        let scaling = tree.node(content).parent.expect("song select has a scaling container");
+        let cursor_layer = container(&mut tree, scaling, "Container");
+        set_scaling(&mut tree, cursor_layer, size);
+        let mut tooltips = OsuTooltipContainer::new(&mut tree, cursor_layer, None);
         // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
-        let cursor = tree.add(content, Kind::Sprite);
+        let cursor = tree.add(cursor_layer, Kind::Sprite);
         tree.set_type_name(cursor, "MenuCursor");
         // lazer: osu.Game/Graphics/Cursor/MenuCursorContainer.cs Cursor.load: the sprite's top-left (the arrow's tip) sits at the
         // pointer, and the cursor container is scaled by `MenuCursorSize * base_scale` (base_scale 0.15).
@@ -296,6 +330,7 @@ impl SongSelectHost {
         tooltips.set_cursor(Some(cursor));
         tree.shrink_to_fit();
         SongSelectHost {
+            logo, logo_clicked, logo_beat: Default::default(),
             tree,
             input,
             screen,
@@ -305,13 +340,14 @@ impl SongSelectHost {
             emitter: Emitter::new(),
             circulars,
             content,
+            cursor_layer,
             cursor,
             actions,
             scrolls,
             samples,
             inputs: Vec::new(),
             size,
-            time: 0.0,
+            time: None,
             keys_down: Vec::new(),
             shift: false,
             ctrl: false,
@@ -396,6 +432,7 @@ impl SongSelectHost {
         let root = self.tree.root();
         self.tree.set_size(root, size);
         set_scaling(&mut self.tree, self.content, size);
+        set_scaling(&mut self.tree, self.cursor_layer, size);
     }
 
     // ---- the mod select ----
@@ -573,6 +610,7 @@ impl SongSelectHost {
     /// The mods the footer's Mods button shows (`ScreenFooter`'s `FooterButtonMods.Current`, bound to the game's selected mods).
     pub fn set_footer_mods(&mut self, mods: &[Mod], map: MapInfo) {
         self.note_mods(mods);
+        self.screen.set_wedge_mods(&mut self.tree, mods);
         self.footer.set_mods(mods, map);
     }
 
@@ -585,7 +623,7 @@ impl SongSelectHost {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         self.mouse = Some(v2(x, y));
-        let local = crate::screen_fx::child_position_at(&self.tree, self.content, v2(x, y));
+        let local = crate::screen_fx::child_position_at(&self.tree, self.cursor_layer, v2(x, y));
         self.drag.mouse_move(&mut self.tree, self.cursor, local);
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
@@ -598,7 +636,7 @@ impl SongSelectHost {
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
         if let Some(m) = self.mouse {
-            let local = crate::screen_fx::child_position_at(&self.tree, self.content, m);
+            let local = crate::screen_fx::child_position_at(&self.tree, self.cursor_layer, m);
             if down {
                 self.drag.mouse_down(self.cursor_rotation, local);
             } else {
@@ -723,6 +761,18 @@ impl SongSelectHost {
     /// Whether any key is down (the selection debounce doubles while one is: `SongSelect.updateDebounce`).
     pub fn key_held(&self) -> bool {
         !self.keys_down.is_empty()
+    }
+
+    // lazer: PassThroughInputManager.cs PassThroughInputManager.syncReleasedInputs
+    /// An overlay can consume a modifier release after song select saw its press.
+    /// Drop stale modifiers without turning a press in another screen into a shortcut here.
+    pub fn sync_released_modifiers(&mut self, ctrl: bool, shift: bool) {
+        if self.ctrl && !ctrl {
+            self.key(HostKey::Ctrl, false);
+        }
+        if self.shift && !shift {
+            self.key(HostKey::Shift, false);
+        }
     }
 
     /// A key press or release. Navigation keys go through the framework's key bindings (`GlobalActionContainer`); the keys without a
@@ -964,11 +1014,15 @@ impl SongSelectHost {
 
     // ---- frames ----
 
+    // Zero is a valid first timestamp. Dropping its interval delays both search and carousel filtering.
+    fn advance_time(&mut self, now: f64) -> f64 {
+        self.time.replace(now).map_or(0.0, |previous| (now - previous).max(0.0))
+    }
+
     /// One frame at `now` (ms, monotonic, any origin): the inputs since the last frame, the layout, the carousel, the footer. Returns what
     /// the app has to act on.
     pub fn frame(&mut self, now: f64) -> Vec<HostEvent> {
-        let dt = if self.time == 0.0 { 0.0 } else { (now - self.time).max(0.0) };
-        self.time = now;
+        let dt = self.advance_time(now);
         self.tree.set_clock_time(ClockId(0), now);
         // the toolbar's push down, the side shift and the dim (`OsuGame.ScreenOffsetContainer`); the default changes nothing
         crate::screen_fx::apply_layout(&mut self.tree, self.content);
@@ -1005,8 +1059,7 @@ impl SongSelectHost {
         self.tooltips.update(&mut self.tree, &self.input, now);
         self.inputs = inputs;
         self.inputs.clear();
-        self.screen.update_layout(&mut self.tree);
-        self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, now);
+        self.screen.update_carousel(&mut self.tree, &mut self.input, dt, now);
         self.circulars.update(&mut self.tree);
         for m in self.screen.view.take_clicks() {
             if let Some(i) = self.screen.model.item_of(m) {
@@ -1015,8 +1068,14 @@ impl SongSelectHost {
             }
         }
         let held = self.key_held();
-        let screen_events = self.screen.update(&mut self.tree, dt, held);
-        self.screen.details.process(&mut self.tree, &mut self.input, self.mouse);
+        let mut screen_events = self.screen.update(&mut self.tree, dt, held);
+        let visible = !self.mods_open() && !self.dialogs.is_visible() && !self.footer.options_popover_visible();
+        self.tree.set_alpha(self.logo.node(), if visible { 1.0 } else { 0.0 });
+        if self.logo_clicked.replace(false) && visible && let Some((s, d)) = self.screen.selected {
+            screen_events.push(ScreenEvent::Play(s, d, false));
+        }
+        self.logo.update(&mut self.tree, &self.logo_beat, &mut crate::report::Pending::default(), now, 1.0);
+        self.screen.details.process(&mut self.tree, &mut self.input);
         self.screen.process_panels(&mut self.tree, &mut self.input);
         for e in self.screen.details.take_events() {
             match e {
@@ -1032,7 +1091,7 @@ impl SongSelectHost {
         }
         // the cursor follows the pointer (in the scaled content's units)
         if let Some(m) = self.mouse {
-            let local = crate::screen_fx::child_position_at(&self.tree, self.content, m);
+            let local = crate::screen_fx::child_position_at(&self.tree, self.cursor_layer, m);
             self.tree.set_position(self.cursor, local);
         }
         self.drag.tick(now);
@@ -1061,6 +1120,8 @@ impl SongSelectHost {
         self.dialogs_was_visible = self.dialogs.is_visible();
         self.dialogs.update(&mut self.tree, &mut self.input, &mut self.dialog_pending);
         self.tree.update();
+        self.logo.refresh_input(&mut self.tree);
+        self.logo.build_bars(&mut self.tree);
         self.dialog_fixups.update(&mut self.tree);
         self.collections_dialog.after_layout(&mut self.tree);
         self.screen.filter.after_layout(&mut self.tree);
@@ -1077,16 +1138,8 @@ impl SongSelectHost {
                 // held when the play starts marks it; the app adds the autoplay mod the way lazer sets `Mods.Value`)
                 ScreenEvent::Play(s, d, _) => {
                     out.push(HostEvent::Screen(ScreenEvent::Play(s, d, self.ctrl)));
-                    // the loader takes the keyboard now and gets the modifiers' releases: let them go here, so a Ctrl
-                    // released behind the loader is not still held when song select comes back (lazer reads the
-                    // keyboard's state at `OnStart`)
-                    for (held, key) in [(self.ctrl, Key::LCONTROL), (self.shift, Key::LSHIFT)] {
-                        if held {
-                            self.inputs.push(Input::Key(key, false));
-                        }
-                    }
-                    self.ctrl = false;
-                    self.shift = false;
+                    // The loader receives the next key-up. Clear the filter and footer modifiers too.
+                    self.sync_released_modifiers(false, false);
                 }
                 ScreenEvent::DeleteSet(index) => self.ask_delete_set(index),
                 e => out.push(HostEvent::Screen(e)),
@@ -1190,24 +1243,51 @@ impl SongSelectHost {
         crate::cursor::menu_cursor_quad(&self.tree, self.cursor)
     }
 
+    // lazer: SongSelect.cs SongSelect.LogoSuspending and OsuScreen.cs OsuScreen.LogoArriving
+    pub fn logo_pose(&self) -> LogoPose {
+        let id = self.logo.node();
+        let node = self.tree.node(id);
+        let size = self.tree.relative_to_absolute_factor(node.parent.expect("song select logo has a parent"));
+        let centre = self.tree.anchor_position(id) + self.tree.draw_position(id);
+        let position = if size.x > 0.0 && size.y > 0.0 { centre / size } else { v2(0.5, 0.5) };
+        LogoPose { position, scale: node.scale, alpha: node.alpha }
+    }
+
     /// Starts the current screen's transition at the screen stack's clock.
     pub fn transition(&mut self, now: f64, arriving: bool, resuming: bool, focus_selected: bool) {
         self.tree.set_clock_time(ClockId(0), now);
         self.tree.update();
-        self.time = now;
+        self.time = Some(now);
         self.inputs.clear();
+        if !arriving {
+            // lazer: PassThroughInputManager.cs PassThroughInputManager.syncReleasedInputs
+            // The loader owns subsequent releases. End this host's bindings now, before
+            // the next frame can repeat Enter for the whole time the player was away.
+            self.inputs.extend(self.input.state.keys.iter().copied().map(|k| Input::Key(k, false)));
+            if !self.inputs.is_empty() {
+                self.input.update(&mut self.tree, now, &self.inputs);
+                self.inputs.clear();
+            }
+            self.input.cancel_all_mouse_buttons(&mut self.tree, now);
+            self.actions.borrow_mut().clear();
+            self.keys_down.clear();
+            self.sync_released_modifiers(false, false);
+            self.inputs.clear();
+        }
         self.screen.transition(&mut self.tree, arriving, resuming, focus_selected);
         if arriving {
             self.footer.show(&mut self.tree);
+            self.tree.set_scale(self.logo.node(), v2(0.2, 0.2));
+            self.tree.apply_op(self.logo.node(), Op::ScaleTo { scale: v2(0.4, 0.4), duration: crate::fast_mode::duration(240.0), easing: Easing::OutQuint });
         } else {
+            self.tree.set_alpha(self.logo.node(), 0.0);
             self.footer.hide(&mut self.tree);
         }
     }
 
     /// Advances a suspended screen's drawables without giving it input or dispatching events.
     pub fn tick_suspended(&mut self, now: f64) {
-        let dt = (now - self.time).max(0.0);
-        self.time = now;
+        let dt = self.advance_time(now);
         self.tree.set_clock_time(ClockId(0), now);
         self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, now);
         self.tree.update();
@@ -1247,6 +1327,99 @@ const MENU_CURSOR_SIZE: f32 = 1.0;
 mod transition_tests {
     use super::*;
 
+    #[test]
+    fn entering_the_left_wedge_centres_the_selection_once_and_blocks_plain_wheel_input() {
+        use super::super::data::DifficultyInfo;
+        let sets = (1..=16).map(|i| {
+            let mut set = SetInfo::new(i, format!("Map {i:02}"), "Artist", "Creator");
+            set.difficulties = vec![DifficultyInfo { name: "Normal".into(), md5: Some(i.to_string().into()), star_rating: Some(2.0), ..DifficultyInfo::default() }].into();
+            set
+        }).collect();
+        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1280.0, 720.0], sets);
+        host.screen.model.set_current_beatmap(Some((5, 0)));
+        host.screen.set_global_beatmap(&mut host.tree, Some((5, 0)));
+        host.mouse_move(982.0, 350.0);
+        for now in [1.0, 100.0, 500.0, 1000.0] {
+            host.frame(now);
+        }
+        let selected = host.screen.model.current_selection_item().expect("a selection to scroll back to");
+        let centred = host.screen.model.scroll.target;
+        host.scroll(-3.0);
+        host.frame(1020.0);
+        assert!(host.screen.model.scroll.target > centred);
+        host.mouse_move(300.0, 115.0);
+        host.frame(1040.0);
+        assert_eq!(host.screen.model.scroll.target, centred, "entering even over the title resets the list");
+        host.scroll(-1.0);
+        host.frame(1060.0);
+        assert_eq!(host.screen.model.scroll.target, centred, "the left area consumes a plain wheel step");
+        host.screen.model.on_scroll(-1.0);
+        host.mouse_move(310.0, 308.0);
+        host.frame(1080.0);
+        assert!(host.screen.model.scroll.target > centred, "moving within the left area must not keep resetting it");
+        host.mouse_move(954.0, 340.0);
+        host.frame(1100.0);
+        host.mouse_move(310.0, 308.0);
+        host.frame(1120.0);
+        assert_eq!(host.screen.model.scroll.target, centred);
+        assert_eq!(host.screen.model.current_selection_item(), Some(selected));
+    }
+
+    #[test]
+    fn returning_from_a_play_does_not_repeat_the_enter_that_started_it() {
+        use super::super::data::DifficultyInfo;
+        let mut set = SetInfo::new(1, "Map", "Artist", "Creator");
+        set.difficulties = vec![DifficultyInfo { name: "Normal".into(), md5: Some("test".into()), star_rating: Some(2.0), ..DifficultyInfo::default() }].into();
+        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1280.0, 720.0], vec![set]);
+        let starts = |events: &[HostEvent]| events.iter().filter(|e| matches!(e, HostEvent::Screen(ScreenEvent::Play(..)))).count();
+        for now in [1.0, 100.0, 500.0, 1000.0] {
+            host.frame(now);
+        }
+        host.key(HostKey::Enter, true);
+        assert_eq!(starts(&host.frame(1010.0)) + starts(&host.frame(1020.0)), 1);
+        host.transition(1020.0, false, false, true);
+        // Enter is released over the loader. This host won't receive the key-up.
+        host.tick_suspended(1200.0);
+        host.transition(18000.0, true, true, false);
+        for now in [18001.0, 18015.0, 18500.0] {
+            assert_eq!(starts(&host.frame(now)), 0, "Quit should leave song select open");
+        }
+        assert!(!host.key_held());
+        host.key(HostKey::Enter, true);
+        host.key(HostKey::Enter, false);
+        assert_eq!(starts(&host.frame(18600.0)) + starts(&host.frame(18610.0)), 1);
+    }
+
+    #[test]
+    fn autoplay_needs_a_current_control_press_after_quitting_or_closing_an_overlay() {
+        use super::super::data::DifficultyInfo;
+        let mut set = SetInfo::new(1, "Map", "Artist", "Creator");
+        set.difficulties = vec![DifficultyInfo { name: "Normal".into(), md5: Some("test".into()), star_rating: Some(2.0), ..DifficultyInfo::default() }].into();
+        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1280.0, 720.0], vec![set]);
+        let mut now = 0.0;
+        for (ctrl, released, expected) in [(true, false, true), (false, false, false), (true, true, false), (true, false, true)] {
+            for dt in [1.0, 100.0, 500.0, 1000.0] {
+                let events = host.frame(now + dt);
+                assert!(!events.iter().any(|e| matches!(e, HostEvent::Screen(ScreenEvent::Play(..)))));
+            }
+            if ctrl {
+                host.key(HostKey::Ctrl, true);
+            }
+            if released {
+                // An overlay handled KeyUp. Only the window's modifier state reached song select.
+                host.sync_released_modifiers(false, false);
+            }
+            host.key(HostKey::Enter, true);
+            let starts: Vec<bool> = host.frame(now + 1010.0).into_iter().chain(host.frame(now + 1020.0)).filter_map(|e| {
+                if let HostEvent::Screen(ScreenEvent::Play(_, _, autoplay)) = e { Some(autoplay) } else { None }
+            }).collect();
+            assert_eq!(starts, [expected], "ctrl {ctrl}, released behind overlay {released}");
+            host.transition(now + 1020.0, false, false, true);
+            now += 8000.0;
+            host.transition(now, true, true, false);
+        }
+    }
+
     // lazer: SongSelect.CreateFooterButtons (`errorSample`), ScreenFooterButton.OnClick -> Flash, FooterButtonRandom.OnPressed -> TriggerClick
     #[test]
     fn a_failed_random_or_rewind_plays_the_error_sample_and_the_keys_flash_the_button() {
@@ -1264,6 +1437,28 @@ mod transition_tests {
             assert_eq!(errors, 1, "nothing to pick (shift {shift})");
             assert!(host.footer.random_flash_alpha(&host.tree) > 0.5, "the key flashes the button (shift {shift})");
         }
+    }
+
+    #[test]
+    fn visible_toolbar_fits_the_screen_but_not_the_tooltip_or_cursor() {
+        use crate::screen_fx::{layout, set_layout, ScreenLayout};
+        let before = layout();
+        set_layout(ScreenLayout { top_inset: 40.0, ..ScreenLayout::default() });
+        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1280.0, 720.0], Vec::new());
+        for (i, (w, h)) in [(1280.0, 720.0), (1920.0, 1080.0)].into_iter().enumerate() {
+            host.resize(w, h);
+            host.mouse_move(686.0, 368.0);
+            host.frame(100.0 + i as f64 * 100.0);
+            let tree = &host.tree;
+            let q = tree.screen_space_draw_quad(host.tooltips.root);
+            assert!(q.tl.distance(Vec2::ZERO) < 0.001);
+            assert!(q.br.distance(v2(w, h)) < 0.001);
+            assert!(tree.node(host.content).scale.y < tree.node(host.cursor_layer).scale.y);
+            assert_eq!(tree.node(host.cursor_layer).scale.y, h / 768.0);
+            let pointer = tree.screen_space_draw_quad(host.cursor).tl;
+            assert!(pointer.distance(v2(686.0, 368.0)) < 0.001);
+        }
+        set_layout(before);
     }
 
     #[test]
@@ -1339,6 +1534,7 @@ mod transition_tests {
         host.frame(100.0);
         host.screen.filter.set_group(&mut host.tree, GroupMode::Artist);
         host.frame(200.0);
+        host.frame(350.0); // SongSelect's 250 ms elapsed. The carousel starts its own 100 ms delay.
         host.frame(500.0);
         let group_titles = |host: &SongSelectHost| -> Vec<String> {
             host.screen.model.items.iter().filter_map(|it| match it.model { Model::Group(k) => Some(host.screen.model.group_def(k).title.clone()), _ => None }).collect()

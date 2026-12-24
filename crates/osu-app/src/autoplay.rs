@@ -36,6 +36,7 @@ impl Act {
 }
 
 /// An `OsuReplayFrame` (at most one action) or an `OsuKeyUpReplayFrame` (`key_up`, no action).
+/// lazer: OsuReplayFrame.cs OsuReplayFrame, OsuAutoGenerator.cs OsuAutoGenerator.OsuKeyUpReplayFrame
 #[derive(Clone, Copy, Debug)]
 struct Fr {
     time: f64,
@@ -86,11 +87,13 @@ impl Generator<'_> {
         self.frames.partition_point(|f| f.time <= time)
     }
 
+    /// lazer: OsuAutoGeneratorBase.cs OsuAutoGeneratorBase.AddFrameToReplay
     fn add(&mut self, f: Fr) {
         let i = self.insertion_index(f.time);
         self.frames.insert(i, f);
     }
 
+    /// lazer: OsuAutoGenerator.cs OsuAutoGenerator.Generate
     fn generate(&mut self) {
         let Some(first) = self.map.objects.first() else { return };
         self.button_index = 0;
@@ -101,6 +104,7 @@ impl Generator<'_> {
         }
     }
 
+    /// lazer: OsuAutoGenerator.cs OsuAutoGenerator.addHitObjectReplay
     fn add_hit_object_replay(&mut self, h: &HitObject) {
         let sp = h.stacked_position();
         let mut start_position = [sp.x, sp.y];
@@ -125,6 +129,7 @@ impl Generator<'_> {
         self.add_click_frames(h, start_position, spinner_direction);
     }
 
+    /// lazer: OsuAutoGenerator.cs OsuAutoGenerator.moveToHitObject, getReactionTime
     fn move_to_hit_object(&mut self, h: &HitObject, target: [f32; 2], easing: Easing) {
         let last_now = *self.frames.last().expect("a frame");
         // Wait until auto could "see and react" to the next note (the reaction time is 100 ms of song time).
@@ -159,6 +164,7 @@ impl Generator<'_> {
         }
     }
 
+    /// lazer: OsuAutoGenerator.cs OsuAutoGenerator.addHitObjectClickFrames
     fn add_click_frames(&mut self, h: &HitObject, start_position: [f32; 2], spinner_direction: f32) {
         let mut action = if self.button_index % 2 == 0 { Act::Left } else { Act::Right };
         let mut start_frame = Fr { time: h.start_time, pos: start_position, act: Some(action), key_up: false };
@@ -233,6 +239,7 @@ impl Generator<'_> {
 
     /// Lets go of the button only at the end of the replay: if something goes on after this object, the button
     /// stays pressed for it.
+    /// lazer: OsuAutoGenerator.cs OsuAutoGenerator.addHitObjectClickFrames (its last step)
     fn finish(&mut self, end_frame: Fr) {
         if self.frames.last().is_some_and(|f| f.time <= end_frame.time) {
             self.add(end_frame);

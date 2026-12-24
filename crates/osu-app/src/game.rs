@@ -57,6 +57,7 @@ struct Game<'r, 's> {
     /// The command line as typed; each play starts from it with the settings under it.
     base_args: Args,
     mods: ModifiersState,
+    cursor_taps: crate::menu_cursor::Taps,
     /// The screen flow of a run with no menus (the one map named on the command line); with menus it is the menu screen's.
     solo_flow: ScreenFlow,
     /// the main menu's browse button was pressed: open the beatmap listing at the next settle
@@ -404,6 +405,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         watcher: settings::Watcher::new(),
         base_args: args,
         mods: ModifiersState::empty(),
+        cursor_taps: Default::default(),
         solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
         skin_panel: Default::default(),
@@ -568,6 +570,8 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
     let mut el = crate::event_loop::take()?;
     el.set_control_flow(ControlFlow::Poll);
     let mut menu = MenuApp::new(lib, list, args.mods, with, args.menu_script.clone(), kit.audio.clone(), early);
+    // Keep the command-line skin override separate from changes made in Settings.
+    menu.skin_override = args.skin.as_deref();
     menu.set_prepared_select(prepared_select);
     let mut game = Game {
         menu: Some(menu),
@@ -586,6 +590,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         watcher: settings::Watcher::new(),
         base_args: args.clone(),
         mods: ModifiersState::empty(),
+        cursor_taps: Default::default(),
         solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
         skin_panel: Default::default(),
@@ -730,6 +735,7 @@ impl Game<'_, '_> {
                 crate::pacing::set_game_priority(*focused);
                 self.cursor_confiner.invalidate();
                 if !focused {
+                    self.cursor_taps.clear();
                     // Off at once, not at the next settle: the clip and the hook belong to the focused window.
                     self.release_input_blocking();
                 }
@@ -833,10 +839,13 @@ impl Game<'_, '_> {
         // the real left-button state, recorded before any overlay can capture the press or the release:
         // a dialog hold in another tree (Maintenance's, song select's) aborts against this, because its
         // own tree may never be told the button came up (the notification panel captures `MouseUp`s)
-        if let WindowEvent::MouseInput { state, button, .. } = event
-            && *button == MouseButton::Left
-        {
-            hub::with(|h| h.mouse_left_down = *state == ElementState::Pressed);
+        if let WindowEvent::MouseInput { state, button, .. } = event {
+            let down = *state == ElementState::Pressed;
+            if *button == MouseButton::Left {
+                hub::with(|h| h.mouse_left_down = down);
+            }
+            let visible = self.play.as_ref().map_or(self.menu.is_some(), |p| p.draws_menu_cursor()) && crate::lazer_select::wanted();
+            self.cursor_taps.button(*button, down, visible, self.kit.audio.as_deref());
         }
         // lazer: `GlobalAction.TakeScreenshot` (F12 by default) works on every screen and overlay (settings, mod select, the notification panel,
         // dialogs, the toasts), so it is taken before any of them can swallow it.
@@ -952,7 +961,7 @@ impl Game<'_, '_> {
                     }
                     true
                 }
-                    PhysicalKey::Code(KeyCode::F11) if self.mods.control_key() => {
+                    PhysicalKey::Code(KeyCode::F11) if self.mods.control_key() && !crate::edition::pure() => {
                         if pressed && !ke.repeat {
                             let full = hub::with(|h| {
                                 let full = h.overlay.visible();
@@ -964,7 +973,7 @@ impl Game<'_, '_> {
                         true
                     }
                     // Ctrl+Shift+D: write the diagnostics log and show where it is (menu, pause, results).
-                    PhysicalKey::Code(KeyCode::KeyD) if self.mods.control_key() && self.mods.shift_key() => {
+                    PhysicalKey::Code(KeyCode::KeyD) if self.mods.control_key() && self.mods.shift_key() && !crate::edition::pure() => {
                         if pressed && !ke.repeat {
                             self.export_diagnostics();
                         }
@@ -1047,11 +1056,23 @@ impl Game<'_, '_> {
         self.sync_options_cursor();
     }
 
+    // lazer: Player.cs Player.updateGameplayState
+    fn options_blocked(&mut self) -> bool {
+        crate::edition::pure() && self.play.as_mut().is_some_and(|p| {
+            p.local_user_playing_state() == crate::input_modes::LocalUserPlayingState::Playing
+        })
+    }
+
     fn toggle_options(&mut self) {
+        if self.options_blocked() {
+            return;
+        }
         // Presentation=Lazer: lazer's settings overlay; the old panel stays for Stable (and when the overlay cannot be built)
         let lazer = settings::presentation() == settings::Presentation::Lazer && !hub::with(|h| h.options.is_open()) && crate::lazer_settings::toggle(self.window_size());
         let open = if lazer {
             crate::lazer_settings::is_open()
+        } else if crate::edition::pure() {
+            return;
         } else {
             let open = !hub::with(|h| h.options.is_open());
             hub::with(|h| h.options.set_open(open));
@@ -1061,9 +1082,14 @@ impl Game<'_, '_> {
     }
 
     fn open_options_at_offset(&mut self) {
+        if self.options_blocked() {
+            return;
+        }
         let lazer = settings::presentation() == settings::Presentation::Lazer && !hub::with(|h| h.options.is_open()) && crate::lazer_settings::open_at_offset(self.window_size());
         let open = if lazer {
             crate::lazer_settings::is_open()
+        } else if crate::edition::pure() {
+            return;
         } else {
             hub::with(|h| h.options.set_open(true));
             true
@@ -1087,6 +1113,9 @@ impl Game<'_, '_> {
     /// lazer's beatmap listing (Ctrl+B, the toolbar button, the main menu's browse button): only in the Lazer presentation,
     /// with the downloads setting on, and not over a play.
     fn toggle_listing(&mut self) {
+        if crate::edition::pure() {
+            return;
+        }
         if settings::presentation() != settings::Presentation::Lazer || self.play.is_some() || self.pending.is_some() {
             return;
         }
@@ -1237,14 +1266,6 @@ impl Game<'_, '_> {
         el.exit();
     }
 
-    /// The window and renderer of whichever screen is up have to move: takes them out.
-    fn take_gfx(&mut self) -> Option<(Arc<Window>, Renderer)> {
-        if let Some(p) = self.play.as_mut() {
-            return p.detach(&mut self.kit);
-        }
-        self.menu.as_mut().and_then(MenuApp::detach)
-    }
-
     /// Starts `play` on the window and renderer that were taken out.
     fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, Renderer)) {
         self.close_skin_browser();
@@ -1255,7 +1276,7 @@ impl Game<'_, '_> {
             }
             Err(e) => {
                 // Back to the menu with the reason (the play kept the window and renderer for this).
-                let gfx = play.detach(&mut self.kit);
+                let gfx = play.detach(&mut self.kit, None);
                 play.release(&mut self.kit);
                 match (gfx, self.menu.as_mut()) {
                     (Some(g), Some(menu)) => {
@@ -1270,9 +1291,12 @@ impl Game<'_, '_> {
 
     /// lazer's toolbar: whether the screen on the window wants it, and what the player clicked on it.
     fn sync_toolbar(&mut self) {
-        let wanted = settings::presentation() == settings::Presentation::Lazer && self.play.is_none() && self.pending.is_none() && self.menu.as_ref().is_some_and(|m| m.toolbar_wanted());
+        let wanted = settings::presentation() == settings::Presentation::Lazer && self.play.is_none() && self.menu.as_ref().is_some_and(|m| m.toolbar_wanted());
         if wanted || crate::hub::with(|h| h.lazer_toolbar.is_some()) {
-            crate::lazer_toolbar::set_wanted(wanted, self.window_size());
+            // lazer: PlayerLoader and Results lock the current ruleset until returning to song select.
+            use crate::screen_flow::Screen;
+            let locked = self.play.is_some() || self.menu.as_ref().is_some_and(|m| matches!(m.screens.screen(), Screen::Loader | Screen::Results));
+            crate::lazer_toolbar::set_wanted(wanted, locked, self.window_size());
         }
         for a in crate::lazer_toolbar::take_actions() {
             match a {
@@ -1516,9 +1540,12 @@ impl Game<'_, '_> {
             self.reuse_player_drawables(outgoing);
         }
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
-            let outgoing = (end == PlayEnd::Results).then(|| self.play.as_mut().unwrap().take_outgoing_player());
-            let Some(gfx) = self.take_gfx() else { return self.quit(el) };
+            let pointer = self.play.as_deref().and_then(App::overlay_pointer);
+            let outgoing = self.play.as_deref_mut()
+                .filter(|p| end == PlayEnd::Results || p.exits_with_overlay())
+                .map(App::take_outgoing_player);
             let mut play = self.play.take().expect("a play that just ended");
+            let Some(gfx) = play.detach(&mut self.kit, outgoing.as_ref()) else { return self.quit(el) };
             hub::set_background(None);
             play.record_diag();
             play.report();
@@ -1530,6 +1557,15 @@ impl Game<'_, '_> {
             let by_back = end == PlayEnd::Esc && failure.is_none();
             let ended = PlayEnded { end, results: handoff.is_some(), failure };
             let Some(menu) = self.menu.as_mut() else { return self.quit(el) };
+            if let Some(pos) = pointer {
+                menu.inherit_overlay_pointer(pos);
+            }
+            if matches!(end, PlayEnd::Esc | PlayEnd::Retry | PlayEnd::QuickRetry) && ended.failure.is_none()
+                && let Some((md5, events)) = play.unfinished_attempt()
+            {
+                menu.remember_attempt(md5, events, end != PlayEnd::Esc);
+            }
+            let track = menu.screens.launch().map(|l| l.difficulty).zip(play.preview_restart());
             let built = match menu.screens.play_ended(ended) {
                 Ok(b) => b,
                 Err(e) => {
@@ -1542,24 +1578,32 @@ impl Game<'_, '_> {
                 Build::Menu => {
                     menu.attach(gfx.0, gfx.1, &mut self.kit);
                     if by_back {
+                        menu.resume_play_track(track);
                         menu.play_left_by_back();
+                        menu.start_overlay_exit(outgoing);
                     }
                 }
                 // Retry on lazer's pause or fail overlay: the same map again through the loader (the menu is attached first)
                 Build::Loader(loading) => {
+                    let since = Instant::now();
+                    let dim = play.background_level_at(since);
                     menu.attach(gfx.0, gfx.1, &mut self.kit);
+                    menu.start_overlay_exit(outgoing);
                     self.pick(el, loading);
+                    if let Some(menu) = self.menu.as_mut() {
+                        menu.inherit_retry_background(dim, since);
+                    }
                 }
                 // Presentation=Lazer: the map ended, lazer's results screen shows the score
                 Build::Results(launch) => {
                     menu.attach(gfx.0, gfx.1, &mut self.kit);
+                    menu.resume_play_track(track);
                     if let Some(h) = handoff {
                         let t = Instant::now();
                         if menu.show_results(h, launch) {
-                            menu.outgoing_player = outgoing.map(|mut player| {
-                                player.since = Instant::now();
-                                player
-                            });
+                            if let Some(player) = outgoing {
+                                menu.start_results_transition(player);
+                            }
                             crate::say!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
                         } else if menu.screens.screen() == crate::screen_flow::Screen::Results {
                             menu.results_unavailable();
@@ -1656,7 +1700,7 @@ impl Game<'_, '_> {
                     play.set_beatmap_offset(ms);
                 }
                 let loader = menu.loader_started();
-                play.retain_loader(loader);
+                play.retain_loader(loader, menu.screens.retries());
                 let Some(gfx) = menu.detach() else { return };
                 let t = Instant::now();
                 if let Some(picked) = self.loader_pick.take() {
@@ -2024,7 +2068,18 @@ impl ApplicationHandler for Game<'_, '_> {
         self.feed_drawn_pointer();
         let for_hub = raw.as_ref().unwrap_or(&event);
         let seen = hub::overlay_event(for_hub);
-        if self.hub_event(seen.as_ref().unwrap_or(for_hub)) {
+        let consumed = self.hub_event(seen.as_ref().unwrap_or(for_hub));
+        // lazer: PassThroughInputManager.cs PassThroughInputManager.syncReleasedInputs
+        // A global overlay may have taken Ctrl-up. Never let that turn the next pick into Autoplay.
+        if self.play.is_none() && let Some(menu) = &mut self.menu {
+            menu.sync_select_modifiers(&event, consumed);
+        }
+        if consumed {
+            if let WindowEvent::MouseInput { state, button, .. } = event
+                && let Some(p) = self.play.as_mut()
+            {
+                p.window_click_consumed(button, state == ElementState::Pressed);
+            }
             if matches!(event, WindowEvent::CursorMoved { .. }) {
                 self.draw_overdue(el, id);
             }
@@ -2118,12 +2173,15 @@ impl ApplicationHandler for Game<'_, '_> {
             }
         }
         if let Some(p) = self.play.as_mut() {
-            if p.about_to_wait(el) {
-                return;
-            }
-            #[cfg(windows)]
-            if let Some(id) = self.window.as_ref().map(|w| w.id()) {
-                return self.window_event(el, id, WindowEvent::RedrawRequested);
+            match p.about_to_wait(el) {
+                crate::pacing::PlayWait::Sleep => return,
+                crate::pacing::PlayWait::DrawNow => {
+                    #[cfg(windows)]
+                    if let Some(id) = self.window.as_ref().map(|w| w.id()) {
+                        return self.window_event(el, id, WindowEvent::RedrawRequested);
+                    }
+                }
+                crate::pacing::PlayWait::Drawn => {}
             }
         } else if let Some(m) = self.menu.as_mut() {
             el.set_control_flow(ControlFlow::Poll);

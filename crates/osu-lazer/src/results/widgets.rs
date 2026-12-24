@@ -81,23 +81,9 @@ impl DelayedLoad {
     }
 }
 
-/// `new DifficultyIcon(beatmap, ruleset) { Size = (size, size) }`: the icon in a circle coloured by the star rating. Returns the icon and
-/// its circle's fill box (the node whose colour is the star rating's, so a rating that arrives after the panel was built can recolour it).
-/// A difficulty icon's fill: the colour its first update applies follows [`IconFill::set`], so a star rating that arrives
-/// before that update is not overwritten by the rating the icon was built with.
-pub struct IconFill {
-    node: NodeId,
-    want: Rc<Cell<Color4>>,
-}
-
-impl IconFill {
-    pub fn set(&self, tree: &mut Tree, colour: Color4) {
-        self.want.set(colour);
-        tree.set_colour(self.node, col(colour));
-    }
-}
-
-pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accuracy::Fixups, textures: &ResultsTextures, size: f32, colour: Color4) -> (NodeId, IconFill) {
+/// lazer: DifficultyIcon.cs DifficultyIcon.load. Both panel sizes construct the icon from
+/// BeatmapInfo, independently of the modded StarRatingDisplay beside it.
+pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accuracy::Fixups, textures: &ResultsTextures, size: f32, colour: Color4) -> NodeId {
     let root = class(tree, parent, "DifficultyIcon");
     tree.set_auto_size_axes(root, Axes::BOTH);
     let icon_container = container(tree, root);
@@ -117,13 +103,11 @@ pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accur
     tree.set_relative_size_axes(constrained, Axes::BOTH);
     let icon = osu_ui::icons::add_sprite_icon(tree, constrained, textures.ruleset_osu.clone());
     // `DifficultyIcon.load` sets the colour and `ConstrainedIconContainer.Update` centres and scales the icon: both wait for the first update
-    let want = Rc::new(Cell::new(colour));
-    let wanted = Rc::clone(&want);
     circulars.on_first_update(constrained, move |tree| {
-        tree.set_colour(bg, col(wanted.get()));
+        tree.set_colour(bg, col(colour));
         centre(tree, icon);
     });
-    (root, IconFill { node: bg, want })
+    root
 }
 
 /// `ConstrainedIconContainer.Update` for the icon in `container`.
@@ -157,10 +141,14 @@ pub fn mod_display(tree: &mut Tree, parent: NodeId) -> (NodeId, NodeId) {
 
 /// lazer: ModDisplay.cs ModDisplay.LoadComplete binds Current, calling updateDisplay.
 pub fn load_mod_display(tree: &mut Tree, f: NodeId, textures: &ResultsTextures, score: &super::data::ResultsScore) {
+    // lazer: ModDisplay.cs ModDisplay.updateDisplay adds Mods.AsOrdered(). The reversed
+    // draw order affects overlapping icons, while FillFlow lays them out by ChildID.
     let codes: Vec<_> = score.mods.iter().map(String::as_str).collect();
-    for acronym in crate::hud::mods::as_ordered(&codes).into_iter().rev() {
+    for (index, acronym) in crate::hud::mods::as_ordered(&codes).into_iter().enumerate() {
         let icon = mod_icon(tree, f, textures, acronym, score.configured_mod(acronym));
-        tree.set_scale(icon, v2(0.6, 0.6));
+        let scale = crate::hud::mods::MOD_ICON_SCALE;
+        tree.set_scale(icon, v2(scale, scale));
+        tree.change_child_depth(icon, index as f32);
     }
 }
 
@@ -238,4 +226,28 @@ pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acr
     tree.set_auto_size_axes(icon, Axes::X);
     tree.set_height(icon, 80.0);
     icon
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanded_mods_follow_the_hud_order_even_for_an_imported_replay() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let (_, flow) = mod_display(&mut tree, root);
+        let score = crate::results::data::ResultsScore { mods: vec!["CL".into(), "DT".into(), "HD".into()], configured_mods: Vec::new(), ..crate::results::slice::oracle_score() };
+        load_mod_display(&mut tree, flow, &ResultsTextures::default(), &score);
+        let mut icons = tree.node(flow).children.clone();
+        let acronym = |id| {
+            let main = tree.node(id).children[1];
+            let label = tree.node(main).children[1];
+            tree.node(label).text.as_ref().unwrap().text.as_str()
+        };
+        // ReverseChildIDFillFlowContainer reverses drawing, not left-to-right layout.
+        assert_eq!(icons.iter().copied().map(acronym).collect::<Vec<_>>(), ["CL", "HD", "DT"]);
+        icons.sort_by_key(|&id| tree.node(id).child_id);
+        assert_eq!(icons.into_iter().map(acronym).collect::<Vec<_>>(), ["DT", "HD", "CL"]);
+    }
 }

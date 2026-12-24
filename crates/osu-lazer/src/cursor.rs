@@ -14,7 +14,7 @@ use osu_ui::*;
 const SFX_STEREO_STRENGTH: f64 = 0.6;
 
 /// lazer: MenuCursorContainer.playTapSample. `fraction` is `activeCursor.X / DrawWidth`: where the cursor is across the container.
-fn play_tap_sample(ctx: &mut HandlerCtx, fraction: f32, base_frequency: f64) {
+pub fn tap_sample(fraction: f32, base_frequency: f64) -> SamplePlay {
     const RANDOM_RANGE: f32 = 0.02;
     let mut p = SamplePlay::new("UI/cursor-tap");
     // Scale to [-0.6, 0.6] so that the sample isn't fully panned left or right
@@ -22,7 +22,7 @@ fn play_tap_sample(ctx: &mut HandlerCtx, fraction: f32, base_frequency: f64) {
     // baseFrequency - (random_range / 2f) + RNG.NextDouble(random_range): the range is a float widened to double
     p.frequency = base_frequency - (RANDOM_RANGE / 2.0) as f64 + rng::next_double_max(RANDOM_RANGE as f64);
     p.volume = base_frequency;
-    p.report(ctx);
+    p
 }
 
 /// Takes the menu cursor sprite `node` out of its tree's own drawing (a transparent colour: its place, size and alpha stay for the tooltip's
@@ -72,9 +72,9 @@ pub fn add_menu_cursor(tree: &mut Tree, input: &mut InputManager, parent: NodeId
             let q = tree.screen_space_draw_quad(node);
             let fraction = (ev.mouse_position.x - q.tl.x) / (q.tr.x - q.tl.x);
             match &ev.kind {
-                EventKind::MouseDown { .. } => play_tap_sample(ctx, fraction, 1.0),
+                EventKind::MouseDown { .. } => tap_sample(fraction, 1.0).report(ctx),
                 // `!e.HasAnyButtonPressed`
-                EventKind::MouseUp { .. } if ev.mouse_buttons.is_empty() => play_tap_sample(ctx, fraction, 0.8),
+                EventKind::MouseUp { .. } if ev.mouse_buttons.is_empty() => tap_sample(fraction, 0.8).report(ctx),
                 _ => {}
             }
             false

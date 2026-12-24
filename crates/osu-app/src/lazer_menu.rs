@@ -222,9 +222,7 @@ pub fn outro_volume(voice: bool, ms: f64) -> f64 {
 pub const INTRO_SAFETY_MS: f64 = 8000.0;
 /// `IntroScreen.OnResuming` with `MenuVoice` off: `fadeOutTime = 500`, a plain fade of the track and the game.
 const EXIT_DELAY_NO_VOICE_MS: f64 = 500.0;
-/// The menu's intro: the ruleset icons it shows. lazer: IntroTriangles.cs `RulesetFlow` adds one icon per
-/// `RulesetStore.AvailableRulesets`; this client has the osu! ruleset only, so the flow holds the one icon, the same as the oracle's
-/// run (the golden `intro-triangles` slices) where only osu! is installed.
+/// The playable ruleset. IntroTriangles.RulesetFlow also shows the inactive badges when available.
 pub(crate) const INTRO_ICONS: [&str; 1] = ["RulesetOsu"];
 
 /// What the app does after a frame of the main menu.
@@ -324,13 +322,20 @@ impl LazerMenu {
         let mut a = Assets::load(assets);
         let out = Outbox::default();
         let logo = OsuLogo::new(&mut tree, &mut input, logo_container, &mut a, &out);
+        // lazer: IntroScreen.LogoArriving centres the shared logo before the main menu animates it.
+        tree.set_position(logo.node(), v2(0.5, 0.5));
         let config = ScreenConfig { menu: MenuConfig { grey_unavailable: true }, has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(osu_lazer::main_menu::screen::IDLE_TIMEOUT), menu_tips: crate::settings::menu_tips() };
         let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo, &mut a, &out, config);
         // lazer: `IntroScreen` is the first screen: the menu screen exists but is not shown until the intro's sequence ends
         // lazer: `Loader.getIntroSequence` (`IntroSequence` setting; Random picks one of the three)
         // Fast mode (osu-rs's own): no intro is built at all; the game opens straight on the main menu.
         let intro_kind = IntroKind::from_setting(crate::settings::intro_sequence());
-        let intro = (!crate::settings::fast_mode()).then(|| Intro::build(intro_kind, &mut tree, game, Some(screen.logo()), &mut a, &INTRO_ICONS));
+        let intro = (!crate::settings::fast_mode()).then(|| {
+            // Use the same badges as the toolbar when the installed icon font contains them.
+            let mut badges = INTRO_ICONS.to_vec();
+            badges.extend(osu_lazer::toolbar::OTHER_RULESETS.iter().filter_map(|&(key, _)| a.osu_icon(key).map(|_| key)));
+            Intro::build(intro_kind, &mut tree, game, Some(screen.logo()), &mut a, &badges)
+        });
         if let Some(intro) = &intro {
             if intro.kind() == IntroKind::Circles {
                 // the logo plays its own intro in the scene while the menu screen (not entered yet) is not shown
@@ -431,6 +436,12 @@ impl LazerMenu {
     }
 
     // lazer: IntroScreen.AllowGlobalTrackControl is false until MainMenu becomes current.
+    // lazer: MainMenu.HideOverlaysOnEnter and MainMenu.buttonsStateChanged.
+    pub(crate) fn toolbar_visible(&self) -> bool {
+        use osu_lazer::main_menu::ButtonSystemState::{Initial, Exit};
+        self.intro.is_none() && !matches!(self.screen.buttons().state(), Initial | Exit)
+    }
+
     pub fn allows_track_control(&self) -> bool {
         self.intro.is_none() && !self.dialog.is_visible()
     }
@@ -544,6 +555,10 @@ impl LazerMenu {
 
     /// One frame at the wall clock. Returns what the app has to act on.
     pub fn frame(&mut self, src: &BeatSource) -> Vec<MenuAction> {
+        self.frame_with_activity(src, true)
+    }
+
+    pub fn frame_with_activity(&mut self, src: &BeatSource, active: bool) -> Vec<MenuAction> {
         if self.last_ms.is_none() {
             // The menu may be built early (`game::prepare_run`); its clock starts at the first shown frame.
             self.started = Instant::now();
@@ -575,6 +590,11 @@ impl LazerMenu {
         self.screen.hold().set_delay(crate::settings::hold_delay());
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, t, &inputs);
+        // lazer: IdleTracker.cs IdleTracker.Handle and GameIdleTracker.cs GameIdleTracker.AllowIdle
+        if active && inputs.iter().any(|e| matches!(e, Input::MouseMove(_) | Input::MouseButton(..) | Input::Key(..))) {
+            self.screen.note_activity(t);
+        }
+        self.screen.set_idle_allowed(self.input.focused().is_none());
         let mouse = Some(self.input.state.mouse_position);
         self.screen.update(&mut self.tree, src, &mut p, mouse, t, dt);
         self.dialog.update(&mut self.tree, &mut self.input, &mut p);
@@ -858,6 +878,31 @@ mod tests {
         assert_eq!(menu.background_level(), 1.);
         assert!(menu.frame(&BeatSource::default()).iter().all(|a| !matches!(a, MenuAction::IntroStarted(_))));
         assert!(menu.menu_cursor_quad().is_some());
+    }
+
+    #[test]
+    fn menu_idle_timeout_counts_from_last_active_input() {
+        use osu_lazer::main_menu::ButtonSystemState;
+        let Some(assets) = crate::skin::asset_dir() else { return };
+        let Ok(fonts) = crate::lazer_select::read_fonts(&assets) else { return };
+        let mut menu = LazerMenu::new(fonts, &assets, [1280.0, 720.0]);
+        menu.skip_intro();
+        let frame = |menu: &mut LazerMenu, time: f64, active| {
+            menu.set_manual_clock(time);
+            menu.frame_with_activity(&BeatSource::default(), active);
+            menu.screen.buttons().state()
+        };
+        frame(&mut menu, 0.0, true);
+        frame(&mut menu, 1000.0, true);
+        menu.key(Key::ENTER, true);
+        menu.key(Key::ENTER, false);
+        assert_eq!(frame(&mut menu, 2000.0, true), ButtonSystemState::TopLevel);
+        menu.mouse_move(586.0, 374.0);
+        assert_eq!(frame(&mut menu, 5900.0, true), ButtonSystemState::TopLevel);
+        assert_eq!(frame(&mut menu, 6100.0, true), ButtonSystemState::TopLevel);
+        menu.mouse_move(600.0, 374.0);
+        assert_eq!(frame(&mut menu, 11900.0, false), ButtonSystemState::TopLevel);
+        assert_eq!(frame(&mut menu, 11901.0, true), ButtonSystemState::Initial);
     }
 
     #[test]

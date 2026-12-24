@@ -125,12 +125,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// One frame of the stable main menu: the music's beat for the cookie, and the welcome sound the first time.
     pub(super) fn update_stable_main(&mut self) {
         let _ = self.sync_beat();
-        lazer_menu::set_clock(&mut self.beat, self.preview.track_time_ms());
-        match self.preview.engine.as_ref() {
-            Some(e) => e.music_levels(&mut self.levels),
-            None => self.levels = osu_audio::MusicLevels::default(),
-        }
-        lazer_menu::set_levels(&mut self.beat, &self.levels);
+        self.preview.update_beat(&mut self.beat, &mut self.levels);
         let own = self.stable_main.elapsed_ms(Instant::now());
         self.stable_pulse = self.stable_main.pulse(&self.beat, own);
         self.play_stable_welcome();

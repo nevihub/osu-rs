@@ -129,6 +129,51 @@ pub struct Footer {
     restore_at: Option<f64>,
 }
 
+fn footer_root(tree: &mut Tree, parent: NodeId, provider: OverlayColourProvider) -> (NodeId, NodeId) {
+    let root = named(tree, parent, "ScreenFooter");
+    tree.set_skip_masking(root, true);
+    tree.set_relative_size_axes(root, Axes::X);
+    tree.set_width(root, 1.0);
+    tree.set_height(root, HEIGHT);
+    tree.set_anchor(root, Anchor::BOTTOM_LEFT);
+    tree.set_origin(root, Anchor::BOTTOM_LEFT);
+    let background = fill_box(tree, root);
+    tree.set_colour(background, ColourInfo::from_color4(provider.background5()));
+    (root, background)
+}
+
+// lazer: SoloSongSelect.cs PlayerLoader and ScreenFooter.cs ScreenFooter.SetButtons / PopOut
+/// Solo gameplay retains the screen footer with just the shared Back button.
+pub struct SoloFooter {
+    pub root: NodeId,
+    back: BackButton,
+    events: Rc<RefCell<Vec<FooterEvent>>>,
+}
+
+impl SoloFooter {
+    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, chevron: Option<Texture>, resuming: bool) -> Self {
+        let (root, _) = footer_root(tree, parent, OverlayColourProvider::BLUE);
+        let events = Rc::default();
+        let back = build_back_button(tree, input, root, chevron, Default::default(), Rc::clone(&events));
+        if resuming {
+            tree.set_y(root, BUTTON_HEIGHT);
+            tree.apply_op(root, Op::MoveToY { y: 0.0, duration: TRANSITION_DURATION, easing: Easing::OutQuint });
+        }
+        Self { root, back, events }
+    }
+
+    pub fn update(&mut self, tree: &mut Tree) -> bool {
+        self.back.update(tree);
+        self.events.borrow_mut().drain(..).any(|e| matches!(e, FooterEvent::Back))
+    }
+
+    pub fn hide(&self, tree: &mut Tree) {
+        tree.apply_op(self.root, Op::MoveToY { y: BUTTON_HEIGHT, duration: TRANSITION_DURATION, easing: Easing::OutQuint });
+        let at_end = tree.delay(self.root, TRANSITION_DURATION);
+        tree.seq_append_op(at_end, Op::FadeOut { duration: 0.0, easing: Easing::None });
+    }
+}
+
 pub(crate) struct BackButton {
     background: NodeId,
     border: NodeId,
@@ -143,16 +188,7 @@ impl Footer {
     pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, assets: &Path) -> Footer {
         let p = env.provider;
         let events: Rc<RefCell<Vec<FooterEvent>>> = Rc::default();
-        let root = named(tree, parent, "ScreenFooter");
-        // lazer: ScreenFooter.UpdateSubTreeMasking => false
-        tree.set_skip_masking(root, true);
-        tree.set_relative_size_axes(root, Axes::X);
-        tree.set_width(root, 1.0);
-        tree.set_height(root, HEIGHT);
-        tree.set_anchor(root, Anchor::BOTTOM_LEFT);
-        tree.set_origin(root, Anchor::BOTTOM_LEFT);
-        let background = fill_box(tree, root);
-        tree.set_colour(background, ColourInfo::from_color4(p.background5()));
+        let (root, background) = footer_root(tree, parent, p);
 
         // the grid: `Padding = new MarginPadding { Left = SCREEN_EDGE_MARGIN + ScreenBackButton.BUTTON_WIDTH + padding, Right = SCREEN_EDGE_MARGIN }`
         let grid = tree.add(root, Kind::Grid);
@@ -444,19 +480,28 @@ impl Footer {
                 appear_from_bottom(tree, b.content, i as f64 * DELAY_PER_BUTTON);
             }
         }
-        let hovered = self.back.hovered.get();
-        if hovered != self.back.shown {
-            self.back.shown = hovered;
+        self.back.update(tree);
+    }
+}
+
+impl BackButton {
+    fn update(&mut self, tree: &mut Tree) {
+        let hovered = self.hovered.get();
+        if hovered != self.shown {
+            self.shown = hovered;
             let (dark, light) = (hex_colour("DE31AE"), hex_colour("FF86DD"));
             let (dark, light) = if hovered { (lighten(dark, 0.2), lighten(light, 0.2)) } else { (dark, light) };
             let fade = |tree: &mut Tree, n: NodeId, c: ColourInfo| {
                 tree.apply_op(n, Op::FadeColour { colour: c, duration: 150.0, easing: Easing::OutQuint });
             };
-            fade(tree, self.back.background, ColourInfo::from_color4(dark));
-            fade(tree, self.back.border, gradient_v(dark, light));
+            fade(tree, self.background, ColourInfo::from_color4(dark));
+            fade(tree, self.border, gradient_v(dark, light));
         }
-        let _ = self.back.button_content;
+        let _ = self.button_content;
     }
+}
+
+impl Footer {
 
     /// The footer's own node, for the host's layout.
     pub fn height() -> f32 {
@@ -634,6 +679,10 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
 
 /// `ScreenBackButton` (a `ShearedButton`, 240 x 50, pink).
 pub(crate) fn back_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, events: Rc<RefCell<Vec<FooterEvent>>>) -> BackButton {
+    build_back_button(tree, input, parent, env.glyphs.chevron_left.clone(), env.hover_playback.clone(), events)
+}
+
+fn build_back_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, chevron: Option<Texture>, hover: crate::hover::LastHoverPlayback, events: Rc<RefCell<Vec<FooterEvent>>>) -> BackButton {
     let root = named(tree, parent, "ScreenBackButton");
     tree.set_size(root, v2(BACK_BUTTON_WIDTH, HEIGHT));
     tree.set_anchor(root, Anchor::BOTTOM_LEFT);
@@ -641,7 +690,7 @@ pub(crate) fn back_button(tree: &mut Tree, input: &mut InputManager, parent: Nod
     tree.set_margin(root, MarginPadding { left: SCREEN_EDGE_MARGIN, bottom: SCREEN_EDGE_MARGIN, ..MarginPadding::default() });
     tree.set_shear(root, SHEAR);
     let enabled = Rc::new(Cell::new(true));
-    add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.hover_playback.clone(), enabled);
+    add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, hover, enabled);
     // `Content` (anchor and origin centre, corner radius 7, masking) holds the layers
     let content = tree.add(root, Kind::Container);
     tree.set_relative_size_axes(content, Axes::BOTH);
@@ -671,7 +720,7 @@ pub(crate) fn back_button(tree: &mut Tree, input: &mut InputManager, parent: Nod
     tree.set_width(flow, 1.0);
     tree.set_height(flow, 1.0);
     tree.set_x(flow, -10.0);
-    let chevron = sprite_icon(tree, flow, env.glyphs.chevron_left.clone(), 17.0);
+    let chevron = sprite_icon(tree, flow, chevron, 17.0);
     tree.set_anchor(chevron, Anchor::CENTRE);
     tree.set_origin(chevron, Anchor::CENTRE);
     let label = text(tree, flow, "Back", font(Typeface::TorusAlternate, 17.0, FontWeight::Regular));

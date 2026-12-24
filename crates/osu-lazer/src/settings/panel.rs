@@ -561,8 +561,8 @@ impl SettingsPanel {
         tree.set_y(self.header, -offset);
         tree.set_y(self.fixed_header, -offset + HEADER_HEIGHT);
         tree.set_y(self.header_bg, -offset);
-        // shortcut: lazer fades the header background in once the content has scrolled; here it is on at any scroll
-        tree.set_alpha(self.header_bg_box, if scroll > 0.0 { 1.0 } else { 0.0 });
+        // lazer: SettingsPanel.cs SettingsSectionsContainer.UpdateAfterChildren: `HeaderBackground.Alpha = -ExpandableHeader.Y / ExpandableHeader.LayoutSize.Y`
+        tree.set_alpha(self.header_bg_box, offset / HEADER_HEIGHT);
         let displayable = self.scroll.displayable_content(tree);
         let smallest = (0..self.sections.len()).map(|i| tree.draw_size(self.sections[i].root).y).fold(f32::MAX, f32::min);
         let lenience = (smallest / 2.0).min(displayable * 0.05);
@@ -997,4 +997,26 @@ fn build_sidebar(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: Nod
         buttons.push(btn);
     }
     (sidebar, buttons)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::settings::slice::{oracle_model, SettingsSlice, SliceConfig};
+
+    // lazer: SettingsPanel.cs SettingsSectionsContainer.UpdateAfterChildren
+    #[test]
+    fn the_header_background_fades_in_with_the_scrolled_header() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+            eprintln!("SKIPPED: .assets/lazer has no fonts");
+            return;
+        }
+        let mut s = SettingsSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, script: serde_json::Value::Null }, oracle_model());
+        s.run(100.0);
+        for (scroll, alpha) in [(0.0, 0.0), (24.5, 0.25), (49.0, 0.5), (98.0, 1.0), (400.0, 1.0)] {
+            s.panel.scroll.scroll_to(&s.tree, scroll, false);
+            s.panel.update_current(&mut s.tree);
+            assert_eq!(s.tree.node(s.panel.header_bg_box).alpha, alpha, "scrolled by {scroll}");
+        }
+    }
 }

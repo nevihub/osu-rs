@@ -2,7 +2,7 @@
 //! a scroll that the carousel does not take asks the app to adjust the volume (`VolumeOverlay.Adjust(IncreaseVolume, delta, precise)`). STRONG: `osu.Game/Overlays/Volume/ScrollAdjustsVolume.cs`.
 
 use crate::common::root;
-use osu_lazer::song_select::host::{HostEvent, SongSelectHost};
+use osu_lazer::song_select::host::{HostEvent, HostKey, SongSelectHost};
 use osu_lazer::song_select::screen::ScreenEvent;
 
 #[test]
@@ -22,8 +22,17 @@ fn a_scroll_nothing_takes_adjusts_the_volume() {
     for i in 0..10 {
         events.extend(host.frame(f64::from(i) * 16.0));
     }
+    // lazer: LeftSideInteractionContainer.cs LeftSideInteractionContainer.OnScroll
+    // The left side consumes a plain scroll, but must let a modified scroll reach the volume handler.
+    host.scroll(1.0);
+    events.extend(host.frame(160.0));
+    host.key(HostKey::Ctrl, true);
+    host.scroll(-1.0);
+    events.extend(host.frame(176.0));
+    host.key(HostKey::Ctrl, false);
+    host.mouse_move(1000.0, 300.0);
     host.scroll(-2.0);
-    for i in 10..14 {
+    for i in 12..16 {
         events.extend(host.frame(f64::from(i) * 16.0));
     }
     let volume: Vec<(f32, bool)> = events
@@ -33,5 +42,5 @@ fn a_scroll_nothing_takes_adjusts_the_volume() {
             _ => None,
         })
         .collect();
-    assert_eq!(volume, vec![(-2.0, false)], "{events:?}");
+    assert_eq!(volume, vec![(-1.0, false), (-2.0, false)], "{events:?}");
 }

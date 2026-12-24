@@ -8,6 +8,7 @@ pub const BREAK_LIGHTEN_AMOUNT: f32 = 0.3;
 pub const FADE_MS: f64 = 800.0;
 
 /// The dim in force. lazer: UserDimContainer.DimLevel (`max(UserDimLevel - breakLightening, 0)`).
+/// lazer: UserDimContainer.cs UserDimContainer.DimLevel, breakLightening
 pub fn dim_level(user_dim: f32, lighten: bool, break_time: bool) -> f32 {
     let lightening = if lighten && break_time { BREAK_LIGHTEN_AMOUNT } else { 0.0 };
     (user_dim - lightening).max(0.0)
@@ -62,6 +63,8 @@ pub struct BreakDim {
     /// Lazer's presentation: the colour fades through linear space like the framework's (`Interpolation.ValueAt(Color4)`), set by
     /// [`BreakDim::brightness_from_white`]. Stable's measured curve mixes the brightness as it is.
     linear: bool,
+    /// On entry, the outer BackgroundScreenBeatmap tint and its dimContent are separate drawables.
+    loader: Option<(f32, f32)>,
 }
 
 impl BreakDim {
@@ -69,43 +72,69 @@ impl BreakDim {
         Self::default()
     }
 
-    /// lazer's intro: PlayerLoader shows the picture undimmed (`ContentIn`: the container's colour is white), and when the Player
-    /// appears `UserDimContainer.UpdateVisuals` fades it to `Gray(1 - DimLevel)` in 800 ms OutQuint, a fade that a change of the dim
-    /// level (a break's lightening, the setting) retargets from where the colour is. The first call starts the fade from white at
-    /// `start` (the play's first map time); later calls are [`BreakDim::brightness`].
+    // lazer: Player.cs Player.OnEntering and UserDimContainer.cs UserDimContainer.UpdateVisuals
+    pub(crate) fn from_loader(tint: f32, content: f32) -> Self {
+        Self { loader: Some((tint, content)), ..Self::new() }
+    }
+
+    /// Player inherits the loader's picture, or starts from white on a direct launch.
+    /// `UserDimContainer.UpdateVisuals` fades to `Gray(1 - DimLevel)` in 800 ms OutQuint.
+    /// A break or a settings change retargets that fade on the screen clock.
     // lazer: PlayerLoader.ContentIn (FadeColour White 800 OutQuint), UserDimContainer.UpdateVisuals
     pub fn brightness_from_white(&mut self, t: f64, dim: f32, start: f64) -> f32 {
         self.linear = true;
         if self.fade.is_none() {
-            self.fade = Some((1.0, 1.0 - dim, start.min(t)));
+            let content = self.loader.map_or(1.0, |(_, content)| content);
+            self.fade = Some((content, 1.0 - dim, start.min(t)));
         }
-        self.brightness(t, dim)
+        let content = self.brightness(t, dim);
+        if let Some((tint, _)) = self.loader {
+            // Player.OnEntering: b.FadeColour(Color4.White, 250). This runs even while
+            // the Player itself is invisible and the track is still stopped.
+            if t < start + 250.0 {
+                return content * fade_grey(tint, 1.0, ((t - start) / 250.0).clamp(0.0, 1.0));
+            }
+            self.loader = None;
+        }
+        content
     }
 
     /// Brightness (0 black, 1 the picture as it is) at map time `t` while the target brightness is `1 - dim`.
     /// The first call, and a call with `t` before the last change (a seek or restart), snap to the target.
     pub fn brightness(&mut self, t: f64, dim: f32) -> f32 {
         let to = 1.0 - dim;
-        let (from, cur_to, since) = match self.fade {
+        let (_, cur_to, _) = match self.fade {
             Some(f) if t >= f.2 => f,
             _ => {
                 self.fade = Some((to, to, t));
                 return to;
             }
         };
-        let progress = out_quint(((t - since) / FADE_MS).clamp(0.0, 1.0)) as f32;
-        let now = if self.linear {
-            // lazer: `FadeColour(Gray(..), 800, OutQuint)`: osu-framework Interpolation.ValueAt(Color4) mixes in linear space (PROVEN: `break-dim/dim-05.json`)
-            let grey = |v: f32| osu_ui::Color4::new(v, v, v, 1.0);
-            osu_ui::colour::lerp_color4(f64::from(progress), grey(from), grey(cur_to), 0.0, 1.0, |x| x).r
-        } else {
-            from + (cur_to - from) * progress
-        };
+        let now = self.content_at(t);
         if (to - cur_to).abs() > 1e-6 {
             self.fade = Some((now, to, t));
         }
         now
     }
+
+    /// Sample the running dim without changing its target when the player yields to results.
+    // lazer: UserDimContainer.cs UserDimContainer.UpdateVisuals
+    pub(crate) fn content_at(&self, t: f64) -> f32 {
+        let Some((from, cur_to, since)) = self.fade else { return 1.0 };
+        let progress = out_quint(((t - since) / FADE_MS).clamp(0.0, 1.0)) as f32;
+        if self.linear {
+            // lazer: `FadeColour(Gray(..), 800, OutQuint)`: osu-framework Interpolation.ValueAt(Color4) mixes in linear space (PROVEN: `break-dim/dim-05.json`)
+            fade_grey(from, cur_to, f64::from(progress))
+        } else {
+            from + (cur_to - from) * progress
+        }
+    }
+}
+
+// lazer: Interpolation.cs ValueAt(Color4) mixes in linear space.
+pub(crate) fn fade_grey(from: f32, to: f32, progress: f64) -> f32 {
+    let grey = |v: f32| osu_ui::Color4::new(v, v, v, 1.0);
+    osu_ui::colour::lerp_color4(progress, grey(from), grey(to), 0.0, 1.0, |x| x).r
 }
 
 #[cfg(test)]
@@ -116,6 +145,17 @@ mod tests {
     fn mix(from: f32, to: f32, p: f32) -> f32 {
         let c = |v: f32| osu_ui::Color4::new(v, v, v, 1.0);
         osu_ui::colour::lerp_color4(f64::from(p), c(from), c(to), 0.0, 1.0, |x| x).r
+    }
+
+    #[test]
+    fn player_inherits_both_loader_fades_before_the_first_audio_sample() {
+        let mut b = BreakDim::from_loader(0.8, 0.6);
+        assert_eq!(b.brightness_from_white(0.0, 1.0, 0.0), 0.8 * 0.6);
+        for t in [125.0, 250.0, 400.0, 800.0] {
+            let tint = mix(0.8, 1.0, (t / 250.0_f64).min(1.0) as f32);
+            let content = mix(0.6, 0.0, out_quint(t / 800.0) as f32);
+            assert!((b.brightness_from_white(t, 1.0, 0.0) - tint * content).abs() < 1e-6);
+        }
     }
 
     #[test]

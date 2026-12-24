@@ -52,6 +52,11 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// Fills the local ranking panel when the selection or the saved scores changed.
     pub(super) fn sync_scores(&mut self) {
+        // lazer: BeatmapLeaderboardWedge.cs BeatmapLeaderboardWedge.RefetchScores
+        // Song select is preloaded here. Start the rows' entry fades when the player can see them.
+        if self.main_active() {
+            return;
+        }
         let Some(d) = self.list.menu.selection() else { return };
         let ver = crate::scores::version();
         if !self.lazer_on() && self.ranks_seen != ver {
@@ -166,7 +171,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         fl!("update (menu, lazer, flow)");
         // First present the intro (or Fast mode's menu). Stable opens its buttons after the logo hold.
         if self.first_frame_noted && (!self.stable_main_on() || self.stable_main.layout(now).open > 0.0) {
-            self.preview.tick();
+            self.preview.tick(self.screens.screen());
         }
         fl!("preview.tick");
         // lazer: the track mixer's filters and volume adjustments (a dialog's duck, the loader's fade), moved by this frame's clock
@@ -279,9 +284,6 @@ impl<'r, 's> MenuApp<'r, 's> {
                 self.list.menu.draw_backdrop = false;
                 self.list.menu.build(&mut self.scene, w, h);
             }
-            if let Some(line) = lazer_select::practice_line(self.list.menu.options()).filter(|_| !l.host.mods_open()) {
-                lazer_select::draw_practice_line(&mut self.scene, &line, w as f32, h as f32);
-            }
             self.lazer = Some(l);
         } else {
             self.list.menu.draw_backdrop = true;
@@ -304,6 +306,9 @@ impl<'r, 's> MenuApp<'r, 's> {
         fl!("build the scene");
         if lazer_on && !flow_on {
             self.flow.draw_outgoing(&mut self.scene, [w as f32, h as f32]);
+            if !main_on && let Some(player) = self.outgoing_player.as_mut() {
+                player.draw(&mut self.scene, [w as f32, h as f32]);
+            }
         }
         if let Some(n) = self.screens.notice.as_ref() {
             n.draw(&mut self.scene, w as f32, h as f32);
@@ -339,7 +344,21 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-
+    /// Forward releases even when an overlay has taken keyboard focus from song select.
+    pub(crate) fn sync_select_modifiers(&mut self, event: &WindowEvent, consumed: bool) {
+        use winit::keyboard::KeyCode;
+        let Some(select) = &mut self.lazer else { return };
+        match event {
+            WindowEvent::Focused(false) => select.host.sync_released_modifiers(false, false),
+            WindowEvent::ModifiersChanged(m) => select.host.sync_released_modifiers(m.state().control_key(), m.state().shift_key()),
+            WindowEvent::KeyboardInput { event, .. } if consumed && event.state == ElementState::Released => match event.physical_key {
+                PhysicalKey::Code(KeyCode::ControlLeft | KeyCode::ControlRight) => select.host.sync_released_modifiers(false, true),
+                PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight) => select.host.sync_released_modifiers(true, false),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
 
     /// The window's modifier state changed (see `SongSelectHost::sync_modifiers`).
     pub(crate) fn sync_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
@@ -414,13 +433,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
             WindowEvent::Focused(active) => {
                 self.window_active = active;
-                // lazer: osu-framework releases every held key when the window loses focus. A Ctrl held over alt-tab
-                // (or Ctrl+Shift+Esc, Ctrl+Alt+Del) never sends its release here, and a Ctrl left down makes the next
-                // Enter or panel click start the map with autoplay (`SoloSongSelect.OnStart`)
-                if !active && let Some(l) = self.lazer.as_mut() {
-                    l.host.key(HostKey::Ctrl, false);
-                    l.host.key(HostKey::Shift, false);
-                }
                 if let Some(run) = self.flow.loader.as_mut() {
                     run.set_window_active(active);
                 }

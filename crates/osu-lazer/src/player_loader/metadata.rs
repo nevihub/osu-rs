@@ -210,6 +210,14 @@ impl MetadataDisplay {
         tree.set_auto_size_easing(self.version_flow, Easing::OutQuint);
     }
 
+    // lazer: BeatmapMetadataDisplay.cs BeatmapMetadataDisplay.LoadComplete
+    /// The initial binding runs before the rating's first clock update. Its 300 ms fade
+    /// has already elapsed when the metadata becomes visible after the 500 ms lead-in.
+    pub fn show_cached_rating(&mut self, tree: &mut Tree, stars: f64) {
+        self.set_star_rating(tree, stars);
+        tree.finish_transforms(self.star.root, Some(Member::Alpha));
+    }
+
     /// `Loading` setter
     pub fn set_loading(&mut self, tree: &mut Tree, loading: bool) {
         self.loading.set_visible(tree, loading);

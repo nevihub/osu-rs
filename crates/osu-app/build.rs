@@ -26,7 +26,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
-    let Some(rc) = find_rc() else {
+    println!("cargo:rerun-if-env-changed=RC");
+    let Some(rc) = std::env::var_os("RC").filter(|rc| !rc.is_empty()).map(PathBuf::from).or_else(find_rc) else {
         println!("cargo:warning=rc.exe not found in the Windows Kits: the exe gets no icon");
         return;
     };

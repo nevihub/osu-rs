@@ -51,6 +51,7 @@ pub use crate::mixer::MAX_SAMPLES;
 pub use crate::latency::{HitLatency, HitLatencyBuckets, HitStamps, LATENCY_BUCKET_NS, LATENCY_BUCKETS, PartStats, Percentile, qpc_freq, qpc_now};
 pub use crate::resample::SpeedMode;
 pub use crate::samples::DecodedSample;
+pub use crate::samples::PreparedUiSample;
 pub use crate::stats::AudioStats;
 pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LOOPS};
 

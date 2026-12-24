@@ -142,6 +142,30 @@ fn the_pointer_over_a_meter_selects_it_and_a_scroll_over_it_adjusts_it() {
     assert!(r.ov.is_visible());
 }
 
+// lazer: MuteButton.cs MuteButton.OnHover, OnHoverLost (`TransformTo(nameof(BorderColour), ..., 500, Easing.OutQuint)`)
+#[test]
+fn the_mute_buttons_ring_eases_to_pink_and_back() {
+    let Some(mut r) = rig() else { return };
+    r.step(10.0, &[Input::MouseMove(v2(1000.0, 500.0))]);
+    r.ov.adjust(VolumeAction::IncreaseVolume, 1.0, false, r.t);
+    r.run(300.0);
+    let ring = r.ov.mute_border();
+    let green = |r: &Rig| r.tree.node(ring).border_colour.tl.0.g;
+    let (grey, pink) = (green(&r), osu_lazer::colour::from_hex("ff99cc").g);
+    let at = r.tree.screen_space_draw_quad(ring).aabb_float();
+    for (pointer, from, to) in [(v2(at.x + at.w / 2.0, at.y + at.h / 2.0), grey, pink), (v2(1000.0, 500.0), pink, grey)] {
+        r.step(10.0, &[Input::MouseMove(pointer)]);
+        assert!((green(&r) - from).abs() < 1e-3, "it starts from {from}: {}", green(&r));
+        r.run(100.0);
+        // OutQuint at a fifth of 500 ms, interpolated in linear light
+        let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let expected = linear(from) + (1.0 - 0.8f32.powi(5)) * (linear(to) - linear(from));
+        assert!((linear(green(&r)) - expected).abs() < 2e-3, "{} for {expected}", linear(green(&r)));
+        r.run(400.0);
+        assert!((green(&r) - to).abs() < 1e-3, "it ends at {to}: {}", green(&r));
+    }
+}
+
 #[test]
 fn two_runs_give_the_same_picture() {
     let run = || {

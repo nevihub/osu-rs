@@ -39,6 +39,8 @@ use std::sync::Arc;
 pub struct Replay {
     /// Score user, date and Auto mod from the same file as the frames.
     pub(crate) recording: Option<(String, i64, bool)>,
+    /// The saved performance behind a watched score, independent of replay rejudging.
+    pub(crate) saved_score: Option<(i64, f64, i32)>,
     /// The input source a marked recording carries (`crate::replay_source::source_of`); `None` for every replay that
     /// predates the mark, which each player keeps judging the way it always did.
     source: Option<osu_judge::InputSource>,
@@ -69,7 +71,7 @@ impl Replay {
         };
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
-        Replay { recording: None, source, inputs: osu_judge::replay_inputs_at(frames, &passes), raw_frames: frames.to_vec(), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+        Replay { recording: None, saved_score: None, source, inputs: osu_judge::replay_inputs_at(frames, &passes), raw_frames: frames.to_vec(), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
     }
 
     /// The input source a marked recording carries, if it does (see the field).
@@ -172,6 +174,13 @@ pub(crate) fn load_replay_checked(path: &Path, map: &Arc<osu_core::PlayableBeatm
             Some(i) if !i.mods.is_empty() => i.mods.iter().any(|m| m.acronym == "AT"),
             _ => osr.legacy_mods & ((1 << 11) | (1 << 22)) == 1 << 11,
         };
+        // lazer: SoloGameplayLeaderboardProvider keeps the local score alongside the tracked player.
+        if !auto {
+            replay.saved_score = crate::scores::records_for(&osr.beatmap_md5)
+                .into_iter()
+                .find(|s| s.date_ms == osr.date_ms())
+                .map(|s| (s.display_score(crate::settings::classic_score()) as i64, s.accuracy, s.max_combo as i32));
+        }
         replay.recording = Some((osr.username.clone(), osr.date_ms(), auto));
         return Ok(replay);
     }
@@ -224,7 +233,7 @@ fn capture_background(args: &Args, loaded: &Loaded) -> Option<Vec<u8>> {
     };
     loaded.background.as_deref().and_then(prepare)
         .or_else(|| picture().as_deref().and_then(prepare))
-        .or_else(|| prepare(&std::fs::read(crate::skin::asset_dir()?.join("Textures.Backgrounds.bg1.jpg")).ok()?))
+        .or_else(crate::menu_images::default_play_background)
 }
 
 pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
@@ -402,7 +411,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     let update_field = |field: Option<&mut crate::lazer_field::LazerField>, judge: &mut dyn Judging, pf: &mut Playfield, t, input: &InputFrame| {
         let Some(field) = field else { return };
         let (cursor, left, right) = crate::lazer_field::FieldView::input_of(pf, t, input);
-        let in_break = pf.is_break_time(t);
+        let in_break = pf.break_for_score(t, judge.score_completed());
         field.update(judge, &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t, window, origin, cursor, left, right, in_break });
     };
     // The section loop played through `--loop-cycles` times: each attempt goes from the lead-in before point A to
@@ -420,7 +429,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                     break section.check_settled(b, judge.as_ref(), lead_in, &pf.map).ok_or("replay ended with unresolved notes before B")?;
                 };
                 input = Replay::input_as(&f, mouse);
-                let counting = pf.keys_counting(f.time);
+                let counting = pf.keys_counting(f.time, judge.score_completed());
                 keys.observe_counting(&input, f.time, counting);
                 judge.frame(f.time, &input);
                 update_field(lazer_field.as_mut(), judge.as_mut(), &mut pf, f.time, &input);
@@ -471,7 +480,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                 // the way and a last one at `at`, the cursor interpolated.
                 rp.advance(at, |f| {
                     input = Replay::input_as(f, mouse);
-                    let counting = pf.keys_counting(f.time);
+                    let counting = pf.keys_counting(f.time, judge.score_completed());
                     keys.observe_counting(&input, f.time, counting);
                     judge.frame(f.time, &input);
                     update_field(lazer_field.as_mut(), judge.as_mut(), &mut pf, f.time, &input);
@@ -504,7 +513,6 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                 best: section.best,
                 // A difficulty given on the command line shows the notice the AR and CS keys show.
                 notice: args.mods.overrides.ar.or(args.mods.overrides.cs).map(|_| (practice::difficulty_text(&pf.map).into(), 300.0)),
-                pitch_kept: true,
                 // lazer's HUD has no unstable rate read-out (the practice line is a stable-presentation extra; the U key shows it)
         show_ur: crate::settings::presentation() != crate::settings::Presentation::Lazer,
                 failed: None,

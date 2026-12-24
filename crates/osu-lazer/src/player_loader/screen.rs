@@ -325,8 +325,10 @@ impl PlayerLoaderScreen {
     /// The least time between `enter` and the play (gameplay's first frame) when everything is ready: the push check waits for
     /// `PlayerPushDelay`, then the push waits 500 ms, then one frame. The report quotes it.
     pub fn minimum_time(&self) -> f64 {
-        if self.config.skip_waiting || self.config.fast {
+        if self.config.skip_waiting || self.config.fast || self.config.quick_restart {
             0.0
+        } else if self.config.resuming {
+            650.0 + 500.0
         } else {
             self.player_push_delay() + 500.0
         }
@@ -343,6 +345,11 @@ impl PlayerLoaderScreen {
 
     pub fn node(&self) -> NodeId {
         self.root
+    }
+
+    /// The player returned to this loader through PrepareLoaderForRestart.
+    pub fn resuming(&self) -> bool {
+        self.restart_count > 0
     }
 
     pub fn quick_restart(&self) -> bool {
@@ -377,13 +384,21 @@ impl PlayerLoaderScreen {
         tree.apply_op(self.disclaimers, Op::MoveToX { x: -dw, duration: 0.0, easing: Easing::None });
         tree.apply_op(self.side, Op::MoveToX { x: dw, duration: 0.0, easing: Easing::None });
         tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: 0.0, easing: Easing::None });
+        if self.config.resuming || self.quick_restart {
+            // lazer: PlayerLoader.cs PlayerLoader.OnResuming. The host rebuilt the loader while
+            // lazer kept it suspended, with its content hidden and the debounce already running.
+            tree.set_alpha(self.metadata.root, 1.0);
+            tree.set_alpha(self.content, 0.0);
+            self.resume(tree, now, self.quick_restart);
+            return;
+        }
         // MetadataInfo.Delay(metadata_delay).FadeIn(500, OutQuint)
         let s = tree.delay(self.metadata.root, self.dur(500.0));
         tree.seq_append_op(s, Op::FadeIn { duration: self.dur(500.0), easing: Easing::OutQuint });
         self.content_in(tree, now, self.dur(500.0 + 250.0));
         // after an initial delay, start the debounced load check (fast mode: at once, no minimum display time)
         self.push_check_at = Some(now + self.dur(self.player_push_delay()));
-        // showMuteWarningIfNeeded, showBatteryWarningIfNeeded: notifications are not part of this client
+        // The host handles showMuteWarningIfNeeded on entry. This offline screen has no battery warning.
     }
 
     /// `contentIn`
@@ -528,7 +543,7 @@ impl PlayerLoaderScreen {
         self.push_check_at = Some(now);
     }
 
-    // shortcut: lazer's `PlayerLoader.LogoArriving`/`LogoTrackingContainer` tracking is not ported: this host supplies no shared logo, so no logo can arrive or track. Wire the shared logo across stages to port it.
+    // The host owns the shared logo and tracks metadata.facade (lazer_flow::LoaderRun).
 
     // ---- loading the player ----
 
@@ -842,6 +857,14 @@ mod transition_tests {
     }
 
     #[test]
+    fn retry_resumes_the_loader_without_repeating_its_initial_delay() {
+        let quick = LoaderConfig { resuming: true, quick_restart: true, ..LoaderConfig::default() };
+        let normal = LoaderConfig { resuming: true, ..LoaderConfig::default() };
+        assert!(push_time(quick, 1000.0).is_some_and(|t| t < QUICK_RESTART_INITIAL_DELAY));
+        assert_eq!(push_time(normal, 2000.0), Some(1150.0));
+    }
+
+    #[test]
     fn fast_mode_pushes_the_play_as_soon_as_it_is_loaded() {
         // off: the loader holds for its push delay and the 500 ms push wait, as lazer does
         let normal = push_time(LoaderConfig::default(), 10_000.0).expect("the normal loader pushes eventually");
@@ -879,6 +902,10 @@ mod transition_tests {
         let mut rep = crate::report::Pending::default();
         let mut host = LoaderInput::default();
         loader.enter(&mut tree, 0.0);
+        tree.update();
+        // The player has their pointer in the central play area. An absent pointer
+        // blocks ReadyForGameplay until the 1.5 second idle timeout.
+        input.update(&mut tree, 0.0, &[Input::MouseMove(v2(683.0, 384.0))]);
         for (t, active) in frames {
             host.window_active = active;
             tree.set_clock_time(ClockId(0), t);

@@ -246,15 +246,31 @@ pub struct DrawableRank {
 
 impl DrawableRank {
     pub fn new(tree: &mut Tree, parent: NodeId, rank: ScoreRank, circulars: &Fixups) -> DrawableRank {
+        let badge = Self::build(tree, parent, rank);
+        circulars.add_preserver(badge.preserving);
+        circulars.add_on_draw(badge.circle);
+        badge
+    }
+
+    /// lazer: UpdateableRank.cs CreateDrawable. The carousel's 2:1 badge has a fixed size, so
+    /// its draw-size and rounding are known before the first update of the triangles.
+    pub(crate) fn fixed(tree: &mut Tree, parent: NodeId, rank: ScoreRank) -> DrawableRank {
+        let badge = Self::build(tree, parent, rank);
+        centre(tree, badge.root);
+        badge.preserving.apply(tree);
+        let size = tree.draw_size(badge.circle);
+        tree.set_corner_radius(badge.circle, size.x.min(size.y) / 2.0);
+        badge
+    }
+
+    fn build(tree: &mut Tree, parent: NodeId, rank: ScoreRank) -> DrawableRank {
         let root = class(tree, parent, "DrawableRank");
         tree.set_relative_size_axes(root, Axes::BOTH);
         tree.set_fill_mode(root, FillMode::Fit);
         tree.set_fill_aspect_ratio(root, 2.0);
         let rank_colour = rank_colour(rank);
         let preserving = SizePreserving::new(tree, root, v2(64.0, 32.0));
-        circulars.add_preserver(preserving);
         let circle = class(tree, preserving.content, "CircularContainer");
-        circulars.add_on_draw(circle);
         tree.set_masking(circle, true);
         tree.set_relative_size_axes(circle, Axes::BOTH);
         let b = fill_box(tree, circle);

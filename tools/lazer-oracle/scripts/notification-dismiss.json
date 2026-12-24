@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "note": "Move onto the screenshot toast at 1280x720, then dismiss it without activating the screenshot.",
+  "events": [
+    { "t": 800, "type": "move", "x": 100, "y": 45 },
+    { "t": 1000, "type": "click", "button": "right" }
+  ]
+}

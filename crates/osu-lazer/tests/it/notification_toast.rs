@@ -66,8 +66,12 @@ impl Rig {
     }
 
     fn frame(&mut self, time: f64) {
+        self.frame_with_input(time, &[]);
+    }
+
+    fn frame_with_input(&mut self, time: f64, inputs: &[Input]) {
         self.tree.set_clock_time(ClockId(0), time);
-        self.input.update(&mut self.tree, time, &[]);
+        self.input.update(&mut self.tree, time, inputs);
         self.ov.update(&mut self.tree, &mut self.input, time);
         self.tree.update();
         self.time = time;
@@ -87,6 +91,64 @@ fn golden() -> Option<Value> {
         return None;
     }
     Some(serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("golden json"))
+}
+
+/// lazer: Notification.cs Notification.Close, DragContainer.FlingLeft and UpdateAfterChildren
+/// Regenerate with `capture_port.py --only toast-dismiss` (notification-dismiss.json).
+#[test]
+fn right_click_fling_matches_the_oracle_until_expiry() {
+    let mut rig = Rig::new();
+    rig.frame(0.0);
+    rig.post();
+    // The oracle's host has used two framework draws by the time it calls FlingLeft.
+    // Start this isolated tray at the same point in the seeded sequence.
+    osu_lazer::rng::reseed(osu_lazer::rng::ORACLE_SEED);
+    for _ in 0..2 {
+        osu_lazer::rng::next_single();
+    }
+    let golden: Value = serde_json::from_slice(&std::fs::read(dir().join("dismiss.json")).expect("dismissal golden")).unwrap();
+    let snapshots = golden["snapshots"].as_array().unwrap();
+    assert_eq!(snapshots.len(), 19);
+    for snap in snapshots {
+        let t = snap["host_time"].as_f64().unwrap();
+        while rig.time < t {
+            let next = rig.time + STEP_MS;
+            let inputs: &[Input] = match next as i32 {
+                800 => &[Input::MouseMove(v2(100.0, 45.0))],
+                1000 => &[Input::MouseButton(MouseButton::Right, true), Input::MouseButton(MouseButton::Right, false)],
+                _ => &[],
+            };
+            rig.frame_with_input(next, inputs);
+        }
+        let pointer = v2(100.0, 45.0);
+        match t as i32 {
+            996 | 1000 | 1004 => assert!(rig.ov.tray_contains(&rig.tree, pointer), "still over the tray at {t} ms"),
+            1300 | 1600 | 1700 => assert!(!rig.ov.tray_contains(&rig.tree, pointer), "the pointer is clear at {t} ms"),
+            _ => {}
+        }
+        let actual = present_nodes(&rig.tree, rig.ov.root);
+        for (kind, fields) in [("SimpleNotification", &["alpha", "draw_size"]), ("DragContainer", &["position", "rotation"])] {
+            let expected = snap["nodes"].as_array().unwrap().iter().find(|n| n["type"] == kind);
+            let got = actual.iter().find(|n| n["type"] == kind);
+            assert_eq!(got.is_some(), expected.is_some(), "{t} ms {kind} present");
+            if let (Some(a), Some(b)) = (expected, got) {
+                for field in fields {
+                    let values = |n: &Value| -> Vec<f32> {
+                        let v = &n[*field];
+                        match v.as_array() {
+                            Some(v) => v.iter().map(|x| x.as_f64().unwrap() as f32).collect(),
+                            None => vec![v.as_f64().unwrap_or(0.0) as f32],
+                        }
+                    };
+                    let (want, have) = (values(a), values(b));
+                    assert_eq!(have.len(), want.len());
+                    for (x, y) in have.iter().zip(&want) {
+                        assert!((x - y).abs() < 0.0001, "{t} ms {kind}.{field}, {have:?} vs {want:?}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The nodes of the golden snapshot under the toast tray, re-rooted at `0` as `dump_node` roots ours.

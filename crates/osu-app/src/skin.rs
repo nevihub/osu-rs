@@ -819,6 +819,7 @@ fn hash01(a: u32, b: u32) -> f32 {
 /// (OutQuint), additive in the result colour. `e` is milliseconds since the result, `seed` varies the ring
 /// directions (lazer rolls `RNG.NextSingle`; the picture must not change between runs), `scale` is the
 /// object's scale. Misses have no rings.
+/// lazer: ArgonJudgementPiece.cs ArgonJudgementPiece.RingExplosion.PlayAnimation
 pub fn judgement_rings(scene: &mut Scene, pos: [f32; 2], scale: f32, kind: Judgement, e: f64, seed: u32) {
     if !(0.0..1000.0).contains(&e) {
         return;

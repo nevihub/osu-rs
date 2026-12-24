@@ -23,6 +23,8 @@ mod rounded;
 use image_pack::*;
 mod pipelines;
 use pipelines::Pipelines;
+#[cfg(windows)]
+mod dxgi_exclusive;
 mod startup;
 use startup::{Trace, pick_present_mode, ui_pipeline_thread};
 
@@ -31,6 +33,30 @@ fn frame_latency(backend: wgpu::Backend, mode: wgpu::PresentMode, pref: PresentP
     let overlap = (cfg!(target_os = "macos") && backend == wgpu::Backend::Metal)
         || (cfg!(windows) && backend == wgpu::Backend::Vulkan && pref == PresentPreference::Uncapped);
     if overlap && mode == wgpu::PresentMode::Immediate { 2 } else { 1 }
+}
+
+// Metal and Vulkan request one more image than the queue depth. A third image
+// can shorten acquisition stalls at high FPS. Keep it opt-in on Windows and
+// drop back to one frame when leaving Immediate. None preserves a safe fallback.
+fn surface_frame_latency(backend: wgpu::Backend, mode: wgpu::PresentMode) -> Option<u32> {
+    let extra_image = cfg!(windows) && backend == wgpu::Backend::Vulkan
+        && std::env::var_os("OSU_EXPERIMENTAL_VULKAN_EXTRA_IMAGE").is_some_and(|v| v == "1");
+    frame_latency_for_mode(backend, mode, extra_image)
+}
+
+fn frame_latency_for_mode(backend: wgpu::Backend, mode: wgpu::PresentMode, extra_image: bool) -> Option<u32> {
+    let managed = (cfg!(target_os = "macos") && backend == wgpu::Backend::Metal)
+        || (cfg!(windows) && backend == wgpu::Backend::Vulkan && extra_image);
+    managed.then_some(if mode == wgpu::PresentMode::Immediate { 2 } else { 1 })
+}
+
+/// The queue depth a surface asks for: the preference's own, or one more image when the experiment asks for it.
+fn wanted_frame_latency(backend: wgpu::Backend, mode: wgpu::PresentMode, pref: PresentPreference) -> u32 {
+    frame_latency(backend, mode, pref).max(surface_frame_latency(backend, mode).unwrap_or(1))
+}
+
+fn warm_slider_ui(backend: wgpu::Backend, window: bool, vertex_bytes: u64, index_bytes: u64, enabled: bool) -> bool {
+    cfg!(windows) && backend == wgpu::Backend::Vulkan && window && vertex_bytes != 0 && index_bytes != 0 && enabled
 }
 
 /// `surface.configure` with its validation error caught: wgpu's default handler panics on one (`Surface::configure:
@@ -176,7 +202,11 @@ struct ImagePage {
 }
 
 enum Target {
-    Window { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, _window: Arc<winit::window::Window> },
+    Window {
+        surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, _window: Arc<winit::window::Window>,
+        #[cfg(windows)]
+        exclusive: Option<std::sync::atomic::AtomicBool>,
+    },
     Offscreen { texture: wgpu::Texture, view: wgpu::TextureView, _mem: Tracked },
 }
 
@@ -195,6 +225,8 @@ pub struct ImageMemory {
 #[derive(Clone, Copy)]
 struct PassMode {
     first: bool,
+    /// Only a direct pass can guarantee submission as soon as its scene builds successfully.
+    inline_ui_mips: bool,
     /// the first pass clears the image, later ones draw over it
     clear: bool,
     /// the scene's own view rectangle and playfield rectangle apply (the `under` and `over` scenes cover the whole surface)
@@ -302,6 +334,7 @@ pub struct Renderer {
     builder: FrameBuilder,
     /// The UI quads' pipelines, atlas and buffers; made the first time a frame draws one.
     ui_gpu: Option<UiGpu>,
+    inline_ui_mips: bool,
     /// A window's UI pipelines are made on their own thread while the program starts (making them takes 140 - 170 ms, which
     /// the first frame that drew a UI quad then paid as a hitch); `prepare_ui` takes them.
     ui_pending: Option<std::sync::mpsc::Receiver<(UiGpu, BufferGpu)>>,
@@ -441,6 +474,8 @@ impl Renderer {
         let ([shape_pipeline, shape_pipeline_flat], [slider_depth_pipeline, slider_color_pipeline], ui_pending) = pipelines.take();
         trace.lap("  shape and slider pipelines");
         let layout = Layout::for_window(w as f32, h as f32);
+        let inline_ui_mips = cfg!(windows) && info.backend == wgpu::Backend::Vulkan && matches!(target, Target::Window { .. })
+            && std::env::var_os("OSU_EXPERIMENTAL_VULKAN_INLINE_MIPS").is_some_and(|v| v == "1");
         let mut r = Self {
             depth_view: None,
             shape_buf: GrowBuf::new(&device, "shape instances", wgpu::BufferUsages::VERTEX),
@@ -449,6 +484,7 @@ impl Renderer {
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
             builder: FrameBuilder::new(layout, atlas, ui_pages_per_set, shape_pages_per_set),
             ui_gpu: None,
+            inline_ui_mips,
             ui_pending,
             fbs: None,
             pictures: Vec::new(),
@@ -584,8 +620,10 @@ impl Renderer {
     pub fn set_present_mode(&mut self, pref: PresentPreference) -> Option<wgpu::PresentMode> {
         let Target::Window { surface, config, .. } = &mut self.target else { return None };
         let mode = pick_present_mode(pref, &self.supported_present);
-        let depth = frame_latency(self.backend, mode, pref);
-        let depth_changed = depth != frame_latency(self.backend, config.present_mode, self.cfg.present);
+        #[cfg(windows)]
+        let mode = dxgi_exclusive::compatible_mode(self.backend, mode);
+        let depth = wanted_frame_latency(self.backend, mode, pref);
+        let depth_changed = depth != wanted_frame_latency(self.backend, config.present_mode, self.cfg.present);
         self.cfg.present = pref;
         if config.present_mode != mode || depth_changed {
             config.desired_maximum_frame_latency = depth;
@@ -715,7 +753,7 @@ impl Renderer {
 
     /// Uploads the UI pictures `scene` draws, without drawing it.
     pub fn prewarm_scene(&mut self, scene: &Scene) {
-        self.prepare_ui(scene);
+        self.prepare_ui(scene, false);
     }
 
     /// Uploads every UI picture registered by a synchronous asset load before returning.
@@ -747,7 +785,7 @@ impl Renderer {
         self.ui_gpu.as_ref().map_or((0, 0), |ui| ui.atlas.counts())
     }
 
-    fn prepare_ui(&mut self, scene: &Scene) {
+    fn prepare_ui(&mut self, scene: &Scene, inline_mips: bool) {
         self.ensure_ui();
         let ui = self.ui_gpu.as_mut().unwrap();
         for &h in &scene.ui.used {
@@ -755,7 +793,9 @@ impl Renderer {
                 ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
             }
         }
-        ui.atlas.flush(&self.device, &self.queue);
+        if !inline_mips {
+            ui.atlas.flush(&self.device, &self.queue);
+        }
     }
 
     /// Makes the frame buffers the frame's buffered containers need (and drops the ones nobody drew for a while).
@@ -1185,6 +1225,22 @@ impl Renderer {
     /// Makes the slider mesh buffers (GPU) and their CPU copies big enough for `vertex_bytes` and `index_bytes` in
     /// all, once, so adding meshes later neither reallocates nor re-uploads. A bound is enough: unused room costs memory only.
     pub fn reserve_slider_meshes(&mut self, vertex_bytes: u64, index_bytes: u64) {
+        // A slider switches the whole pass to depth-backed UI pipelines.
+        // Compile the common variants at map attach, before the track starts.
+        // Vulkan must keep this work on the window thread (see ui_pipeline_thread).
+        if warm_slider_ui(
+            self.backend, matches!(self.target, Target::Window { .. }), vertex_bytes, index_bytes,
+            std::env::var_os("OSU_EXPERIMENTAL_VULKAN_PREWARM").is_some_and(|v| v == "1"),
+        ) {
+            self.ensure_ui();
+            let pipes = &self.ui_gpu.as_ref().unwrap().pipes;
+            // Masked and unmasked mixture/additive, plus the special shader
+            // with and without depth. Each slot is compiled at most once.
+            for mode in [0, 1, 3, 6, 7] {
+                pipes.get(false, mode);
+            }
+            pipes.get(true, 3);
+        }
         let a = &mut self.builder.arena;
         a.verts.reserve((vertex_bytes as usize / std::mem::size_of::<SliderVertex>()).saturating_sub(a.verts.len()));
         a.indices.reserve((index_bytes as usize / 4).saturating_sub(a.indices.len()));
@@ -1394,6 +1450,11 @@ impl Renderer {
                         }
                     }
                 }
+                #[cfg(windows)]
+                if let Err(e) = self.target.sync_exclusive(&self.device) {
+                    self.surface_ok.store(false, Relaxed);
+                    return Err(RenderError::Surface(e));
+                }
                 // Native acquisition reports validation through the device's uncaptured error handler.
                 #[cfg(not(target_arch = "wasm32"))]
                 let get = || surface.get_current_texture();
@@ -1460,7 +1521,11 @@ impl Renderer {
         let round = radius > 0.0 && own_view.is_some();
         if !round && scene.under.is_none() && scene.over.is_none() {
             self.release_rounded_frame(); // scaling is off: the frame targets are obsolete
-            return self.render_pass(frame, scene, PassMode { first: true, clear: true, use_view: true, offscreen: false, backdrop_clear: false, kind: PassKind::Scene }, &vs);
+            let mode = PassMode {
+                first: true, inline_ui_mips: self.inline_ui_mips, clear: true, use_view: true, offscreen: false,
+                backdrop_clear: false, kind: PassKind::Scene,
+            };
+            return self.render_pass(frame, scene, mode, &vs);
         }
         let Frame { surface, view, acquire_time } = frame;
         let t0 = Instant::now();
@@ -1517,7 +1582,7 @@ impl Renderer {
             if !offscreen {
                 cleared = true;
             }
-            let mode = PassMode { first: k == 0, clear, use_view, offscreen, backdrop_clear, kind };
+            let mode = PassMode { first: k == 0, inline_ui_mips: false, clear, use_view, offscreen, backdrop_clear, kind };
             match self.record_pass(&mut encoder, target, sc, mode, &vs, acquire_time) {
                 Ok(st) => {
                     total.draw_calls += st.draw_calls;
@@ -1588,7 +1653,7 @@ impl Renderer {
         }
         self.release_dropped_ui_images();
         if scene.ui.quads > 0 {
-            self.prepare_ui(scene);
+            self.prepare_ui(scene, mode.inline_ui_mips);
         }
         // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size. Its corner is not
         // rounded to a whole pixel (lazer draws the sizable container's float rectangle): the viewport takes the fraction, the scissor the
@@ -1615,7 +1680,19 @@ impl Renderer {
         }
         let bg = if vrect.is_some() || mode.backdrop_clear { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
         self.builder.opaque_main_target = bg[3] >= 1.0;
-        self.builder.build(scene, &self.queue)?;
+        let built = self.builder.build(scene, &self.queue);
+        if mode.inline_ui_mips && scene.ui.quads > 0 {
+            // New HUD digits need their smaller texture levels before this draw.
+            // Avoid a separate submit on the input path. A failed frame drops
+            // its encoder but retains uploaded images, so flush those separately.
+            let atlas = &mut self.ui_gpu.as_mut().expect("prepared UI").atlas;
+            if built.is_ok() {
+                atlas.encode_mips(&self.device, encoder);
+            } else {
+                atlas.flush(&self.device, &self.queue);
+            }
+        }
+        built?;
         // Only slider bodies read or write depth (the depth pre-pass and the stencil "shaded once" mark).
         // A pass without a Sliders batch — menus, breaks, spinners, every buffered container frame — pays a
         // full-size depth+stencil clear for a buffer nothing reads, so it gets no depth attachment at all
@@ -2132,6 +2209,34 @@ fn hash_bytes_128(bytes: &[u8]) -> (usize, u64, u64) {
 #[cfg(test)]
 mod timer_tests {
     use super::*;
+
+    #[test]
+    fn inline_mips_match_separate_submission_even_after_a_rejected_frame() {
+        let image = crate::register_ui_image(vec![255; 64 * 64 * 4], 64, 64).unwrap();
+        let quad = Corners { tl: [0.0, 0.0], tr: [8.0, 0.0], bl: [0.0, 8.0], br: [8.0, 8.0] };
+        let picture = || {
+            let mut s = Scene::new();
+            s.ui_quad(&UiQuad::new(UiTexture::Image(image), quad, Corners::splat([1.0; 4])));
+            s
+        };
+        let draw = |inline, reject| {
+            let mut r = pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())).expect("offscreen renderer");
+            r.inline_ui_mips = inline;
+            if reject {
+                let mut bad = picture();
+                let c = crate::rgb8(255, 255, 255);
+                bad.slider_body_cached(crate::SliderId(42), 25.0, c, c, 0.15, 1.0, 0.0, 1.0);
+                assert!(matches!(r.render(&bad), Err(RenderError::UnknownSlider(42))));
+                assert!(r.builder.ui_rects[image.0 as usize].is_some());
+            }
+            r.render(&picture()).unwrap();
+            r.read_pixels().unwrap()
+        };
+        let control = draw(false, false);
+        assert_eq!(control.get_pixel(4, 4).0, [255; 4]);
+        assert_eq!(draw(true, false), control);
+        assert_eq!(draw(true, true), control);
+    }
 
     #[test]
     fn prewarming_a_load_uploads_its_new_pictures_before_any_frame() {

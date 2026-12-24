@@ -189,6 +189,31 @@ fn legacy_hud_does_not_allocate_when_values_change() {
     changing_values(HudSkin::Legacy);
 }
 
+/// A long gameplay leaderboard: rows that trade places, the scroll that follows them and the flow's eased height. The first overtakes
+/// warm the rows' transforms up; the ones counted move as far.
+#[test]
+fn a_moving_gameplay_leaderboard_does_not_allocate() {
+    let Some(mut rig) = Rig::new(HudSkin::Argon) else { return };
+    let scores: Vec<_> = (1..=80).rev().map(|s| (100_000 + s * 1000, 0.9, 25)).collect();
+    let (setup, textures) = (HudSetup::default(), HudTextures::load(&crate::common::manifest_dir().join("../../.assets/lazer")));
+    rig.hud.gameplay_leaderboard.set_local_scores(&mut rig.tree, &setup, &textures, scores.into());
+    let state = |frame: i64| HudState { total_score: 100_500 + frame / 250 * 3000, combo: 42, accuracy: 0.97, performance_points: Some(100.0), ..HudState::default() };
+    for frame in 0..4000 {
+        rig.frame_with(state(frame));
+    }
+    let y = |rig: &Rig| rig.tree.node(rig.hud.gameplay_leaderboard.flow).position.y;
+    let mut moves = 0;
+    let ((), calls) = count(|| {
+        for frame in 4000..5000 {
+            let before = y(&rig);
+            rig.frame_with(state(frame));
+            moves += usize::from(before != y(&rig));
+        }
+    });
+    assert!(moves > 200, "the board moved in {moves} frames only");
+    assert_eq!(calls, 0, "a moving leaderboard touched the heap {calls} times over 1000 frames");
+}
+
 /// The alpha of the first child (`KeyCounterDisplay.Content`) of the first node named `name`.
 fn key_content_alpha(tree: &Tree, name: &str) -> Option<f32> {
     let mut stack = vec![tree.root()];

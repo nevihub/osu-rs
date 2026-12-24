@@ -149,6 +149,39 @@
     }
 
     #[test]
+    fn small_callback_jitter_does_not_amplify_over_a_song() {
+        // 10 ms of audio per callback, with deterministic arrival jitter up to 1.5 ms.
+        // Real playback and the No sound pump both steer from the audible sample position.
+        for (rate, latency_ms) in [(1.0, 0), (1.0, 12), (1.5, 25)] {
+            let (engine, mut dev) = AudioEngine::new_fake(
+                AudioConfig::default(),
+                FakeDeviceConfig {
+                    sample_rate: 48_000,
+                    channels: 2,
+                    buffer_frames: 480,
+                    output_delay: Duration::from_millis(latency_ms),
+                },
+            );
+            let clock = engine.clock();
+            engine.set_rate(rate);
+            engine.play();
+            let mut buf = [0.0f32; 960];
+            let mut seed = 145_u32;
+            let mut worst = 0.0_f64;
+            for cb in 0..15_000_u64 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let jitter = if cb == 0 { 0 } else { i64::from(seed % 3001) - 1500 };
+                let us = (cb as i64 * 10_000 + jitter) as u64;
+                dev.set_time_ns(us * 1000);
+                dev.pull_into(&mut buf);
+                let drift = clock.now_ms() / rate - us as f64 / 1000.0;
+                worst = worst.max(drift.abs());
+            }
+            assert!(worst <= 2.0, "{rate}x, {latency_ms} ms latency: {worst:.3} ms clock error");
+        }
+    }
+
+    #[test]
     fn negative_lead_in_reaches_zero_at_exact_real_time() {
         let sample_rate = 48_000u32;
         let output_delay = Duration::from_millis(20);
@@ -423,6 +456,44 @@
         assert_eq!(engine.first_music_ns(), Some(t));
         dev.step();
         assert_eq!(engine.first_music_ns(), Some(t));
+    }
+
+    #[test]
+    fn a_prepared_ui_sound_survives_a_device_change_during_decode() {
+        let (engine, _old) = AudioEngine::new_fake(Default::default(), fake_cfg(10));
+        let decode = engine.ui_sample_decoder();
+        let key = std::path::Path::new("results/applause");
+        let job = std::thread::spawn(move || decode(make_wav_f32_stereo(48_000, &[(0.25, 0.25); 4800])).unwrap());
+        let mut dev = engine.reopen_fake(FakeDeviceConfig { sample_rate: 24_000, buffer_frames: 240, ..fake_cfg(10) }).unwrap();
+        let id = engine.register_ui_sample(key, job.join().unwrap()).unwrap();
+        assert_eq!(engine.load_ui_sample_bytes(key, Vec::new()).unwrap(), id);
+        engine.set_volumes(1.0, 1.0, 1.0);
+        engine.play_sample(id, 0.8);
+        for _ in 0..10 {
+            assert!((dev.step()[100] - 0.2).abs() < 0.005);
+        }
+        assert!(dev.step().iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn stopping_applause_leaves_other_sounds_and_later_plays_alone() {
+        let (engine, mut device) = AudioEngine::new_fake(Default::default(), FakeDeviceConfig {
+            sample_rate: 48_000, channels: 2, buffer_frames: 64, output_delay: Duration::ZERO,
+        });
+        engine.set_volumes(1.0, 1.0, 1.0);
+        let wav = make_wav_f32_stereo(48_000, &[(0.25, 0.25); 512]);
+        let id = engine.load_ui_sample_bytes(std::path::Path::new("applause"), wav.clone()).unwrap();
+        let other = engine.load_sample(wav).unwrap();
+        engine.play_sample(id, 0.8);
+        assert!((device.step()[0] - 0.2).abs() < 0.001);
+        assert!(engine.stop_ui_sample(id));
+        engine.play_sample(other, 0.4);
+        assert!(!engine.stop_ui_sample(other));
+        assert!((device.step()[0] - 0.1).abs() < 0.001);
+        engine.play_sample(id, 0.8);
+        assert!(engine.stop_ui_sample(id));
+        engine.play_sample(id, 0.6);
+        assert!((device.step()[0] - 0.25).abs() < 0.001);
     }
 
     #[test]

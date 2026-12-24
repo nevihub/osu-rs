@@ -116,6 +116,70 @@ fn a_virtual_audio_preview_is_silent_music_not_an_error() {
 }
 
 #[test]
+fn quitting_continues_the_play_track_and_loops_at_the_preview_point() {
+    let (_dir, lib, _) = track_library("virtual", 400_000.0);
+    let (args, _) = menu_inputs(&lib);
+    let (engine, mut device) = osu_audio::AudioEngine::new_fake(Default::default(), Default::default());
+    let engine = Rc::new(engine);
+    let d = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 };
+    let mut preview = Preview::new(Arc::clone(&lib), &args, None);
+    engine.install_music(osu_audio::AudioEngine::decode_virtual_music(401_000.0, 0.0, None)).unwrap();
+    engine.seek(8561.0);
+    preview.resume(Some(Rc::clone(&engine)));
+    preview.selected(d, true);
+    preview.continue_player(d, 288_695.0);
+    device.pull_into(&mut [0.0; 256]);
+    assert!(preview.still_playing());
+    assert!(engine.is_playing());
+    assert!((preview.position_ms() - 8561.0).abs() < 0.01);
+    engine.seek(400_990.0);
+    preview.tick(Shown::SongSelect);
+    assert!((preview.position_ms() - 288_695.0).abs() < 0.01);
+}
+
+#[test]
+fn results_let_the_song_end_and_only_song_select_restarts_it() {
+    let (_dir, lib, _) = track_library("virtual", 400_000.0);
+    let (args, _) = menu_inputs(&lib);
+    let d = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+    for position in [398_000.0, 401_010.0] {
+        let (engine, mut device) = AudioEngine::new_fake(Default::default(), Default::default());
+        let engine = Rc::new(engine);
+        let mut preview = Preview::new(Arc::clone(&lib), &args, None);
+        engine.install_music(AudioEngine::decode_virtual_music(401_000.0, 0.0, None)).unwrap();
+        engine.seek(position);
+        preview.resume(Some(Rc::clone(&engine)));
+        preview.selected_lazer(d, true);
+        preview.continue_player(d, 288_695.0);
+        device.pull_into(&mut [0.0; 256]);
+        let has_outro = position < 401_000.0;
+        preview.tick(Shown::Results);
+        if has_outro {
+            assert!(engine.is_playing(), "keep the natural outro under the rank animation");
+            engine.seek(401_010.0);
+        }
+        for _ in 0..4 {
+            preview.tick(Shown::Results);
+            assert!(engine.clock().now_ms() > 400_900.0, "no preview over the results sound");
+            assert!(!preview.take_ended(), "do not advance the playlist behind results");
+        }
+        preview.tick(Shown::SongSelect);
+        if has_outro {
+            assert!((preview.position_ms() - 288_695.0).abs() < 0.01, "loop from the preview point on Back");
+        } else {
+            let until = Instant::now() + Duration::from_secs(3);
+            while !preview.still_playing() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+                preview.tick(Shown::SongSelect);
+            }
+            assert!(preview.still_playing(), "resume the pending preview on Back");
+            // 288695 ms falls on frame 12731449.5 of a 44.1 kHz virtual track.
+            assert_eq!(preview.position_ms(), 12_731_450.0 * 1000.0 / 44_100.0);
+        }
+    }
+}
+
+#[test]
 fn a_preview_restarts_when_the_audio_file_changes_inside_a_set() {
     let a: PreviewKey = (3, "a.mp3".into());
     let b: PreviewKey = (3, "b.mp3".into());
@@ -322,7 +386,7 @@ fn play_ends(menu: &mut MenuApp, fx: &Fixture, end: crate::app::PlayEnd, launch:
     let built = menu.screens.play_ended(crate::screen_flow::PlayEnded { end, results, failure: None }).unwrap();
     if let Build::Results(l) = &built {
         let rec = crate::scores::records_for(&fx.md5).remove(0);
-        let handoff = ResultsHandoff { misses: Default::default(), record: rec, map_bytes: Some(include_bytes!("../../../../reference/maps/long_hard.osu").to_vec().into()), hits: Vec::new(), events: Vec::new(), od: 5.0, auto: launch.auto };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record: rec, map_bytes: Some(include_bytes!("../../../../reference/maps/long_hard.osu").to_vec().into()), hits: Vec::new(), events: Vec::new(), od: 5.0, auto: launch.auto };
         assert!(menu.show_results(handoff, l.clone()));
     }
     built
@@ -342,10 +406,96 @@ fn start_play(menu: &mut MenuApp, fx: &Fixture, auto: bool) -> Launch {
     launch
 }
 
+#[test]
+fn results_applause_uses_the_active_skin_for_b_and_up_and_stops_on_back() {
+    use osu_lazer::results::data::ScoreRank;
+    let fx = fixture();
+    let dir = fx._dir.path();
+    let wav = crate::wav_bytes(1, 44100, 16, &[0, 32].repeat(44100));
+    std::fs::write(dir.join("applause.wav"), wav).unwrap();
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let launch = start_play(&mut menu, &fx, false);
+    let (audio, mut dev) = AudioEngine::new_fake(Default::default(), Default::default());
+    let audio = Rc::new(audio);
+    audio.set_volumes(1.0, 1.0, 1.0);
+    menu.preview.engine = Some(Rc::clone(&audio));
+    menu.skin_override = dir.to_str();
+    assert!(matches!(play_ends(&mut menu, &fx, crate::app::PlayEnd::Results, &launch), Build::Results(_)));
+    let prep = menu.applause_prep.as_mut().unwrap();
+    let prepared = prep.ready.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().unwrap();
+    let (tx, rx) = channel();
+    tx.send(Some(Some(prepared))).unwrap();
+    prep.ready = rx;
+    menu.results_action(ResultsAction::Applause(ScoreRank::A));
+    let preloaded = menu.applause.as_ref().unwrap().1;
+    assert!(menu.applause_prep.is_none());
+    let skin = osu_skin::Skin::from_folder(dir, Default::default()).unwrap();
+    let custom = crate::beat_sounds::skin_sample_id(&audio, "applause", &[&skin]).unwrap().unwrap();
+    assert_eq!(preloaded, custom);
+    menu.results_action(ResultsAction::Applause(ScoreRank::C));
+    let bundled = menu.lazer.as_mut().unwrap().samples.id_of(&audio, "Results/applause-c").unwrap();
+    assert_eq!(menu.applause.as_ref().unwrap().1, bundled);
+    assert_ne!(bundled, custom);
+    for rank in [ScoreRank::B, ScoreRank::A, ScoreRank::SH, ScoreRank::XH] {
+        menu.results_action(ResultsAction::Applause(rank));
+        assert_eq!(menu.applause.as_ref().unwrap().1, custom);
+    }
+    assert!(dev.step().iter().any(|v| *v > 0.1));
+    menu.results_action(ResultsAction::Back);
+    assert!(menu.applause.is_none());
+    assert!(dev.step().iter().all(|v| *v == 0.0));
+    menu.results_action(ResultsAction::Applause(ScoreRank::A));
+    assert!(menu.applause.is_none(), "an event from the outgoing screen cannot restart it");
+    crate::scores::import_lazer(Vec::new());
+}
+
 fn frames(menu: &mut MenuApp, n: usize) {
     for _ in 0..n {
         menu.update_flow();
     }
+}
+
+#[test]
+fn retry_loader_keeps_the_preview_silent_until_back() {
+    let fx = fixture();
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let launch = start_play(&mut menu, &fx, false);
+    let Build::Loader(ticket) = play_ends(&mut menu, &fx, crate::app::PlayEnd::Retry, &launch) else { panic!("retry needs a loader") };
+    let (engine, _device) = AudioEngine::new_fake(Default::default(), Default::default());
+    let mut kit = Kit::default();
+    kit.audio = Some(Rc::new(engine));
+    let renderer = menu.renderer.take().unwrap();
+    menu.attach_headless(renderer, &mut kit);
+    assert!(menu.audio_held(), "the loader still needs UI sounds");
+    assert_eq!(menu.preview.requested, None, "Retry must not start the song preview");
+    assert_eq!(menu.screens.loader_back(ticket).unwrap(), Build::Cancel);
+    menu.loader_cancelled(&mut kit);
+    assert_eq!(menu.preview.requested, Some(launch.difficulty), "Back returns to the selected song");
+    crate::scores::import_lazer(Vec::new());
+}
+
+#[test]
+fn retry_offset_control_keeps_timed_hits_across_a_failed_opening() {
+    let fx = fixture();
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let hits = |n| crate::lazer_flow::hit_events(&vec![(1000.0, 5.0); n], &[], 5.0, 1.0);
+    let count = |m: &MenuApp| m.last_play.as_ref().map(|(_, _, events)| events.len());
+    menu.remember_attempt(&fx.md5, hits(8), true);
+    menu.remember_attempt(&fx.md5, Vec::new(), true);
+    assert_eq!(count(&menu), Some(8), "the short-play notice remains after missing every object");
+    menu.remember_attempt(&fx.md5, hits(50), true);
+    menu.remember_attempt(&fx.md5, hits(49), true);
+    assert_eq!(count(&menu), Some(50), "an existing calibration graph survives short retries");
+    menu.remember_attempt(&fx.md5, hits(55), true);
+    assert_eq!(count(&menu), Some(55));
+    menu.remember_attempt(&fx.md5, hits(3), false);
+    assert_eq!(count(&menu), Some(3), "leaving the loader publishes the latest attempt");
+    menu.remember_attempt("other", Vec::new(), true);
+    assert_eq!(count(&menu), Some(0), "another map starts without a calibration");
 }
 
 #[test]
@@ -362,6 +512,31 @@ fn esc_on_results_returns_to_song_select_and_starts_nothing() {
     frames(&mut menu, 3);
     assert_eq!(menu.screens.screen(), Shown::SongSelect);
     assert!(menu.exit.is_none(), "Esc on the results asked for {:?}", menu.exit);
+    crate::scores::import_lazer(Vec::new());
+}
+
+// lazer: SoloSongSelect.cs SoloSongSelect.OnStart, revertMods
+#[test]
+fn autoplay_shortcut_applies_only_to_the_requested_play_and_keeps_selected_mods() {
+    let fx = fixture();
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
+    menu.screens.song_select_ready().unwrap();
+    let mut selected = *menu.list.menu.options();
+    selected.hidden = true;
+    for (shortcut, auto_mod) in [(true, false), (false, false), (false, true), (false, false)] {
+        selected.auto = auto_mod;
+        menu.list.menu.set_options(selected);
+        menu.lazer_event(HostEvent::Screen(ScreenEvent::Play(0, 0, shortcut)));
+        let Some(Build::Loader(loading)) = menu.exit.take() else { panic!("expected loader") };
+        let launch = loading.launch().clone();
+        assert_eq!(launch.auto, shortcut || auto_mod);
+        assert!(launch.mods.hidden);
+        assert!(matches!(menu.screens.loader_ready(loading), Ok(Build::Start)));
+        assert_eq!(play_ends(&mut menu, &fx, crate::app::PlayEnd::Esc, &launch), Build::Menu);
+        assert_eq!(menu.list.menu.options().auto, auto_mod);
+        assert!(menu.list.menu.options().hidden);
+    }
     crate::scores::import_lazer(Vec::new());
 }
 
@@ -434,6 +609,23 @@ fn stable_main_menu_buttons_and_esc() {
     menu.stable_main_click_at(x, y);
     assert_eq!(menu.exit, Some(Build::Quit), "Exit quits");
     crate::scores::import_lazer(Vec::new());
+}
+
+// lazer: BeatmapLeaderboardWedge.cs BeatmapLeaderboardWedge.RefetchScores
+#[test]
+fn leaderboard_rows_first_appear_when_entering_song_select() {
+    let fx = fixture();
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let assets = crate::skin::asset_dir().unwrap();
+    menu.lazer_menu = Some(lazer_menu::LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
+    menu.screens.main_menu_ready().unwrap();
+    let selected = menu.list.menu.selection().unwrap();
+    menu.sync_scores();
+    assert_eq!(menu.scores_seen.0, None, "the preloaded screen cannot consume the row fade");
+    menu.enter_select();
+    menu.sync_scores();
+    assert_eq!(menu.scores_seen.0, Some(selected));
 }
 
 /// Switching the presentation Lazer -> Stable -> Lazer in Settings: Stable shows its main menu, and switching
@@ -550,6 +742,41 @@ fn the_stable_fade_begins_the_wipe_in_at_the_fade_in() {
     assert!(menu.stable_fade.is_none(), "the finished fade drops itself");
     crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
     crate::scores::import_lazer(Vec::new());
+}
+
+#[test]
+fn scripted_pointers_use_client_pixels_and_ignore_invalid_positions() {
+    let size = (1280, 720);
+    assert_eq!(script_position("0.25;0.75", size), Some(winit::dpi::PhysicalPosition::new(320.0, 540.0)));
+    for malformed in ["", "0.5", "0;bad", "NaN;1", "0;inf"] {
+        assert_eq!(script_position(malformed, size), None);
+    }
+}
+
+#[test]
+fn watch_replay_in_the_score_menu_opens_the_loader_directly() {
+    use osu_lazer::song_select::details::{DetailsEvent, LeaderboardScore, ScoreMenuAction};
+    let fx = fixture();
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
+    menu.screens.song_select_ready().unwrap();
+    let rec = crate::scores::tests::sample(&fx.md5, 1_000_000, 1, true);
+    let path = fx._dir.path().join("local.osr");
+    std::fs::write(&path, crate::replays::osr_of(&rec, &[], 14).encode().unwrap()).unwrap();
+    crate::replays::register_lazer([((fx.md5.clone(), rec.date_ms), path.clone())].into());
+    let row = LeaderboardScore {
+        id: ScoreId { md5: fx.md5.as_str().into(), date_ms: rec.date_ms },
+        rank: rec.rank, name: "Guest".into(), score: rec.score, combo: rec.max_combo,
+        accuracy: rec.accuracy, mods: rec.mods.concat(), misses: rec.miss, has_replay: true,
+    };
+    menu.lazer_event(HostEvent::Details(DetailsEvent::ScoreMenu(ScoreMenuAction::WatchReplay, row)));
+    crate::replays::register_lazer(Default::default());
+    crate::scores::import_lazer(Vec::new());
+    let Some(Build::Loader(ticket)) = menu.exit else { panic!("expected replay loader") };
+    assert_eq!(ticket.launch().replay.as_deref(), Some(path.as_path()));
+    assert_eq!(ticket.launch().rate, 1.5);
+    assert!(!ticket.launch().auto);
+    assert!(menu.flow.results.is_none());
 }
 
 /// Watching the saved replay from the results: Esc on the replay's results and Quit from its pause both land on song select.
