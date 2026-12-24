@@ -287,11 +287,11 @@ pub(crate) fn load_cached(songs: &Path, cache_dir: &Path) -> Option<Vec<FolderRe
 }
 
 /// The folder as a set; `None` when it has no osu!standard difficulty.
-pub(crate) fn to_set(songs: &Path, r: FolderRec) -> Option<BeatmapSet> {
+pub(crate) fn to_set(root: u16, r: FolderRec) -> Option<BeatmapSet> {
     if r.info.difficulties.is_empty() {
         return None;
     }
-    Some(BeatmapSet { info: r.info.into(), source: Source::Stable, files: SetFiles::Folder(songs.join(&r.name)), osu_files: r.osu_files })
+    Some(BeatmapSet { info: r.info.into(), source: Source::Stable, files: SetFiles::Folder { root, name: r.name.into_boxed_str() }, osu_files: r.osu_files })
 }
 
 /// A scanned set as the stable and imported caches store it.

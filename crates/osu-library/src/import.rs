@@ -324,7 +324,7 @@ struct ImportedRec {
 impl ImportedRec {
     /// The folder as a set; `None` when it has no osu!standard difficulty.
     fn to_set(&self, dir: &Path) -> Option<BeatmapSet> {
-        let files = SetFiles::Dir { dir: dir.to_path_buf(), names: self.names.clone() };
+        let files = SetFiles::Dir(Box::new(crate::DirFiles { dir: dir.to_path_buf(), names: self.names.clone() }));
         (!self.info.difficulties.is_empty()).then(|| BeatmapSet { info: self.info.clone(), source: Source::Imported, files, osu_files: self.osu_files.clone() })
     }
 }
@@ -374,7 +374,8 @@ pub(crate) fn scan_songs_dir_cached(songs_dir: &Path, cache_dir: Option<&Path>) 
         dirty = true;
         match scan_set_dir(dir)? {
             Some(set) => {
-                let SetFiles::Dir { names: set_names, .. } = &set.files else { unreachable!("scan_set_dir makes Dir sets") };
+                let SetFiles::Dir(d) = &set.files else { unreachable!("scan_set_dir makes Dir sets") };
+                let set_names = &d.names;
                 if let Some(st) = &stamps {
                     recs.push(ImportedRec {
                         dir_name: dir_name.clone(),
@@ -487,7 +488,7 @@ impl BeatmapSet {
     /// Only an import managed by this client has a movable backing directory.
     pub fn imported_dir(&self) -> Option<&Path> {
         match (&self.files, self.source) {
-            (SetFiles::Dir { dir, .. }, Source::Imported) => Some(dir),
+            (SetFiles::Dir(d), Source::Imported) => Some(&d.dir),
             _ => None,
         }
     }
@@ -527,7 +528,7 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
     }
     info.difficulties = rows.into();
     let osu_files = kept.into_iter().collect();
-    Ok(Some(BeatmapSet { info: info.into(), source: Source::Imported, files: SetFiles::Dir { dir: dir.to_path_buf(), names }, osu_files }))
+    Ok(Some(BeatmapSet { info: info.into(), source: Source::Imported, files: SetFiles::Dir(Box::new(crate::DirFiles { dir: dir.to_path_buf(), names })), osu_files }))
 }
 
 #[cfg(test)]

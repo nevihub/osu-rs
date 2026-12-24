@@ -112,13 +112,19 @@ pub(crate) fn distinct_unicode(unicode: String, plain: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DirFiles {
+    pub(crate) dir: PathBuf,
+    pub(crate) names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SetFiles {
     /// (file name in set, sha256), in the index's order
     Lazer(LazerFiles),
     /// Folder under the songs dir, and the names (relative, `/` separated) of its files.
-    Dir { dir: PathBuf, names: Vec<String> },
-    /// A stable set folder, read in place (files are looked up in the folder when asked for).
-    Folder(PathBuf),
+    Dir(Box<DirFiles>),
+    /// A stable set folder under `Library::stable_roots[root]`, read in place (files are looked up when asked for).
+    Folder { root: u16, name: Box<str> },
 }
 
 /// The (file name, sha256) pairs of a lazer set in one allocation: `name\0hash\0name\0hash\0`. A set has a dozen
@@ -166,6 +172,8 @@ const THEMED_EXTRA: usize = 4;
 pub struct Library {
     lazer_root: Option<PathBuf>,
     songs_dir: PathBuf,
+    /// Root `Songs` folders for [`SetFiles::Folder`] sets (deduplicated once per installation instead of per set).
+    stable_roots: Vec<PathBuf>,
     sets: Vec<BeatmapSet>,
     /// lazer's `Protected` sets (the intro's themed tracks): not in [`Library::sets`], addressed by [`Library::themed_difficulty`].
     themed: Vec<ThemedSet>,
@@ -293,7 +301,8 @@ impl Library {
         import::sweep_stale_import_dirs(songs_dir);
         sets.extend(import::scan_songs_dir_cached(songs_dir, cache_dir)?);
         trace_lap("library: own songs scan", &mut trace_t);
-        let stable_sets = stable.map_or(0, |(songs, recs)| Self::merge_stable(&mut sets, songs, recs));
+        let mut stable_roots = Vec::new();
+        let stable_sets = stable.map_or(0, |(songs, recs)| Self::merge_stable(&mut sets, &mut stable_roots, songs, recs));
         trace_lap("library: stable sets merged", &mut trace_t);
         if let Some(ratings) = ratings {
             stars::fill(&mut sets, &ratings);
@@ -303,6 +312,7 @@ impl Library {
             stable_sets,
             lazer_root,
             songs_dir: songs_dir.to_path_buf(),
+            stable_roots,
             sets,
             themed,
             themed_extra: Default::default(),
@@ -343,9 +353,13 @@ impl Library {
         Ok(parts)
     }
 
-    fn merge_stable(sets: &mut Vec<BeatmapSet>, songs: &Path, recs: Option<Vec<stable::FolderRec>>) -> usize {
+    fn merge_stable(sets: &mut Vec<BeatmapSet>, roots: &mut Vec<PathBuf>, songs: &Path, recs: Option<Vec<stable::FolderRec>>) -> usize {
         let mut stable_sets = 0;
         if let Some(recs) = recs {
+            let root = roots.iter().position(|r| r == songs).unwrap_or_else(|| {
+                roots.push(songs.to_path_buf());
+                roots.len() - 1
+            }) as u16;
             // Dedupe by the parsed md5: cloning every lazer md5 string here cost tens of ms of the start.
             // A difficulty without an md5 (or with one that is not 32 hex digits) is always kept, as before.
             let mut seen: std::collections::HashSet<[u8; 16]> = sets
@@ -355,7 +369,7 @@ impl Library {
                 .collect();
             for mut r in recs {
                 r.retain(|d| d.md5.as_ref().and_then(Md5::key).is_none_or(|k| seen.insert(k)));
-                if let Some(set) = stable::to_set(songs, r) {
+                if let Some(set) = stable::to_set(root, r) {
                     sets.push(set);
                     stable_sets += 1;
                 }
@@ -368,7 +382,7 @@ impl Library {
     /// Add another installation before exposing the library to song select.
     pub fn add_stable_cache(&mut self, songs: &Path, dir: &Path, ratings: &Path) {
         let start = self.sets.len();
-        let added = Self::merge_stable(&mut self.sets, songs, stable::load_cached(songs, dir));
+        let added = Self::merge_stable(&mut self.sets, &mut self.stable_roots, songs, stable::load_cached(songs, dir));
         if added != 0 {
             self.stable_sets += added;
             self.haystacks.take();
@@ -417,8 +431,8 @@ impl Library {
     /// goes to a new folder (`name (2)`) and never replaces the existing one.
     pub fn import_osz(&mut self, osz: &Path) -> Result<SetId, LibraryError> {
         let set = import::import_osz(&self.songs_dir, osz)?;
-        let SetFiles::Dir { dir, .. } = &set.files else { unreachable!("import produces folder sets") };
-        let existing = self.sets.iter().position(|s| matches!(&s.files, SetFiles::Dir { dir: d, .. } if d == dir));
+        let SetFiles::Dir(dir) = &set.files else { unreachable!("import produces folder sets") };
+        let existing = self.sets.iter().position(|s| matches!(&s.files, SetFiles::Dir(d) if d.dir == dir.dir));
         let id = if let Some(i) = existing {
             self.sets[i] = set;
             i
@@ -462,7 +476,10 @@ impl Library {
             Some((DifficultyRef { set: SetId(set), index }, entry))
         });
         matches.min_by_key(|(_, entry)| match (&old_set.files, &entry.files) {
-            (SetFiles::Dir { dir: a, .. }, SetFiles::Dir { dir: b, .. }) | (SetFiles::Folder(a), SetFiles::Folder(b)) => a != b,
+            (SetFiles::Dir(a), SetFiles::Dir(b)) => a.dir != b.dir,
+            (SetFiles::Folder { root: ra, name: a }, SetFiles::Folder { root: rb, name: b }) => {
+                old.stable_roots.get(usize::from(*ra)) != self.stable_roots.get(usize::from(*rb)) || a != b
+            }
             _ => true,
         }).map(|(id, _)| id)
     }
@@ -540,11 +557,16 @@ impl Library {
         self.osu_file(set, set.osu_files.iter().nth(d.index).ok_or(LibraryError::BadId)?)
     }
 
+    fn stable_dir(&self, root: u16, name: &str) -> Result<PathBuf, LibraryError> {
+        Ok(self.stable_roots.get(usize::from(root)).ok_or(LibraryError::BadId)?.join(name))
+    }
+
     /// Where `file`, one of the set's [`OsuFiles`], is.
     pub(crate) fn osu_file(&self, set: &BeatmapSet, file: &str) -> Result<PathBuf, LibraryError> {
         match &set.files {
             SetFiles::Lazer(_) => lazer::hash_path(self.lazer_root.as_deref().ok_or(LibraryError::BadId)?, file),
-            SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => Ok(dir.join(file)),
+            SetFiles::Dir(d) => Ok(d.dir.join(file)),
+            SetFiles::Folder { root, name } => Ok(self.stable_dir(*root, name)?.join(file)),
         }
     }
 
@@ -564,10 +586,10 @@ impl Library {
                     .ok_or_else(missing)?;
                 self.read_lazer_hash(hash)
             }
-            SetFiles::Folder(dir) => read_in_folder(dir, name),
-            SetFiles::Dir { dir, names } => {
-                let rel = names.iter().find(|n| norm_name(n) == want).ok_or_else(missing)?;
-                read_path(&dir.join(rel))
+            SetFiles::Folder { root, name: folder } => read_in_folder(&self.stable_dir(*root, folder)?, name),
+            SetFiles::Dir(d) => {
+                let rel = d.names.iter().find(|n| norm_name(n) == want).ok_or_else(missing)?;
+                read_path(&d.dir.join(rel))
             }
         }
     }
@@ -578,8 +600,9 @@ impl Library {
         let s = self.sets.get(set.0).ok_or(LibraryError::BadId)?;
         Ok(match &s.files {
             SetFiles::Lazer(map) => map.iter().map(|(k, _)| k.to_string()).collect(),
-            SetFiles::Dir { names, .. } => names.clone(),
-            SetFiles::Folder(dir) => {
+            SetFiles::Dir(d) => d.names.clone(),
+            SetFiles::Folder { root, name } => {
+                let dir = self.stable_dir(*root, name)?;
                 fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
                     let Ok(rd) = std::fs::read_dir(dir) else { return };
                     for e in rd.flatten() {
@@ -592,7 +615,7 @@ impl Library {
                     }
                 }
                 let mut out = Vec::new();
-                walk(dir, "", &mut out);
+                walk(&dir, "", &mut out);
                 out
             }
         })

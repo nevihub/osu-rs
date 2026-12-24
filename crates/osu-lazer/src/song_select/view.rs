@@ -380,8 +380,15 @@ impl CarouselView {
                 Kinded::Beatmap(_) | Kinded::Group(_) => {}
             }
         }
-        for p in &mut self.pools.set { p.background.release_picture(tree); }
-        for p in &mut self.pools.standalone { p.background.release_picture(tree); }
+        self.clear_pools(tree);
+    }
+
+    /// Disposes all detached pooled panels so their UI subtrees leave memory during play; live panels stay intact.
+    pub fn clear_pools(&mut self, tree: &mut Tree) {
+        for p in self.pools.set.drain(..) { self.circulars.forget_subtree(tree, p.core.root); tree.dispose(p.core.root); }
+        for p in self.pools.beatmap.drain(..) { self.circulars.forget_subtree(tree, p.core.root); tree.dispose(p.core.root); }
+        for p in self.pools.standalone.drain(..) { self.circulars.forget_subtree(tree, p.core.root); tree.dispose(p.core.root); }
+        for p in self.pools.group.drain(..) { self.circulars.forget_subtree(tree, p.core.root); tree.dispose(p.core.root); }
     }
 
     /// `Carousel.Activate(item)` was called for `item`: the panel (when it has one) flashes (`Panel.Activated`).
