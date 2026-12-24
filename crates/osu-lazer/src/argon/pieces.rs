@@ -156,7 +156,7 @@ impl FlashPiece {
             colour,
             hollow: false,
         };
-        if tree.node(self.node).edge_effect != effect {
+        if tree.node(self.node).edge_effect() != effect {
             tree.set_edge_effect(self.node, effect);
         }
     }

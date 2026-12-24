@@ -77,7 +77,7 @@ impl Tree {
             always_present: n.always_present,
             blending: n.blending,
             lifetime: (n.lifetime_start, n.lifetime_end),
-            edge_effect: n.edge_effect,
+            edge_effect: n.edge_effect(),
             corner_radius: n.corner_radius,
             text: n.text.as_ref().map(|t| t.text.clone()),
             circular: n.circular.map(|c| (c.progress, c.inner_radius)),

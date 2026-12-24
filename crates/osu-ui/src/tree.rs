@@ -924,15 +924,19 @@ impl Tree {
         self.inv_geo(id);
     }
     pub fn set_border_colour(&mut self, id: NodeId, c: ColourInfo) {
-        self.n(id).border_colour = c;
+        let n = self.n(id);
+        if n.mask_style.is_none() && c == ColourInfo::from_color4(Color4::BLACK) {
+            return;
+        }
+        n.mask_style.get_or_insert_with(Box::default).border_colour = c;
         self.inv_geo(id);
     }
     pub fn set_edge_effect(&mut self, id: NodeId, e: EdgeEffect) {
         // CompositeDrawable.EdgeEffect: `if (edgeEffect.Equals(value)) return;`
-        if self.nodes[id.0 as usize].edge_effect == e {
+        if self.nodes[id.0 as usize].edge_effect() == e {
             return;
         }
-        self.n(id).edge_effect = e;
+        self.n(id).mask_style.get_or_insert_with(Box::default).edge_effect = e;
         self.sync_cflags(id);
         self.inv_geo(id);
     }
@@ -1502,8 +1506,8 @@ impl Tree {
             Member::RelativeChildOffset => Value::V2(n.relative_child_offset),
             // SpriteText.Spacing lives in the text state, FillFlowContainer.Spacing on the node
             Member::Spacing => Value::V2(n.text.as_deref().map_or(n.spacing, |t| t.spacing)),
-            Member::BorderColour => Value::Colour(n.border_colour),
-            Member::EdgeEffect => Value::EdgeEffect(n.edge_effect),
+            Member::BorderColour => Value::Colour(n.border_colour()),
+            Member::EdgeEffect => Value::EdgeEffect(n.edge_effect()),
             Member::BorderThickness => Value::F32(n.border_thickness),
             // CompositeDrawable.baseSize: `new Vector2(base.Width, base.Height)`
             Member::BaseSize => Value::V2(n.size),

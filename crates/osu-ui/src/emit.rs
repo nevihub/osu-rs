@@ -467,13 +467,13 @@ pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
 /// mask. Panics as the framework does when an edge effect or a border is set without masking.
 pub(crate) fn composite_masking(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo) -> Option<CompositeMasking> {
     let n = tree.node(id);
+    let e = n.edge_effect();
     if !n.masking {
-        assert!(!(n.border_thickness != 0.0 || n.edge_effect.kind != EdgeEffectType::None), "Can not have border effects/edge effects if masking is disabled. ({:?} {:?} {:?} {} {:?})", n.name, n.type_name, id, n.border_thickness, n.edge_effect.kind);
+        assert!(!(n.border_thickness != 0.0 || e.kind != EdgeEffectType::None), "Can not have border effects/edge effects if masking is disabled. ({:?} {:?} {:?} {} {:?})", n.name, n.type_name, id, n.border_thickness, e.kind);
         return None;
     }
     let ds = tree.draw_size(id);
     let rect = RectF::new(0.0, 0.0, ds.x, ds.y);
-    let e = &n.edge_effect;
     Some(CompositeMasking {
         draw_rectangle: [rect.x, rect.y, rect.w, rect.h],
         matrix: di.matrix.r,
@@ -482,7 +482,7 @@ pub(crate) fn composite_masking(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &Dra
         corner_radius: n.corner_radius,
         corner_exponent: n.corner_exponent,
         border_thickness: n.border_thickness,
-        border_colour: corners(&n.border_colour),
+        border_colour: corners(&n.border_colour()),
         masking_smoothness: n.masking_smoothness,
         edge_effect: osu_render::EdgeEffect {
             kind: match e.kind {

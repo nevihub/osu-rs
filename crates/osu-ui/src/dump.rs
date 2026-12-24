@@ -227,11 +227,11 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
                 s.push_str(",\"border_thickness\":");
                 fv(s, n.border_thickness);
                 s.push_str(",\"border_colour\":");
-                colour(s, &n.border_colour);
+                colour(s, &n.border_colour());
             }
         }
-        if n.edge_effect.kind != EdgeEffectType::None {
-            let e = &n.edge_effect;
+        let e = n.edge_effect();
+        if e.kind != EdgeEffectType::None {
             let _ = write!(s, ",\"edge_effect\":{{\"type\":\"{}\",\"radius\":", if e.kind == EdgeEffectType::Shadow { "Shadow" } else { "Glow" });
             fv(s, e.radius);
             s.push_str(",\"roundness\":");

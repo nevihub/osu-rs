@@ -367,7 +367,7 @@ impl PanelCore {
 
     fn apply_edge_tween(&mut self, tree: &mut Tree, now: f64) {
         let Some(t) = self.edge_tween else { return };
-        let mut effect = tree.node(self.top_level).edge_effect;
+        let mut effect = tree.node(self.top_level).edge_effect();
         if now >= t.start + t.duration {
             effect.colour = t.to;
             self.edge_tween = None;

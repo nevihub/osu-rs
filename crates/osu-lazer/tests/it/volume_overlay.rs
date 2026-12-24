@@ -150,7 +150,7 @@ fn the_mute_buttons_ring_eases_to_pink_and_back() {
     r.ov.adjust(VolumeAction::IncreaseVolume, 1.0, false, r.t);
     r.run(300.0);
     let ring = r.ov.mute_border();
-    let green = |r: &Rig| r.tree.node(ring).border_colour.tl.0.g;
+    let green = |r: &Rig| r.tree.node(ring).border_colour().tl.0.g;
     let (grey, pink) = (green(&r), osu_lazer::colour::from_hex("ff99cc").g);
     let at = r.tree.screen_space_draw_quad(ring).aabb_float();
     for (pointer, from, to) in [(v2(at.x + at.w / 2.0, at.y + at.h / 2.0), grey, pink), (v2(1000.0, 500.0), pink, grey)] {

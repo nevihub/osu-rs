@@ -129,6 +129,19 @@ impl Default for EdgeEffect {
     }
 }
 
+/// Rarely-set masking border colour and edge effect, boxed out of [`Node`] (-96 bytes per node).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MaskStyle {
+    pub border_colour: ColourInfo,
+    pub edge_effect: EdgeEffect,
+}
+
+impl Default for MaskStyle {
+    fn default() -> Self {
+        MaskStyle { border_colour: ColourInfo::from_color4(Color4::BLACK), edge_effect: EdgeEffect::default() }
+    }
+}
+
 /// framework: osu.Framework/Graphics/Containers/BufferedContainer.cs (`BlurSigma`, `GrayscaleStrength`)
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Buffered {
@@ -419,8 +432,7 @@ pub struct Node {
     pub bounds_of_first_child: bool,
     pub corner_exponent: f32,
     pub border_thickness: f32,
-    pub border_colour: ColourInfo,
-    pub edge_effect: EdgeEffect,
+    pub mask_style: Option<Box<MaskStyle>>,
     /// `IHasTooltip.TooltipText` / `IHasCustomTooltip.TooltipContent`: what the tooltip container shows while the node is hovered.
     pub tooltip: Option<crate::tooltip::TooltipProvider>,
     /// A `BufferedContainer`'s `BlurSigma` and `GrayscaleStrength` (`None` on every other container). It is a container as far as the
@@ -490,6 +502,14 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn border_colour(&self) -> ColourInfo {
+        self.mask_style.as_ref().map_or_else(|| ColourInfo::from_color4(Color4::BLACK), |m| m.border_colour)
+    }
+
+    pub fn edge_effect(&self) -> EdgeEffect {
+        self.mask_style.as_ref().map_or_else(EdgeEffect::default, |m| m.edge_effect)
+    }
+
     pub(crate) fn new(kind: Kind) -> Node {
         Node {
             input_birth: 0,
@@ -546,8 +566,7 @@ impl Node {
             bounds_of_first_child: false,
             corner_exponent: 2.0,
             border_thickness: 0.0,
-            border_colour: ColourInfo::from_color4(Color4::BLACK),
-            edge_effect: EdgeEffect::default(),
+            mask_style: None,
             tooltip: None,
             buffered: None,
             direction: FillDirection::Full,

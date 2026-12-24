@@ -935,12 +935,12 @@ impl Tree {
             Op::BorderThicknessTo { thickness, duration, easing } => self.transform_to(node, Member::BorderThickness, Value::F32(thickness), duration, easing),
             // framework: CompositeDrawable.FadeEdgeEffectTo / TransformableExtensions.FadeEdgeEffectTo read the current EdgeEffect
             Op::FadeEdgeEffectTo { alpha, duration, easing } => {
-                let mut e = self.nodes[node.0 as usize].edge_effect;
+                let mut e = self.nodes[node.0 as usize].edge_effect();
                 e.colour.a = alpha;
                 self.transform_to(node, Member::EdgeEffect, Value::EdgeEffect(e), duration, easing)
             }
             Op::FadeEdgeEffectColourTo { colour, duration, easing } => {
-                let mut e = self.nodes[node.0 as usize].edge_effect;
+                let mut e = self.nodes[node.0 as usize].edge_effect();
                 e.colour = colour;
                 self.transform_to(node, Member::EdgeEffect, Value::EdgeEffect(e), duration, easing)
             }
