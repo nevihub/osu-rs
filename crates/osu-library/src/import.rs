@@ -429,7 +429,7 @@ fn encode_imported(songs_dir: &Path, recs: &[ImportedRec]) -> Vec<u8> {
 }
 
 fn decode_imported(b: &[u8], songs_dir: &Path) -> Option<Vec<ImportedRec>> {
-    let mut i = In { b: checked_body(b, IMPORTED_END)?, at: 0 };
+    let mut i = In::new(checked_body(b, IMPORTED_END)?);
     if i.take(8)? != IMPORTED_MAGIC || i.u32()? != IMPORTED_VERSION || Path::new(&i.str()?) != songs_dir {
         return None;
     }

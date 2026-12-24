@@ -183,7 +183,7 @@ pub(crate) fn decode_diffs(i: &mut In<'_>, full: bool) -> Option<(Arc<[Difficult
 
 fn decode_diff(i: &mut In<'_>, full: bool, audio: &mut Text, background: &mut Text) -> Option<Difficulty> {
     Some(Difficulty {
-        name: i.text()?,
+        name: i.shared(&Text::default())?,
         audio_file: i.text_after(audio)?,
         background_file: i.text_after(background)?,
         length_ms: i.f64()?,
@@ -298,9 +298,16 @@ pub(crate) fn write(dir: &Path, index: &Path, stamp: Stamp, l: &Loaded) -> bool 
 pub(crate) struct In<'a> {
     pub(crate) b: &'a [u8],
     pub(crate) at: usize,
+    /// Texts read lately with their hashes, by hash (see [`Self::shared`]).
+    seen: Vec<(u64, Text)>,
 }
+/// Slots of [`In::seen`]: few enough to stay in the processor's cache (65,536 made a start-up 20 ms slower).
+const SEEN: usize = 1 << 12;
 
 impl<'a> In<'a> {
+    pub(crate) fn new(b: &'a [u8]) -> Self {
+        Self { b, at: 0, seen: Vec::new() }
+    }
     pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let end = self.at.checked_add(n)?;
         let s = self.b.get(self.at..end)?;
@@ -333,20 +340,36 @@ impl<'a> In<'a> {
         let n = self.u32()? as usize;
         Some(std::str::from_utf8(self.take(n)?).ok()?.into())
     }
-    /// [`Self::text`], sharing `last` when it is the same again.
-    fn text_after(&mut self, last: &mut Text) -> Option<Text> {
-        let n = self.u32()? as usize;
-        let text = std::str::from_utf8(self.take(n)?).ok()?;
-        if *last != *text {
-            *last = text.into();
+    /// [`Self::text`], kept once: a library names the same artists, mappers, files and difficulties over and over, `last` first of
+    /// all. A text whose slot another one took since is only kept twice.
+    fn shared(&mut self, last: &Text) -> Option<Text> {
+        let text: &str = self.text()?;
+        let n = text.len();
+        if **last == *text {
+            return Some(last.clone());
         }
+        if self.seen.is_empty() {
+            self.seen.resize(SEEN, (0, Text::default()));
+        }
+        // (its length and both ends: hashing all of it would cost more than the sharing saves)
+        let end = |bytes: &[u8]| bytes.iter().fold(n as u64, |h, &x| h << 8 | u64::from(x));
+        let hash = (end(&text.as_bytes()[..n.min(8)]) ^ end(&text.as_bytes()[n.saturating_sub(8)..]).rotate_left(29)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        let slot = &mut self.seen[(hash >> 32) as usize % SEEN];
+        if slot.0 != hash || *slot.1 != *text {
+            *slot = (hash, text.into());
+        }
+        Some(slot.1.clone())
+    }
+    /// [`Self::shared`] with the text of the row before.
+    fn text_after(&mut self, last: &mut Text) -> Option<Text> {
+        *last = self.shared(last)?;
         Some(last.clone())
     }
     /// Reads `N` strings back to back (the run [`Out::strs`] wrote), in the order written.
     pub(crate) fn strs<const N: usize>(&mut self) -> Option<[Text; N]> {
         let mut out: [Text; N] = std::array::from_fn(|_| Text::default());
-        for slot in &mut out {
-            *slot = self.text()?;
+        for k in 0..N {
+            out[k] = self.shared(&out[k.saturating_sub(1)])?;
         }
         Some(out)
     }
@@ -392,7 +415,7 @@ fn decode_set(i: &mut In<'_>) -> Option<BeatmapSet> {
 
 fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
     let b = checked_body(b, END)?;
-    let mut i = In { b, at: 0 };
+    let mut i = In::new(b);
     if i.take(8)? != MAGIC || i.u32()? != VERSION {
         return None;
     }

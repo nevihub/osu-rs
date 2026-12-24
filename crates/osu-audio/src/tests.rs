@@ -737,7 +737,7 @@
         let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(0));
         engine.load_music(sine_wav(44_100, 440.0, 30)).expect("preview loads");
         engine.play();
-        let music = engine.decode_music_streaming(sine_wav(44_100, 880.0, 20), 5_000.0).expect("streamed decode");
+        let music = AudioEngine::decode_music_streaming(sine_wav(44_100, 880.0, 20), true, 5_000.0).expect("streamed decode");
         assert!(music.duration_ms() > 0.0, "a length is decoded, got {}", music.duration_ms());
         // Decoding alone changed nothing: the preview is still the music on the engine, still playing.
         assert!(engine.is_playing(), "the preview keeps playing");

@@ -66,6 +66,11 @@ fn lead_in_for(first: Option<(f64, f64)>, audio_lead_in: f64, storyboard_start: 
     time
 }
 
+/// [`lead_in_for`] of a map.
+pub(crate) fn lead_in_of(map: &PlayableBeatmap) -> f64 {
+    lead_in_for(map.objects.first().map(|o| (o.start_time, o.time_preempt)), map.metadata.audio_lead_in, map.metadata.storyboard_start)
+}
+
 struct StackedPath {
     points: Box<[[f32; 2]]>,
     cum: Box<[f64]>,
@@ -270,7 +275,7 @@ impl Playfield {
     /// through `MasterGameplayClockContainer.findEarliestStartTime` (never later than map time 0, and earlier when the
     /// map's `AudioLeadIn` asks for it).
     pub fn lead_in_ms(&self) -> f64 {
-        lead_in_for(self.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.map.metadata.audio_lead_in, self.map.metadata.storyboard_start)
+        lead_in_of(&self.map)
     }
 
     /// Time of the last thing that ends, in ms.

@@ -2,21 +2,131 @@
 
 use super::*;
 
+/// The half of [`new_play`] that needs neither the window nor the sound engine: all its reading and decoding. Behind the player
+/// loader a worker makes it, so the loader keeps drawing.
+pub(crate) struct Ahead {
+    pub(crate) args: Args,
+    osu_bytes: Vec<u8>,
+    title: String,
+    difficulty: String,
+    set_id: Option<u64>,
+    creator: String,
+    background: Option<Vec<u8>>,
+    settings: AudioSettings,
+    play_mode: PlayMode,
+    section: SectionLoop,
+    map: Arc<PlayableBeatmap>,
+    lead_in: f64,
+    offset_store: OffsetStore,
+    md5: String,
+    replay: Option<Replay>,
+    offsets: Offsets,
+    platform_offset_ms: f64,
+    first: f64,
+    audio_first: f64,
+    music: osu_audio::DecodedMusic,
+    music_load_started: Instant,
+    map_skin: Option<Arc<crate::legacy::beatmap::MapSkin>>,
+    map_fail_sound: Vec<(String, Vec<u8>)>,
+    plan: Option<Arc<SoundPlan>>,
+    /// The beatmap toggles it was made with, for the loader's `Start` rebuild check (see `App::built_skins`).
+    built: (bool, bool, bool),
+}
+
+impl Ahead {
+    // lazer: PlayerLoader.prepareNewPlayer (`LoadTask = LoadComponentAsync(CurrentPlayer, ...)`: Player.load runs on a load thread).
+    pub(crate) fn read(args: Args, loaded: Loaded, from_menu: bool) -> Result<Ahead, String> {
+        let started = Instant::now();
+        let Loaded { map, osu_bytes, title, audio, set_files, set_names, creator, difficulty, set_id, background } = loaded;
+        let loaded_audio = audio.ok_or("no audio loaded")?;
+        // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
+        let settings = {
+            let own = crate::settings::current();
+            let s = AudioSettings::load().with_overrides(own.positional, own.beatmap_hitsounds, own.first_combo_break).with_volumes(args.volume, args.music_volume, args.effects_volume).with_hitsound(args.hitsound_volume);
+            if args.mute { s.muted() } else { s }
+        };
+        let built = (crate::settings::beatmap_skins(), crate::settings::beatmap_colours(), settings.beatmap_hitsounds);
+        let map = Arc::new(map);
+        let mut play_mode = PlayMode::new(Arc::clone(&map));
+        let section = SectionLoop::from_args(&args);
+        // The rate played is the mods' rate: the one the score multiplier and the labels read too.
+        let rate = args.mods.rate.clamp(MIN_RATE, MAX_RATE);
+        let lead_in = crate::playfield::lead_in_of(&map);
+        let (lazer_offsets, why_none) = LazerOffsets::load_cached();
+        if let Some(why) = why_none {
+            crate::say!("offsets: none from lazer ({why})");
+        }
+        let offset_store = OffsetStore::open(OffsetStore::default_path());
+        let md5 = osu_core::golden::md5_hex(&osu_bytes);
+        let replay = match &args.replay {
+            _ if args.auto => Some(crate::autoplay::replay(&map)),
+            Some(p) => Some(load_replay_checked(p, &map, from_menu.then_some(md5.as_str()))?),
+            None => None,
+        };
+        let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
+        // lazer: FramedBeatmapClock adds the set's online offset (negated) to the platform and global ones
+        let platform_offset_ms = lazer_offsets.platform_clock_offset() + lazer_offsets.online_clock_offset(&md5);
+        let tempo_ms = offsets::tempo_offset_ms(rate, args.extras.speed_mode(rate) == SpeedMode::PreservePitch);
+        let offsets = Offsets { fixed_ms: platform_offset_ms + global_ms + tempo_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
+        crate::say!(
+            "offsets: platform and online {:+.1} ms and global {:+.1} ms and tempo {tempo_ms:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
+            platform_offset_ms,
+            global_ms,
+            offsets.beatmap_ms,
+            offsets.extra_ms,
+            offsets.total(rate)
+        );
+        let first = args.start_at.or_else(|| section.a().map(|a| section.target(a, lead_in))).map_or_else(|| crate::play_keys::restart_start_time(map.objects.first().map(|o| (o.start_time, o.time_preempt)), lead_in, args.quick_restart), |t| t.max(lead_in));
+        let audio_first = offsets.audio_time(first, rate);
+        // The track is decoded from where the play starts: the first seconds are there when this returns, the rest is
+        // decoded behind them on a worker (a seek to a part not decoded yet waits for it, see `App::audio_seek`).
+        let music_load_started = Instant::now();
+        // lazer: WorkingBeatmap.cs WorkingBeatmap.LoadTrack: a map with no usable audio file plays on a
+        // virtual (silent) track of its length, decoded here as what it is: no samples, the right length.
+        let music = match loaded_audio {
+            LoadedAudio::File(bytes) => AudioEngine::decode_music_streaming(bytes, osu_audio::AudioConfig::default().gapless, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?,
+            LoadedAudio::Virtual(length_ms) => AudioEngine::decode_virtual_music(length_ms, 0.0, None),
+        };
+        crate::diag::load_stage("music_head_ms", music_load_started.elapsed().as_secs_f64() * 1000.0);
+        crate::say!(
+            "music: streamed load from {:.1} s, head ready in {:.1} ms ({}; length {}{:.1} s)",
+            audio_first.max(0.0) / 1000.0,
+            music_load_started.elapsed().as_secs_f64() * 1000.0,
+            if music.is_complete() { "complete" } else { "rest decoding" },
+            if music.is_complete() { "" } else { "about " },
+            music.duration_ms() / 1000.0
+        );
+        let map_skin = set_files.as_deref().and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &osu_bytes, &set_names, read)).map(Arc::new);
+        let map_fail_sound = match set_files.as_deref() {
+            Some(read) if settings.beatmap_hitsounds => crate::sounds::map_fail_sound_files(read),
+            _ => Vec::new(),
+        };
+        if let Some(m) = &map_skin {
+            crate::say!("map skin: {} pictures of the map's own (skins {}, colours {})", m.pictures(), if m.skins { "on" } else { "off" }, if m.colours { "on" } else { "off" });
+        }
+        let plan = if args.no_hitsounds {
+            None
+        } else {
+            let started = Instant::now();
+            let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings.unscaled_samples(), &osu_bytes, set_files.as_deref(), map_skin.as_deref().is_some_and(|m| m.classic))?);
+            crate::say!("hit sounds: looked up in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+            play_mode = play_mode.with_sounds(Arc::clone(&plan));
+            Some(plan)
+        };
+        crate::diag::load_stage("read_ms", started.elapsed().as_secs_f64() * 1000.0);
+        Ok(Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, play_mode, section, map, lead_in, offset_store, md5, replay, offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, map_fail_sound, plan, built })
+    }
+}
+
 /// Makes a play ready to attach to the window. With `from_menu` the end of the map also ends the play (see [`PlayEnd`]).
 /// The sound engine, the skin's hit sounds and the raw input thread come from `kit` (they live for the whole run).
 /// With `defer_music` (the player loader prepared this play) the engine is left exactly as the menu left it:
 /// the preview keeps playing under the loader's filters and the play's music, rate, pitch mode and exclusive
 /// switch wait for [`App::attach`], when the loader suspends.
 /// lazer: PlayerLoader.cs prepareNewPlayer (loads the player beside the still-playing preview track), OnSuspending.
-pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, from_menu: bool, kit: &mut Kit, defer_music: bool) -> Result<Box<App>, String> {
+pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool, kit: &mut Kit, defer_music: bool) -> Result<Box<App>, String> {
     let started = Instant::now();
-    let loaded_audio = loaded.audio.ok_or("no audio loaded")?;
-    // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
-    let settings = {
-        let own = crate::settings::current();
-        let s = AudioSettings::load().with_overrides(own.positional, own.beatmap_hitsounds, own.first_combo_break).with_volumes(args.volume, args.music_volume, args.effects_volume).with_hitsound(args.hitsound_volume);
-        if args.mute { s.muted() } else { s }
-    };
+    let Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, mut play_mode, section, map, lead_in, offset_store, md5, mut replay, mut offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, map_fail_sound, plan, built: (built_skins, built_colours, built_hitsounds) } = ahead;
     // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
     // Behind the loader none of that may touch the engine yet (reset pauses it): it all happens at attach.
     let audio = kit.engine(&args)?;
@@ -37,72 +147,17 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     // Watch mode is a perfect play through the real judge: the same score, health and sounds as a flawless player.
     let play = true;
-    let map = Arc::new(loaded.map);
-    let mut play_mode = PlayMode::new(Arc::clone(&map));
-    let section = SectionLoop::from_args(&args);
-    let pf = Playfield::new(Arc::clone(&map));
-    // The rate played is the mods' rate: the one the score multiplier and the labels read too.
     let rate = args.mods.rate.clamp(MIN_RATE, MAX_RATE);
-    let lead_in = pf.lead_in_ms();
-    let (lazer_offsets, why_none) = LazerOffsets::load_cached();
-    if let Some(why) = why_none {
-        crate::say!("offsets: none from lazer ({why})");
-    }
-    let offset_store = OffsetStore::open(OffsetStore::default_path());
-    let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
-    let mut replay = match &args.replay {
-        _ if args.auto => Some(crate::autoplay::replay(&map)),
-        Some(p) => Some(load_replay_checked(p, &map, from_menu.then_some(md5.as_str()))?),
-        None => None,
-    };
-    let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
-    // lazer: FramedBeatmapClock adds the set's online offset (negated) to the platform and global ones
-    let platform_offset_ms = lazer_offsets.platform_clock_offset() + lazer_offsets.online_clock_offset(&md5);
-    let tempo_ms = offsets::tempo_offset_ms(rate, args.extras.speed_mode(rate) == SpeedMode::PreservePitch);
-    let mut offsets = Offsets { fixed_ms: platform_offset_ms + global_ms + tempo_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
-    crate::say!(
-        "offsets: platform and online {:+.1} ms and global {:+.1} ms and tempo {tempo_ms:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
-        platform_offset_ms,
-        global_ms,
-        offsets.beatmap_ms,
-        offsets.extra_ms,
-        offsets.total(rate)
-    );
-    let first = args.start_at.or_else(|| section.a().map(|a| section.target(a, lead_in))).map_or_else(|| crate::play_keys::restart_start_time(pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), lead_in, args.quick_restart), |t| t.max(lead_in));
-    let audio_first = offsets.audio_time(first, rate);
-    // The track is decoded from where the play starts: the first seconds are there when this returns, the rest is
-    // decoded behind them on a worker (a seek to a part not decoded yet waits for it, see `App::audio_seek`).
-    // Behind the loader the decode stays off the engine (the preview keeps playing); attach installs it.
-    let music_load_started = Instant::now();
-    let mut pending_music: Option<PendingMusic> = None;
-    let (music_complete, music_ms) = if defer_music {
-        // lazer: WorkingBeatmap.cs WorkingBeatmap.LoadTrack: a map with no usable audio file plays on a
-        // virtual (silent) track of its length, decoded here as what it is: no samples, the right length.
-        let music = match loaded_audio {
-            LoadedAudio::File(bytes) => audio.decode_music_streaming(bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?,
-            LoadedAudio::Virtual(length_ms) => AudioEngine::decode_virtual_music(length_ms, 0.0, None),
-        };
-        let (complete, duration_ms) = (music.is_complete(), music.duration_ms());
+    let pf = Playfield::new(map);
+    let (music_complete, music_ms) = (music.is_complete(), music.duration_ms());
+    let pending_music = if defer_music {
         // The first seek keeps a negative lead-in: the play starts before the song, like the path without the loader.
         // lazer: MasterGameplayClockContainer.findEarliestStartTime (the start is min(0, GameplayStartTime)).
-        pending_music = Some(PendingMusic { music, audio_first, rate, mode: args.extras.speed_mode(rate), switch_exclusive });
-        (complete, duration_ms)
+        Some(PendingMusic { music, audio_first, rate, mode: args.extras.speed_mode(rate), switch_exclusive })
     } else {
-        let info = match loaded_audio {
-            LoadedAudio::File(bytes) => audio.load_music_streaming(bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?,
-            LoadedAudio::Virtual(length_ms) => audio.install_music(AudioEngine::decode_virtual_music(length_ms, 0.0, None)).map_err(|e| format!("the map's audio cannot be played: {e}"))?,
-        };
-        (info.complete, info.duration_ms)
+        audio.install_music(music).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+        None
     };
-    crate::say!(
-        "music: streamed load from {:.1} s, head ready in {:.1} ms ({}; length {}{:.1} s){}",
-        audio_first.max(0.0) / 1000.0,
-        music_load_started.elapsed().as_secs_f64() * 1000.0,
-        if music_complete { "complete" } else { "rest decoding" },
-        if music_complete { "" } else { "about " },
-        music_ms / 1000.0,
-        if defer_music { " (decoded beside the preview, installed when the play starts)" } else { "" }
-    );
     // The effects and gameplay gains stay live, including samples that are already playing.
     if !defer_music {
         crate::track_fx::set_volumes(&audio, &settings);
@@ -119,42 +174,24 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     );
     print_audio_output(&audio, "audio output");
     let (mut sounds, mut sounds_ahead) = (None, None);
-    let mut plan_used = None;
     let mut startup_notice = None;
     let mut beats = if args.mute { None } else { crate::beat_sounds::BeatSounds::new_with_skin(&pf.map, args.extras.nightcore, args.extras.metronome, args.skin.as_deref()) };
     if let Some(b) = beats.as_mut() {
         b.preload(&audio);
     }
-    let map_skin = loaded
-        .set_files
-        .as_deref()
-        .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read))
-        .map(Arc::new);
-    let map_fail_sound = match loaded.set_files.as_deref() {
-        Some(read) if settings.beatmap_hitsounds => crate::sounds::map_fail_sound_files(read),
-        _ => Vec::new(),
-    };
-    if let Some(m) = &map_skin {
-        crate::say!("map skin: {} pictures of the map's own (skins {}, colours {})", m.pictures(), if m.skins { "on" } else { "off" }, if m.colours { "on" } else { "off" });
-    }
-    if !args.no_hitsounds {
-        let started = Instant::now();
-        let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings.unscaled_samples(), &loaded.osu_bytes, loaded.set_files.as_deref(), map_skin.as_deref().is_some_and(|m| m.classic))?);
-        crate::say!("hit sounds: looked up in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    if let Some(plan) = &plan {
         // Behind the loader the files are decoded on a thread, and go into the engine once they are (`App::install_sounds`).
-        let ahead = defer_music.then(|| SoundPlayer::decode_ahead(&audio, Arc::clone(&plan), &kit.samples, args.skin.as_deref()).ok()).flatten();
+        let ahead = defer_music.then(|| SoundPlayer::decode_ahead(&audio, Arc::clone(plan), &kit.samples, args.skin.as_deref()).ok()).flatten();
         if ahead.is_none() {
-            let (player, notice) = load_sounds(&audio, &plan, &mut kit.samples, args.skin.as_deref(), Vec::new())?;
+            let (player, notice) = load_sounds(&audio, plan, &mut kit.samples, args.skin.as_deref(), Vec::new())?;
             (sounds, startup_notice) = (Some(player), notice);
         }
         sounds_ahead = ahead;
-        play_mode = play_mode.with_sounds(Arc::clone(&plan));
-        plan_used = Some(plan);
     }
     crate::replay_source::apply(&mut play_mode, replay.as_ref().and_then(|r| r.source()), replay.is_some());
     // lazer: ReplayPlayer.load: `ReplayOverlay.SetMessage(new ScrollingMessage(...))`, "Watching <user> play <title> on <date>" (Auto mod: the
     // `ModCreatedUser` "autoplay", played now). The lazer presentation scrolls it (`lazer_replay`); the stable one shows it as a notice.
-    let replay_message = crate::lazer_replay::replay_message(args.auto, replay.as_ref(), &map.metadata, crate::scores::now_ms());
+    let replay_message = crate::lazer_replay::replay_message(args.auto, replay.as_ref(), &pf.map.metadata, crate::scores::now_ms());
     if let Some(m) = replay_message.as_ref().filter(|_| !crate::lazer_select::wanted() && !args.auto) {
         startup_notice = Some(format!("Watching {} play {}{}", m.username, m.title, if m.date.is_empty() { String::new() } else { format!(" on {}", m.date) }));
     }
@@ -187,7 +224,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     };
     judge.set_rate(rate);
     if !defer_music {
-        offsets.fixed_ms += offsets::tempo_offset_ms(rate, pitch_kept) - tempo_ms;
+        offsets.fixed_ms += offsets::tempo_offset_ms(rate, pitch_kept) - offsets::tempo_offset_ms(rate, music_mode == SpeedMode::PreservePitch);
         audio.seek(offsets.audio_time(first, rate));
     }
     match (replay.as_mut(), first > lead_in) {
@@ -202,16 +239,13 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let prewarm = Some(start_prewarm(&pf, &args));
     crate::say!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("prepare_ms", started.elapsed().as_secs_f64() * 1000.0);
-    crate::diag::load_stage("music_head_ms", music_load_started.elapsed().as_secs_f64() * 1000.0);
-    // The beatmap toggles this play is made with, for the loader's `Start` rebuild check (see `built_skins`).
-    let (built_skins, built_colours, built_hitsounds) = (crate::settings::beatmap_skins(), crate::settings::beatmap_colours(), settings.beatmap_hitsounds);
     // The mouse ownership in force at the load boundary: raw relative mode only with the thread running and
     // the retained high-precision setting on; `sync_raw_mode` keeps it there as the setting toggles.
     let sens = SensState::for_play(raw.is_some(), !args.no_raw_input && replay.is_none());
     // The one analysis of this replay, started here at prepare (off the frame path) from the
     // frames and map the replay player uses (a `.osr`, any other replay file, or autoplay);
     // empty for a live play.
-    let replay_stats = replay.as_ref().map_or_else(crate::replay_stats::ReplayStatsHolder::empty, |r| crate::replay_stats::ReplayStatsHolder::for_player(r, &map, &args.extras));
+    let replay_stats = replay.as_ref().map_or_else(crate::replay_stats::ReplayStatsHolder::empty, |r| crate::replay_stats::ReplayStatsHolder::for_player(r, &pf.map, &args.extras));
     let frame_mouse = if args.lazer_input_timing && replay.is_none() {
         crate::diag::info("input_timing", "lazer update clock, keyboard before mouse");
         Vec::with_capacity(DRAIN_BATCH)
@@ -225,11 +259,11 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         clock,
         judge,
         play,
-        osu_bytes: loaded.osu_bytes.into(),
+        osu_bytes: osu_bytes.into(),
         mod_list,
         mods,
         settings,
-        plan: plan_used,
+        plan,
         section,
         notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
         pending_import_notices: Vec::new(),
@@ -286,14 +320,14 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         results_handoff: None,
         outgoing_loader: None,
         practice_entry: crate::frame::PracticeEntry::new(first, lead_in),
-        diff_name: loaded.difficulty,
-        set_id: loaded.set_id,
+        diff_name: difficulty,
+        set_id,
         scorable,
         scorable_base: scorable,
         start_rate: rate,
         score_saved: false,
         new_best: false,
-        title: loaded.title,
+        title,
         assets: Assets::default(),
         legacy: None,
         map_skin,
@@ -342,8 +376,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         result_life: Vec::new(),
         result_gk: (0, 0),
         result_played: String::new(),
-        creator: loaded.creator,
-        background_bytes: loaded.background,
+        creator,
+        background_bytes: background,
         background_rx: None,
         background_slot: None,
         background: None,
@@ -443,5 +477,22 @@ impl App {
             }
             Err(e) => crate::diag_warn!("osu-app: the hit sounds: {e}"),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+impl App {
+    pub(crate) fn built_with_skins(&self, on: bool) -> bool {
+        self.built_skins == on
+    }
+
+    /// What a prepared play was made of, for comparing two ways of making it.
+    pub(crate) fn prepared(&self) -> String {
+        let music = self.pending_music.as_ref().map(|m| (m.audio_first, m.rate, m.mode, m.music.is_complete()));
+        format!(
+            "{} [{}] {} {:?} {} objects {:?} rate {} offsets {:?} music {} {music:?} sounds {} replay {} scorable {} intro skip {} start {}",
+            self.title, self.diff_name, self.md5, self.mods, self.pf.map.objects.len(), self.pf.map.difficulty, self.rate, self.offsets, self.music_ms,
+            self.plan.is_some(), self.replay.is_some(), self.scorable, self.args.quick_restart, self.lead_in
+        )
     }
 }

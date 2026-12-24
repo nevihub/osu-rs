@@ -25,7 +25,7 @@ impl AudioEngine {
     /// decodes from there (a few ms: [`seek`](Self::seek) waits for it), and the samples are the same as a full
     /// decode's. Like osu!lazer's `TrackBass`, which streams from the file and holds no decoded music.
     pub fn load_music_streaming(&self, bytes: Vec<u8>, start_ms: f64) -> Result<MusicInfo, AudioError> {
-        let music = self.decode_music_streaming(bytes, start_ms)?;
+        let music = Self::decode_music_streaming(bytes, self.cfg.gapless, start_ms)?;
         self.install_music(music)
     }
 
@@ -34,11 +34,12 @@ impl AudioEngine {
     /// installs the result later with [`install_music`](Self::install_music). The head from `start_ms` is
     /// decoded before this returns ([`STREAM_HEAD_MS`]); the rest fills in behind it, exactly as a streamed
     /// load's does, whether or not it is installed yet (the decode worker ends when the result is dropped).
+    /// Needs no engine, so any thread can call it.
     // lazer: PlayerLoader.prepareNewPlayer loads the Player (its track decoded) while the preview track keeps
     // playing under the loader's filters; the player's track takes over when the loader suspends.
-    pub fn decode_music_streaming(&self, bytes: Vec<u8>, start_ms: f64) -> Result<DecodedMusic, AudioError> {
+    pub fn decode_music_streaming(bytes: Vec<u8>, gapless: bool, start_ms: f64) -> Result<DecodedMusic, AudioError> {
         let bytes_len = bytes.len();
-        let plan = Plan { gapless: self.cfg.gapless, start_ms: Some(start_ms.max(0.0)), max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
+        let plan = Plan { gapless, start_ms: Some(start_ms.max(0.0)), max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
         let loaded = load_streaming(&Bytes::new(bytes), plan, false, STREAM_HEAD_MS, &|| false)?;
         Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: None, bytes_len })
     }

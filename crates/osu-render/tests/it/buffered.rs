@@ -192,3 +192,61 @@ fn cached_blit_is_the_same_picture_as_the_redraw() {
     let halo = pixel(&a, 46, 55);
     assert!(halo[2] > halo[0], "{halo:?}");
 }
+
+/// A cached container that stops changing keeps only the buffers its blits read, and every later change (content, blur, size, the
+/// original shown too) draws what a renderer that never freed one draws.
+#[test]
+fn a_settled_container_frees_its_scratch_buffers_and_draws_every_change_right() {
+    #[derive(Clone, Copy)]
+    struct Look {
+        size: [f32; 2],
+        sigma: f32,
+        original: bool,
+        colour: [f32; 4],
+    }
+    let make = |l: Look| {
+        let mut s = Scene::new();
+        let mut b = begin(11, [30.0, 30.0, l.size[0], l.size[1]]);
+        b.cached = true;
+        b.blur_sigma = [l.sigma; 2];
+        b.blur_radius = [kernel_size(l.sigma); 2];
+        b.draw_original = l.original;
+        s.buffered_begin(&b);
+        white_box(&mut s, 50.0, 45.0, 20.0, 20.0, l.colour);
+        s.buffered_end();
+        s
+    };
+    let base = Look { size: [70.0, 60.0], sigma: 4.0, original: false, colour: [1.0, 0.5, 0.2, 1.0] };
+    let looks = [
+        base,
+        Look { original: true, ..base },
+        Look { sigma: 2.0, ..base },
+        Look { size: [90.0, 80.0], ..base },
+        Look { sigma: 0.0, ..base },
+        Look { colour: [0.2, 0.9, 0.4, 1.0], ..base },
+        base,
+    ];
+    let before = osu_render::gpu_memory().frame_buffers;
+    let mut settled = renderer_sized(W, H);
+    for (n, look) in looks.into_iter().enumerate() {
+        let mut fresh = renderer_sized(W, H);
+        fresh.render(&make(look)).unwrap();
+        let want = fresh.read_pixels().unwrap();
+        drop(fresh);
+        for frame in 0..300 {
+            let stats = settled.render(&make(look)).unwrap();
+            assert_eq!(stats.fb_redraws, u32::from(frame == 0), "look {n} frame {frame}");
+            if matches!(frame, 0 | 1 | 239 | 240 | 241 | 299) {
+                assert!(settled.read_pixels().unwrap() == want, "look {n} frame {frame} differs from a fresh renderer's");
+            }
+        }
+        // (each nextest test has this process to itself, so the counter is this renderer's)
+        let one = (look.size[0] * look.size[1]) as u64 * 4;
+        let kept = 1 + u64::from(look.original);
+        assert_eq!(osu_render::gpu_memory().frame_buffers - before, kept * one, "look {n} keeps {kept} buffers");
+    }
+    for _ in 0..6 {
+        settled.render(&Scene::new()).unwrap();
+    }
+    assert_eq!(osu_render::gpu_memory().frame_buffers, before, "a container nobody draws any more keeps none");
+}

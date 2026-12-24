@@ -103,8 +103,25 @@ fn md5s_keep_the_cache_format() {
         [9.0, 4.5, 8.0, 6.0].into_iter().for_each(|v| before.f32(v));
         before.str("hash-a");
         assert_eq!(o.0, before.0, "{md5:?}");
-        let (rows, files) = decode_diffs(&mut In { b: &o.0, at: 0 }, true).unwrap();
+        let (rows, files) = decode_diffs(&mut In::new(&o.0), true).unwrap();
         assert_eq!(*rows, [d]);
         assert!(files.iter().eq(["hash-a"]));
     }
+}
+
+/// Texts that repeat are one text after a read, and the cache made of what was read is the same file byte for byte.
+#[test]
+fn repeated_texts_are_shared_and_the_cache_stays_the_same_bytes() {
+    let mut fresh = loaded("Song");
+    fresh.sets = (0..50).map(|n| set(&format!("Song {}", n % 5))).collect();
+    let stamp = Stamp { len: 1, secs: 2, nanos: 3, head: [4; HEAD_LEN] };
+    let bytes = encode(stamp, &fresh).unwrap();
+    let back = decode(&bytes, stamp).unwrap();
+    assert_eq!(back, fresh);
+    assert_eq!(encode(stamp, &back).unwrap(), bytes);
+    let same = |a: &str, b: &str| std::ptr::eq(a.as_ptr(), b.as_ptr());
+    let (a, b) = (&back.sets[0], &back.sets[45]);
+    assert!(same(&a.title, &b.title) && same(&a.creator, &b.creator) && same(&a.artist_unicode, &b.artist_unicode));
+    assert!(same(&a.difficulties[1].name, &b.difficulties[1].name) && same(&a.difficulties[0].audio_file, &b.difficulties[1].audio_file));
+    assert!(!same(&a.title, &back.sets[1].title));
 }

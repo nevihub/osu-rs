@@ -24,7 +24,7 @@
 //! framework: osu.Framework/Graphics/BufferedDrawNode.cs, Graphics/BufferedDrawNodeSharedData.cs,
 //! Graphics/Containers/BufferedContainer.cs, BufferedContainer.DrawNode.cs, Resources/Shaders/sh_Blur.fs, sh_Grayscale.fs.
 
-use crate::builder::{EffectKind, EffectParams};
+use crate::builder::{EffectKind, EffectParams, Region};
 use crate::renderer::GrowBuf;
 use crate::scene::{Blend, Cmd, Color, Scene};
 use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
@@ -191,6 +191,8 @@ pub(crate) struct FbEntry {
     /// `SharedData.DrawVersion`: what the buffers hold; `None` until drawn.
     pub drawn: Option<u64>,
     pub last_frame: u64,
+    /// The last frame its content was drawn in.
+    redrawn: u64,
 }
 
 /// The blur and the grayscale pipeline, made when first asked for: a container without effects needs neither. A warm thread
@@ -213,6 +215,9 @@ pub(crate) const PARAM_STRIDE: u64 = 512;
 /// Frames a container's buffers are kept without being drawn. Four frames covers a container hidden for a
 /// blink (a menu page switch and back) without holding tens of megabytes of menu/pause blur buffers idle.
 const KEEP_FRAMES: u64 = 4;
+/// Frames without a change after which a container keeps only the buffers its blits read. The blurred background of a play is
+/// drawn once: its main buffer and the first blur pass's would otherwise stay for the whole play, a screenful of pixels each.
+const SETTLED_FRAMES: u64 = 240;
 
 impl BufferGpu {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -305,19 +310,29 @@ impl BufferGpu {
         self.params_bg.as_ref().expect("effect params group made")
     }
 
-    /// Makes (or resizes) the textures a region needs, marks the entry used this frame. `ui_group` makes the UI shader's bind
+    /// Makes (or resizes) the textures a region needs, or frees the ones it no longer does (see [`SETTLED_FRAMES`]), and marks
+    /// the entry used this frame. `ui_group` makes the UI shader's bind
     /// group of a texture view.
-    pub fn ensure(&mut self, device: &wgpu::Device, id: u64, size: [u32; 2], needs: [bool; 3], frame: u64, ui_group: &dyn Fn(&wgpu::TextureView) -> wgpu::BindGroup) {
+    pub fn ensure(&mut self, device: &wgpu::Device, r: &Region, frame: u64, ui_group: &dyn Fn(&wgpu::TextureView) -> wgpu::BindGroup) {
         let max = device.limits().max_texture_dimension_2d;
-        let size = [size[0].min(max), size[1].min(max)];
-        let e = self.entries.entry(id).or_default();
+        let size = r.size.map(|v| v.min(max));
+        let e = self.entries.entry(r.id).or_default();
         e.last_frame = frame;
         if e.size != size {
             e.size = size;
             e.tex = [None, None, None];
             e.drawn = None;
         }
-        for (k, need) in needs.into_iter().enumerate() {
+        if e.drawn == Some(r.version) && (0..3).all(|k| !r.shown[k] || e.tex[k].is_some()) {
+            if frame.saturating_sub(e.redrawn) > SETTLED_FRAMES {
+                for (tex, _) in e.tex.iter_mut().zip(r.shown).filter(|(_, shown)| !shown) {
+                    *tex = None;
+                }
+            }
+            return;
+        }
+        e.redrawn = frame;
+        for (k, need) in r.needs.into_iter().enumerate() {
             if need && e.tex[k].is_none() {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("osu-render frame buffer"),

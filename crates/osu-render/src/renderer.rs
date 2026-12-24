@@ -798,15 +798,14 @@ impl Renderer {
         }
     }
 
-    /// Makes the frame buffers the frame's buffered containers need (and drops the ones nobody drew for a while).
+    /// Makes the frame buffers the frame's buffered containers need.
     fn prepare_buffered(&mut self) {
         let fbs = self.fbs.as_mut().expect("made with the UI state");
         let ui = self.ui_gpu.as_ref().expect("a buffered container draws UI quads");
         for r in &self.builder.regions {
             let device = &self.device;
-            fbs.ensure(device, r.id, r.size, r.needs, self.builder.frame, &|v| ui.view_group(device, v));
+            fbs.ensure(device, r, self.builder.frame, &|v| ui.view_group(device, v));
         }
-        fbs.evict(self.builder.frame);
     }
 
     /// Makes a picture of `width` x `height` pixels that is not in the UI atlas (a beatmap's background, the size of the file),
@@ -1703,6 +1702,10 @@ impl Renderer {
         let has_regions = !self.builder.regions.is_empty();
         if has_regions {
             self.prepare_buffered();
+        }
+        // also without one in the frame: a play's background is blurred only until its blur has eased out
+        if let Some(fbs) = &mut self.fbs {
+            fbs.evict(self.builder.frame);
         }
 
         self.ensure_sets();

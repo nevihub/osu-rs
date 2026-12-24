@@ -322,7 +322,7 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
 }
 
 fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
-    let mut i = In { b: checked_body(b, END)?, at: 0 };
+    let mut i = In::new(checked_body(b, END)?);
     if i.take(8)? != MAGIC { return None; }
     let version = i.u32()?;
     // Serve v4 immediately on startup. Only v5 can satisfy a background refresh, so

@@ -99,7 +99,7 @@ impl<S: AsRef<str>> FromIterator<S> for OsuFiles {
 
 impl OsuFiles {
     pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
-        let mut block = cache::In { b: &self.0, at: 0 };
+        let mut block = cache::In::new(&self.0);
         std::iter::from_fn(move || block.text())
     }
 }

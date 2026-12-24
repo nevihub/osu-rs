@@ -35,6 +35,13 @@ mod fullscreen_start;
 /// The menu's clear colour is the renderer's (it is fixed when the renderer is made); the play covers it with black.
 pub(crate) const MENU_BACKGROUND: [f32; 4] = [0.055, 0.055, 0.075, 1.0];
 
+/// A play on its way to the loader (`Build::Load`).
+struct PlayLoad {
+    done: std::sync::mpsc::Receiver<Result<app::Ahead, String>>,
+    /// [`settings::generation`] when it was asked for: settings changed since are applied to the finished play.
+    generation: u64,
+}
+
 struct Game<'r, 's> {
     /// The song menu (`None` when a single map was named on the command line).
     menu: Option<MenuApp<'r, 's>>,
@@ -73,6 +80,8 @@ struct Game<'r, 's> {
     stars_taken: usize,
     /// The play the loader asked for: loaded, waiting for the loader to push it.
     pending: Option<Box<App>>,
+    /// The same play while a worker still reads it. Dropped when the loader is left: the worker's play then goes nowhere.
+    loading: Option<PlayLoad>,
     /// When the pick that the loader is for happened.
     loader_pick: Option<Instant>,
     /// Exclusive fullscreen lost and regained with the focus; the window size the frame was last given.
@@ -414,6 +423,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         stars: None,
         stars_taken: 0,
         pending: None,
+        loading: None,
         loader_pick: None,
         focus: FocusGuard::default(),
         win_key: crate::input_modes::WinKeyBlocker::new(),
@@ -599,6 +609,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         stars: loader::StarFeed::start(Arc::clone(lib)),
         stars_taken: 0,
         pending: None,
+        loading: None,
         loader_pick: None,
         focus: FocusGuard::default(),
         win_key: crate::input_modes::WinKeyBlocker::new(),
@@ -641,7 +652,7 @@ impl Game<'_, '_> {
     /// The stable Songs scan, once per loop turn: stopped while a play is on (and from the pick on), shown as a line
     /// on the menu while it reads folders, and its new library swapped into the open menu when it is ready.
     fn tick_scan(&mut self) {
-        let playing = self.play.is_some() || self.pending.is_some();
+        let playing = self.play.is_some() || self.preparing();
         if playing != self.scan_paused {
             self.scan_paused = playing;
             loader::set_scan_paused(playing);
@@ -1116,7 +1127,7 @@ impl Game<'_, '_> {
         if crate::edition::pure() {
             return;
         }
-        if settings::presentation() != settings::Presentation::Lazer || self.play.is_some() || self.pending.is_some() {
+        if settings::presentation() != settings::Presentation::Lazer || self.play.is_some() || self.preparing() {
             return;
         }
         if !settings::online_downloads() {
@@ -1237,7 +1248,7 @@ impl Game<'_, '_> {
 
     fn attach_first_screen(&mut self, el: &ActiveEventLoop, window: Arc<Window>, host: Renderer) {
         if let Some((args, loaded)) = self.first_play.take() {
-            match app::new_play(self.proxy.clone(), args, loaded, false, &mut self.kit, false) {
+            match app::Ahead::read(args, loaded, false).and_then(|ahead| app::new_play(self.proxy.clone(), ahead, false, &mut self.kit, false)) {
                 Ok(play) => self.start_play(el, play, (window, host)),
                 Err(e) => self.fail(el, e),
             }
@@ -1292,7 +1303,7 @@ impl Game<'_, '_> {
 
     /// lazer's toolbar: whether the screen on the window wants it, and what the player clicked on it.
     fn sync_toolbar(&mut self) {
-        let wanted = settings::presentation() == settings::Presentation::Lazer && self.play.is_none() && self.menu.as_ref().is_some_and(|m| m.toolbar_wanted());
+        let wanted = settings::presentation() == settings::Presentation::Lazer && self.play.is_none() && !self.preparing() && self.menu.as_ref().is_some_and(|m| m.toolbar_wanted());
         if wanted || crate::hub::with(|h| h.lazer_toolbar.is_some()) {
             // lazer: PlayerLoader and Results lock the current ruleset until returning to song select.
             use crate::screen_flow::Screen;
@@ -1304,7 +1315,7 @@ impl Game<'_, '_> {
                 crate::lazer_toolbar::ToolbarAction::ToggleSettings => self.toggle_options(),
                 crate::lazer_toolbar::ToolbarAction::ToggleBeatmapListing => self.toggle_listing(),
                 // osu-rs's local profile page (lazer opens its login popover there): not over a play
-                crate::lazer_toolbar::ToolbarAction::ToggleProfile if self.play.is_none() && self.pending.is_none() => {
+                crate::lazer_toolbar::ToolbarAction::ToggleProfile if self.play.is_none() && !self.preparing() => {
                     let _ = crate::lazer_profile::toggle(self.window_size(), self.lib.clone());
                     self.sync_options_cursor();
                 }
@@ -1332,7 +1343,7 @@ impl Game<'_, '_> {
         if self.menu.is_some() && self.started && hub::since_start_ms() > 3000.0 {
             crate::updater::maybe_start();
         }
-        let in_gameplay = self.play.is_some() || self.pending.is_some();
+        let in_gameplay = self.play.is_some() || self.preparing();
         // lazer: `Player` turns the overlays off while the play runs (not paused, failed or over)
         let disabled = self.play.as_ref().is_some_and(|p| !p.can_export());
         crate::updater::set_activation_disabled(disabled);
@@ -1349,7 +1360,7 @@ impl Game<'_, '_> {
     /// replay on its map. Returns true when that just started a play (the caller
     /// stops the settle there, as a pick does).
     fn sync_replay_watch(&mut self, el: &ActiveEventLoop) -> bool {
-        if self.play.is_some() || self.pending.is_some() {
+        if self.play.is_some() || self.preparing() {
             if let Some(w) = &self.replay_watch {
                 w.set_paused(true);
             }
@@ -1633,6 +1644,7 @@ impl Game<'_, '_> {
                 }
             }
         }
+        self.take_loaded();
         let exit = match self.menu.as_mut() {
             Some(menu) => menu.exit.take(),
             None => return,
@@ -1649,30 +1661,14 @@ impl Game<'_, '_> {
             // Presentation=Lazer: lazer's player loader comes between song select and the play; it asks for the play to be loaded
             // (`Build::Load`) and pushes it (`Build::Start`).
             Some(Build::Loader(loading)) => self.pick(el, loading),
-            // The loader wants the play loaded now: the map, the sounds and the music head are made while it shows.
+            // The loader wants the play loaded now: a worker reads the map, the sounds and the music head while it shows.
             // lazer: PlayerLoader.prepareNewPlayer loads the player beside the preview track, which keeps
             // playing under the loader's low-pass filter; it stops only when the loader suspends (the play is
             // pushed), so the preview is not released here.
             Some(Build::Load(launch)) => {
-                let picked = self.loader_pick.unwrap_or_else(Instant::now);
                 let t = Instant::now();
-                match self.prepare_play(launch, picked, true) {
-                    Ok(p) => {
-                        crate::say!("timing: play loaded {:.1} ms after the loader asked ({:.1} ms after the pick)", t.elapsed().as_secs_f64() * 1000.0, picked.elapsed().as_secs_f64() * 1000.0);
-                        p.start_skin_ahead(&mut self.kit);
-                        self.pending = Some(p);
-                        if let Some(menu) = self.menu.as_mut() {
-                            menu.player_loaded();
-                        }
-                    }
-                    Err(e) => {
-                        self.shared_audio_for_menu();
-                        if let Some(menu) = self.menu.as_mut() {
-                            menu.loader_cancelled(&mut self.kit);
-                            let _ = menu.screens.play_failed(e);
-                        }
-                    }
-                }
+                self.load_play(launch);
+                crate::say!("timing: play asked for in {:.1} ms on the window thread", t.elapsed().as_secs_f64() * 1000.0);
             }
             // The loader pushed the play: the window goes to it.
             Some(Build::Start) => {
@@ -1713,16 +1709,7 @@ impl Game<'_, '_> {
             // Esc on the stable song list: its main menu is already the screen on show, nothing to build.
             Some(Build::MainMenu) => {}
             // Back on the loader: the prepared play is dropped and song select shows again.
-            Some(Build::Cancel) => {
-                if let Some(mut p) = self.pending.take() {
-                    p.abandon(&mut self.kit);
-                }
-                self.loader_pick = None;
-                self.shared_audio_for_menu();
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.loader_cancelled(&mut self.kit);
-                }
-            }
+            Some(Build::Cancel) => self.cancel_load(),
             Some(other) => crate::diag_warn!("osu-app: the menu screen asked for {other:?}, which it cannot ask for"),
         }
     }
@@ -1770,11 +1757,91 @@ impl Game<'_, '_> {
         diag::load_stage("attached_ms", picked.elapsed().as_secs_f64() * 1000.0);
     }
 
-    /// Loads the map of `launch` and makes the play ready to attach (the menu's pick, or the loader's `PreparePlayer`).
+    /// The loader was left by Back: its play goes, read or not.
+    fn cancel_load(&mut self) {
+        self.loading = None;
+        if let Some(mut p) = self.pending.take() {
+            p.abandon(&mut self.kit);
+        }
+        self.loader_pick = None;
+        self.leave_loader();
+    }
+
+    fn leave_loader(&mut self) {
+        self.shared_audio_for_menu();
+        if let Some(menu) = self.menu.as_mut() {
+            menu.loader_cancelled(&mut self.kit);
+        }
+    }
+
+    /// Whether the loader has a play, or waits for one.
+    fn preparing(&self) -> bool {
+        self.pending.is_some() || self.loading.is_some()
+    }
+
+    /// Reads the play of `launch` on a worker; [`Self::take_loaded`] gives it to the loader. A read still running for an earlier
+    /// loader is dropped.
+    fn load_play(&mut self, launch: Launch) {
+        let (tx, done) = std::sync::mpsc::sync_channel(1);
+        let picked = self.loader_pick.unwrap_or_else(Instant::now);
+        self.loading = Some(PlayLoad { done, generation: settings::generation() });
+        match self.play_reader(launch, picked) {
+            Ok(read) => {
+                let proxy = self.proxy.clone();
+                // a thread that cannot start drops `tx`, which `take_loaded` reports
+                let _ = std::thread::Builder::new().name("play-load".into()).spawn(move || {
+                    let _ = tx.send(read());
+                    let _ = proxy.send_event(());
+                });
+            }
+            Err(e) => drop(tx.send(Err(e))),
+        }
+    }
+
+    /// Hands the play its worker has read to the loader, or goes back with the reason it cannot be played.
+    fn take_loaded(&mut self) {
+        let Some(load) = &self.loading else { return };
+        let read = match load.done.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            read => read.unwrap_or_else(|_| Err("the map's loading thread stopped".into())),
+        };
+        let changed = load.generation != settings::generation();
+        self.loading = None;
+        let t = Instant::now();
+        let picked = self.loader_pick.unwrap_or(t);
+        match read.and_then(|ahead| self.finish_play(ahead, picked, true)) {
+            Ok(mut p) => {
+                if changed {
+                    p.apply_settings(&settings::current());
+                }
+                p.start_skin_ahead(&mut self.kit);
+                self.pending = Some(p);
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.player_loaded();
+                }
+                crate::say!("timing: play loaded {:.1} ms after the pick ({:.1} ms of it on the window thread)", picked.elapsed().as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
+            }
+            Err(e) => {
+                self.leave_loader();
+                if let Some(menu) = self.menu.as_mut() {
+                    let _ = menu.screens.play_failed(e);
+                }
+            }
+        }
+    }
+
+    /// Loads the map of `launch` and makes the play ready to attach, all at once (the menu's pick without a loader).
     /// With `defer_music` (the loader asked) the menu preview keeps playing on the shared engine while the
     /// play's music is decoded beside it; without a loader the preview lets go first, as before.
     // lazer: PlayerLoader.cs prepareNewPlayer (the preview track still playing, filtered), OnSuspending (it stops).
     fn prepare_play(&mut self, launch: Launch, picked: Instant, defer_music: bool) -> Result<Box<App>, String> {
+        let ahead = self.play_reader(launch, picked)?()?;
+        self.finish_play(ahead, picked, defer_music)
+    }
+
+    /// The reading and decoding of `launch`'s play, for a worker to run.
+    // lazer: PlayerLoader.cs prepareNewPlayer
+    fn play_reader(&mut self, launch: Launch, picked: Instant) -> Result<impl FnOnce() -> Result<app::Ahead, String> + Send + use<>, String> {
         // The command line with the settings as they are now (the panel may have changed them since the start).
         let mut a = with_settings(&self.base_args);
         a.mods = launch.mods;
@@ -1798,12 +1865,19 @@ impl Game<'_, '_> {
         // play instead of reading the file again (`None` on the paths with no loader, or after its bytes were
         // taken or its read failed, where the load reads and errors exactly as it always did).
         let pre_read_osu = self.menu.as_mut().and_then(|menu| menu.take_loader_osu(launch.difficulty));
-        let loaded = loader::load_difficulty_with_osu(lib, launch.difficulty, &a, true, pre_read_osu)?;
-        crate::say!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
-        diag::load_stage("map_loaded_ms", picked.elapsed().as_secs_f64() * 1000.0);
+        Ok(move || {
+            let loaded = loader::load_difficulty_with_osu(lib, launch.difficulty, &a, true, pre_read_osu)?;
+            crate::say!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+            diag::load_stage("map_loaded_ms", picked.elapsed().as_secs_f64() * 1000.0);
+            app::Ahead::read(a, loaded, true)
+        })
+    }
+
+    /// The window thread's half of loading a play: the sound engine, the input and the play itself.
+    fn finish_play(&mut self, ahead: app::Ahead, picked: Instant, defer_music: bool) -> Result<Box<App>, String> {
         // A changed exclusive setting needs a new engine: the menu lets go of its copy of the old one first
         // (the one case where even a loader pick's preview stops during the load: its engine is replaced).
-        if self.kit.engine_stale(&a)
+        if self.kit.engine_stale(&ahead.args)
             && let Some(menu) = self.menu.as_mut()
         {
             menu.release_audio();
@@ -1818,7 +1892,7 @@ impl Game<'_, '_> {
             }
             held
         });
-        let made = app::new_play(self.proxy.clone(), a, loaded, true, &mut self.kit, defer_music);
+        let made = app::new_play(self.proxy.clone(), ahead, true, &mut self.kit, defer_music);
         if made.is_err() {
             self.shared_audio_for_menu();
             // Only a preview that was actually let go needs taking back; a deferred one never stopped.
@@ -2200,3 +2274,6 @@ pub fn screenshot_key(key: PhysicalKey, screenshot: KeyCode, ctrl: bool, listeni
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+#[path = "../tests/it/worker_load_tests.rs"]
+mod worker_load_tests;

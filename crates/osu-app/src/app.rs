@@ -2318,7 +2318,7 @@ mod retry_sync_tests;
 mod stable_fail;
 mod new_play;
 mod skin_ahead;
-pub(crate) use new_play::new_play;
+pub(crate) use new_play::{new_play, Ahead};
 mod play_control;
 mod keys_overlays;
 mod pause_practice;

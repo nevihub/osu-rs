@@ -57,7 +57,7 @@ pub(crate) fn load_any(cache_dir: &Path) -> HashMap<Md5, f64> {
 }
 
 fn decode(b: &[u8], current_calc_only: bool) -> Option<HashMap<Md5, f64>> {
-    let mut i = In { b: checked_body(b, END)?, at: 0 };
+    let mut i = In::new(checked_body(b, END)?);
     if i.take(8)? != MAGIC || i.u32()? != VERSION || (i.u32()? != CALC_VERSION && current_calc_only) {
         return None;
     }

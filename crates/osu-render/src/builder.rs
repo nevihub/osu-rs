@@ -181,6 +181,8 @@ pub(crate) struct Region {
     pub effect_count: u32,
     /// Which of the three textures the frame draws.
     pub needs: [bool; 3],
+    /// The buffers its blits read: all a container needs while nothing in it changes.
+    pub shown: [bool; 3],
 }
 
 /// One effect pass in the order of drawing.
@@ -605,6 +607,7 @@ impl FrameBuilder {
             count += 1;
         }
         let needs = [true, count >= 1, count >= 2];
+        let shown = [0, 1, 2].map(|k| k == b.effect_buffer() || k == 0 && b.draw_original);
         if let Some(outer) = self.region_stack.last_mut() {
             outer.2 = true;
         }
@@ -619,6 +622,7 @@ impl FrameBuilder {
             effect_first,
             effect_count: count,
             needs,
+            shown,
         });
         self.batches.push(Batch::Region { region, begin: true });
         self.region_stack.push((region, self.ui.len(), false));
