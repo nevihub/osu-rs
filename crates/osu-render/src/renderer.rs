@@ -887,6 +887,19 @@ impl Renderer {
         }
     }
 
+    /// Evicts uploaded file-backed standalone UI textures (e.g. the 1024px menu logo) from GPU memory and queues them
+    /// for [`crate::wake_ui_images`]; drawing one before wake finishes reloads it from its file on demand.
+    pub fn evict_standalone_ui_images(&mut self, which: impl Fn(&std::path::Path) -> bool) -> usize {
+        let mut evicted = Vec::new();
+        for id in crate::registry::standalone_file_ui_images(which) {
+            if self.remove_ui_image(crate::UiImage(id)) {
+                evicted.push(id);
+            }
+        }
+        crate::registry::mark_ui_images_resting(&evicted);
+        evicted.len()
+    }
+
     /// Where a UI picture sits in the atlas, in pixels: (page, x, y, width, height). `None` until a frame has drawn it.
     pub fn ui_image_place(&self, img: crate::UiImage) -> Option<(u32, u32, u32, u32, u32)> {
         let r = self.builder.ui_rects.get(img.0 as usize)?.as_ref()?;

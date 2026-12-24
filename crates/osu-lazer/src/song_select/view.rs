@@ -371,6 +371,19 @@ impl CarouselView {
         }
     }
 
+    /// Releases every live and pooled panel's background sprite so their GPU strip textures leave memory during play.
+    pub fn release_panel_pictures(&mut self, tree: &mut Tree) {
+        for live in &mut self.live {
+            match &mut live.panel {
+                Kinded::Set(p) => p.background.release_picture(tree),
+                Kinded::Standalone(p) => p.background.release_picture(tree),
+                Kinded::Beatmap(_) | Kinded::Group(_) => {}
+            }
+        }
+        for p in &mut self.pools.set { p.background.release_picture(tree); }
+        for p in &mut self.pools.standalone { p.background.release_picture(tree); }
+    }
+
     /// `Carousel.Activate(item)` was called for `item`: the panel (when it has one) flashes (`Panel.Activated`).
     pub fn activated(&mut self, tree: &mut Tree, model: Model) {
         self.rebuild_index();

@@ -160,6 +160,13 @@ impl MenuBackground {
         });
     }
 
+    /// Evicts standalone menu GPU textures (e.g. the 1024px logo) once the outgoing loader has finished fading out.
+    pub fn evict_menu_logo(host: &mut Renderer) {
+        host.evict_standalone_ui_images(|file| {
+            file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Textures.Menu."))
+        });
+    }
+
     /// Decodes the menu-only UI icon pixels again on a background thread when the menu returns.
     pub fn wake_ui_images() {
         if let Err(e) = std::thread::Builder::new().name("osu-rs menu pictures".into()).spawn(osu_render::wake_ui_images) {

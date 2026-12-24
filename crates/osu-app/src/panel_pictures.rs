@@ -161,13 +161,16 @@ impl PanelPictures {
         }
     }
 
-    /// Entering gameplay: drop every cached panel texture so its pixels leave memory for the play (the panels
-    /// re-decode lazily when song select is shown again). Queued/in-flight jobs and the failed set are kept:
-    /// a decode finishing during the play is delivered (or retained, spare slots only) as before, and a
-    /// picture that failed to decode stays failed this session.
+    /// Entering gameplay: drop cached panel textures and cancel queued/in-flight decodes so strip textures leave GPU
+    /// memory for the play (panels re-request lazily when song select returns; the failed set is kept for this session).
     pub fn begin_play(&mut self) {
+        self.generation += 1;
         self.cache.clear();
         self.order.clear();
+        self.in_flight.clear();
+        self.pending.clear();
+        self.queued.clear();
+        self.fresh_tail = 0;
     }
 
     /// The library's sets were replaced: cached pictures (keyed by set index) and queued jobs no longer mean the same thing.

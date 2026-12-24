@@ -173,6 +173,14 @@ impl PanelBackground {
         self.apply_key(tree, None);
     }
 
+    /// Drops the landed sprite during gameplay (freeing its GPU texture lease) while keeping `key` so the panel
+    /// re-requests its strip lazily when song select returns.
+    pub fn release_picture(&mut self, tree: &mut Tree) {
+        self.expire_sprite(tree);
+        self.requested = false;
+        self.time_since_unpool = 0.0;
+    }
+
     /// The `Beatmap` setter's body: a different background file cancels the load, expires the sprite and restarts the
     /// unpool clock; the same file leaves everything as it is.
     fn apply_key(&mut self, tree: &mut Tree, key: Option<BgKey>) {

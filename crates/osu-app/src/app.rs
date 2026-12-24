@@ -1128,8 +1128,10 @@ impl App {
         let hud_ms = self.practice_entry.hud_time(player, elapsed);
         self.update_pieces(t, info.window, drawable_player, (lazer_results && alpha > 0.0).then_some(hud_ms), Some(hud_ms));
         let Some(host) = self.renderer.as_mut() else { return };
-        if elapsed >= if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION } {
-            self.outgoing_loader = None;
+        if elapsed >= if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION }
+            && self.outgoing_loader.take().is_some()
+        {
+            crate::menu_bg::MenuBackground::evict_menu_logo(host);
         }
         let loader = self.outgoing_loader.as_mut().map(|(run, time_at_push)| {
             run.set_transition_time(*time_at_push + elapsed);

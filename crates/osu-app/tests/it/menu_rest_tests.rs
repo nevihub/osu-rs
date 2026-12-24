@@ -138,3 +138,39 @@ fn a_play_rests_the_menus_and_its_end_wakes_them_but_a_retry_does_not() {
     assert!(!resting(&menu));
     crate::scores::import_lazer(Vec::new());
 }
+
+#[test]
+fn standalone_menu_gpu_texture_evicts_and_reloads_with_identical_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    noise(1024, 1024, 42).save(dir.path().join("Textures.Menu.evict-test.png")).unwrap();
+    let tex = TextureStore::new(dir.path(), "resources", 1.0).get("Menu/evict-test").unwrap();
+    let img = tex.image();
+    let mut host = offscreen();
+    let draw = |host: &mut Renderer| {
+        let mut scene = Scene::new();
+        let quad = osu_render::Corners { tl: [0.0, 0.0], tr: [320.0, 0.0], bl: [0.0, 180.0], br: [320.0, 180.0] };
+        scene.ui_quad(&osu_render::UiQuad::new(osu_render::UiTexture::Image(img), quad, osu_render::Corners::splat([1.0; 4])));
+        host.render(&scene).unwrap();
+        host.read_pixels().unwrap().into_raw()
+    };
+    osu_render::release_ui_pixels_after_upload(true);
+    let before = draw(&mut host);
+    osu_render::release_ui_pixels_after_upload(false);
+    let gpu_loaded = osu_render::gpu_memory().ui_pages;
+    assert!(host.ui_image_place(img).is_some());
+
+    let evicted = host.evict_standalone_ui_images(|p| p.starts_with(dir.path()));
+    assert_eq!(evicted, 1);
+    assert!(host.ui_image_place(img).is_none());
+    assert!(osu_render::gpu_memory().ui_pages < gpu_loaded, "evicted standalone texture must free GPU memory");
+
+    // Drawing before wake reloads on demand with identical pixels; waking afterwards also restores cleanly.
+    let after_ondemand = draw(&mut host);
+    assert_eq!(after_ondemand, before);
+    assert_eq!(osu_render::gpu_memory().ui_pages, gpu_loaded);
+
+    assert_eq!(host.evict_standalone_ui_images(|p| p.starts_with(dir.path())), 1);
+    osu_render::wake_ui_images();
+    assert_eq!(draw(&mut host), before);
+    assert_eq!(osu_render::gpu_memory().ui_pages, gpu_loaded);
+}

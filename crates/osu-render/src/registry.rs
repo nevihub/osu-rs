@@ -186,6 +186,29 @@ pub fn rest_ui_images(which: impl Fn(&Path) -> bool) {
     }
 }
 
+/// File-backed standalone UI pictures (`place.page == STANDALONE`) whose file matches `which`.
+pub(crate) fn standalone_file_ui_images(which: impl Fn(&Path) -> bool) -> Vec<u32> {
+    let Ok(g) = ui_images().lock() else { return Vec::new() };
+    g.iter().enumerate().filter_map(|(i, slot)| {
+        let d = slot.as_ref()?;
+        (d.place.page == crate::ui_place::STANDALONE && d.file.as_deref().is_some_and(&which)).then_some(i as u32)
+    }).collect()
+}
+
+/// Marks evicted file-backed UI pictures as resting so [`wake_ui_images`] decodes them in the background before return.
+pub(crate) fn mark_ui_images_resting(ids: &[u32]) {
+    if ids.is_empty() { return }
+    if let (Ok(mut resting), Ok(mut g)) = (RESTING.lock(), ui_images().lock()) {
+        resting.0 += 1;
+        for &i in ids {
+            if let Some(Some(d)) = g.get_mut(i as usize) && d.file.is_some() {
+                if !d.rgba.is_empty() { *d = over(d, Arc::from([])); }
+                if !resting.1.contains(&i) { resting.1.push(i); }
+            }
+        }
+    }
+}
+
 /// Reads the resting pictures' files again, each file once, until a new [`rest_ui_images`]. For a worker thread.
 pub fn wake_ui_images() {
     let (run, ids) = RESTING.lock().map(|mut r| (r.0, std::mem::take(&mut r.1))).unwrap_or_default();
