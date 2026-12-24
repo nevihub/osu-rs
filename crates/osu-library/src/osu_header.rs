@@ -1,5 +1,7 @@
 //! Just enough of a `.osu` text file to list a difficulty. No hit objects.
 
+use osu_core::{SongRow, SongSet};
+
 #[derive(Debug)]
 pub(crate) struct Header {
     pub mode: i32,
@@ -29,6 +31,44 @@ pub(crate) struct Header {
     pub circle_size: f32,
     pub overall_difficulty: f32,
     pub drain_rate: f32,
+}
+
+impl Header {
+    /// What the set shows, from its first difficulty's header.
+    pub fn info(&self) -> SongSet {
+        SongSet {
+            title: (&self.title).into(),
+            title_unicode: (&self.title_unicode).into(),
+            artist: (&self.artist).into(),
+            artist_unicode: (&self.artist_unicode).into(),
+            creator: (&self.creator).into(),
+            online_id: self.set_id,
+            tags: (&self.tags).into(),
+            song_source: (&self.song_source).into(),
+            ..Default::default()
+        }
+    }
+
+    /// The row of the difficulty in the file `bytes`.
+    pub fn row(self, bytes: &[u8]) -> SongRow {
+        SongRow {
+            name: self.version.into(),
+            audio_file: self.audio.into(),
+            background_file: self.background.into(),
+            length_ms: self.length_ms,
+            bpm: self.bpm,
+            star_rating: None,
+            // lazer's `MD5Hash` of the file: the star rater and the md5 lookups (collections, scores) need it
+            md5: Some(format!("{:x}", md5::compute(bytes)).into()),
+            last_played_ms: None,
+            preview_time_ms: self.preview_time_ms,
+            approach_rate: self.approach_rate,
+            circle_size: self.circle_size,
+            overall_difficulty: self.overall_difficulty,
+            drain_rate: self.drain_rate,
+            rare: None,
+        }
+    }
 }
 
 impl Default for Header {

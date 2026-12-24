@@ -10,59 +10,99 @@
 
 use super::criteria::{fold, fold_str, FilterCriteria, MatchMode, OptionalTextFilter, SortMode};
 use super::data::SetInfo;
+use osu_core::SongSet;
 use std::cmp::Ordering;
-
-/// Folded searchable text of one set and its difficulty names.
-pub struct SetText {
-    hay: String,
-    /// The folded difficulty names (each followed by `\0`): with `hay` it covers everything a term can match (the name part of
-    /// the old `all_hay`, which also cloned `hay`; the junction between the two is checked in `term_bits`).
-    diff_hay: String,
-    /// where each difficulty's name ends in `diff_hay`
-    diff_ends: Box<[u32]>,
-    /// folded `BeatmapMetadata.Author.Username` of the difficulties that have their own (what the `creator=` filter reads); the
-    /// rest have the set's, the first field
-    diff_authors: Vec<(u32, String)>,
-    /// byte offsets in `hay` of the seven fields (`author` .. `tags`) and the end
-    field_offsets: [u32; 8],
-}
 
 pub const FIELD_COUNT: usize = 7;
 
-impl SetText {
-    fn new(s: &SetInfo) -> SetText {
-        let fields = [&s.creator, &s.artist, &s.artist_unicode, &s.title, &s.title_unicode, &s.source, &s.tags];
-        let mut hay = String::with_capacity(fields.iter().map(|f| f.len() + 1).sum());
-        let mut off = [0u32; 8];
-        for (i, f) in fields.iter().enumerate() {
-            off[i] = hay.len() as u32;
-            hay.extend(f.chars().map(fold));
-            hay.push('\0');
+/// The folded text of a run of sets in a few big blocks: a play lets the index go, and big blocks go back to the system whole
+/// where many small ones would leave the heap full of holes.
+#[derive(Default)]
+struct Part {
+    /// per set its seven fields (`author` .. `tags`), then its difficulty names, each followed by `\0`
+    text: String,
+    /// per set, where its seven fields start in `text` and where the last one ends
+    fields: Vec<[u32; FIELD_COUNT + 1]>,
+    /// where every difficulty's name ends in `text`
+    names: Vec<u32>,
+    /// folded `BeatmapMetadata.Author.Username` of the difficulties that have their own (what the `creator=` filter reads), by
+    /// place in `names`; the rest have the set's, the first field
+    authors: Vec<(u32, String)>,
+}
+
+impl Part {
+    fn new<S: std::ops::Deref<Target = SongSet>>(sets: &[S]) -> Part {
+        fn fields(s: &SongSet) -> [&osu_core::Text; FIELD_COUNT] {
+            [&s.creator, &s.artist, &s.artist_unicode, &s.title, &s.title_unicode, &s.song_source, &s.tags]
         }
-        off[7] = hay.len() as u32;
-        let mut diff_hay = String::with_capacity(s.difficulties.iter().map(|d| d.name.len() + 1).sum());
-        let mut diff_ends = Vec::with_capacity(s.difficulties.len());
-        for d in s.difficulties.iter() {
-            diff_hay.extend(d.name.chars().map(fold));
-            diff_ends.push(diff_hay.len() as u32);
-            diff_hay.push('\0');
+        let len = |s: &S| fields(s).iter().map(|f| f.len() + 1).sum::<usize>() + s.difficulties.iter().map(|d| d.name.len() + 1).sum::<usize>();
+        let mut p = Part {
+            text: String::with_capacity(sets.iter().map(len).sum()),
+            fields: Vec::with_capacity(sets.len()),
+            names: Vec::with_capacity(sets.iter().map(|s| s.difficulties.len()).sum()),
+            authors: Vec::new(),
+        };
+        for s in sets {
+            let mut starts = [0; FIELD_COUNT + 1];
+            for (i, f) in fields(s).iter().enumerate() {
+                starts[i] = p.text.len() as u32;
+                p.text.extend(f.chars().map(fold));
+                p.text.push('\0');
+            }
+            starts[FIELD_COUNT] = p.text.len() as u32;
+            p.fields.push(starts);
+            for d in s.difficulties.iter() {
+                if !d.rare().author.is_empty() {
+                    p.authors.push((p.names.len() as u32, fold_str(&d.rare().author)));
+                }
+                p.text.extend(d.name.chars().map(fold));
+                p.names.push(p.text.len() as u32);
+                p.text.push('\0');
+            }
         }
-        let diff_authors = s.difficulties.iter().enumerate().filter(|(_, d)| !d.rare().author.is_empty()).map(|(i, d)| (i as u32, fold_str(&d.rare().author))).collect();
-        SetText { hay, diff_hay, diff_ends: diff_ends.into(), diff_authors, field_offsets: off }
+        p
+    }
+}
+
+/// Folded searchable text of one set and its difficulty names.
+#[derive(Clone, Copy)]
+struct SetText<'a> {
+    part: &'a Part,
+    fields: &'a [u32; FIELD_COUNT + 1],
+    /// the set's difficulties in `Part::names`
+    first: usize,
+    end: usize,
+}
+
+impl<'a> SetText<'a> {
+    fn cut(&self, from: usize, to: usize) -> &'a str {
+        &self.part.text[from..to]
     }
 
-    fn diff_name(&self, diff: usize) -> &str {
-        let start = if diff == 0 { 0 } else { self.diff_ends[diff - 1] as usize + 1 };
-        &self.diff_hay[start..self.diff_ends[diff] as usize]
+    /// The seven fields, each followed by `\0`: a plain term is one `contains` in it.
+    fn hay(&self) -> &'a str {
+        self.cut(self.fields[0] as usize, self.fields[FIELD_COUNT] as usize)
     }
 
-    fn diff_author(&self, diff: usize) -> &str {
-        self.diff_authors.iter().find(|(i, _)| *i as usize == diff).map_or_else(|| self.field(0), |(_, author)| author)
+    /// The difficulty names with `\0` between them.
+    fn names(&self) -> &'a str {
+        let from = self.fields[FIELD_COUNT] as usize;
+        self.cut(from, if self.first == self.end { from } else { self.part.names[self.end - 1] as usize })
+    }
+
+    fn diff_name(&self, diff: usize) -> &'a str {
+        let from = if diff == 0 { self.fields[FIELD_COUNT] } else { self.part.names[self.first + diff - 1] + 1 };
+        self.cut(from as usize, self.part.names[self.first + diff] as usize)
+    }
+
+    fn diff_author(&self, diff: usize) -> &'a str {
+        let own = self.part.authors.binary_search_by_key(&((self.first + diff) as u32), |(at, _)| *at);
+        own.map_or_else(|_| self.field(0), |i| &self.part.authors[i].1)
     }
 
     /// The folded text of field `i` (without the separator).
-    pub fn field(&self, i: usize) -> &str {
-        &self.hay[self.field_offsets[i] as usize..self.field_offsets[i + 1] as usize - 1]
+    fn field(&self, i: usize) -> &'a str {
+        self.cut(self.fields[i] as usize, self.fields[i + 1] as usize - 1)
     }
 }
 
@@ -71,11 +111,13 @@ pub type Bits = Vec<u64>;
 
 /// The search index of a library: folded text per set and per difficulty name, and the matches of recent search terms.
 pub struct SearchIndex {
-    pub sets: Vec<SetText>,
+    parts: Vec<Part>,
+    /// how many sets each part holds (the last one may hold fewer)
+    part_sets: usize,
     pub diff_base: Vec<u32>,
     /// term (folded, `Substring` mode, not excluding) -> difficulties it matches. Typing extends the term, and a match of the longer
     /// term is a match of every prefix, so a keystroke only looks at what the previous prefix matched.
-    cache: std::collections::HashMap<String, std::rc::Rc<Bits>>,
+    cache: std::collections::HashMap<String, std::sync::Arc<Bits>>,
     cache_order: std::collections::VecDeque<String>,
 }
 
@@ -89,25 +131,14 @@ fn set_bit(bits: &mut [u64], i: usize) {
     bits[i >> 6] |= 1 << (i & 63);
 }
 
-/// Whether the term occurs across the junction of `hay` and `diff_hay` (the old `all_hay` was their concatenation): only the
-/// last `term.len() - 1` bytes of `hay` and the first ones of `diff_hay` can take part in such a match.
-fn spans_junction(finder: &memchr::memmem::Finder<'_>, hay: &[u8], diff_hay: &[u8], term_len: usize) -> bool {
-    if term_len <= 1 {
-        return false;
-    }
-    let mut window = Vec::with_capacity(hay.len().min(term_len - 1) + diff_hay.len().min(term_len - 1));
-    window.extend_from_slice(&hay[hay.len().saturating_sub(term_len - 1)..]);
-    window.extend_from_slice(&diff_hay[..diff_hay.len().min(term_len - 1)]);
-    finder.find(&window).is_some()
-}
-
 impl SearchIndex {
-    pub fn new(sets: &[SetInfo]) -> SearchIndex {
+    pub fn new<S: std::ops::Deref<Target = SongSet> + Sync>(sets: &[S]) -> SearchIndex {
         // Folding a big library's text takes a while on one core, with the window waiting: a thread for every part of the sets.
         let threads = if sets.len() < 1000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) };
-        let texts = std::thread::scope(|scope| {
-            let parts: Vec<_> = sets.chunks(sets.len().div_ceil(threads).max(1)).map(|part| scope.spawn(|| part.iter().map(SetText::new).collect::<Vec<_>>())).collect();
-            parts.into_iter().flat_map(|part| part.join().expect("fold the search text")).collect()
+        let part_sets = sets.len().div_ceil(threads).max(1);
+        let parts = std::thread::scope(|scope| {
+            let parts: Vec<_> = sets.chunks(part_sets).map(|part| scope.spawn(|| Part::new(part))).collect();
+            parts.into_iter().map(|part| part.join().expect("fold the search text")).collect()
         });
         let mut diff_base = Vec::with_capacity(sets.len() + 1);
         diff_base.push(0);
@@ -116,11 +147,13 @@ impl SearchIndex {
             end += s.difficulties.len() as u32;
             end
         }));
-        SearchIndex { sets: texts, diff_base, cache: Default::default(), cache_order: Default::default() }
+        SearchIndex { parts, part_sets, diff_base, cache: Default::default(), cache_order: Default::default() }
     }
 
-    pub fn diff_name(&self, set: usize, diff: usize) -> &str {
-        self.sets[set].diff_name(diff)
+    fn set(&self, set: usize) -> SetText<'_> {
+        let (part, at) = (&self.parts[set / self.part_sets], set % self.part_sets);
+        let base = self.diff_base[set - at];
+        SetText { part, fields: &part.fields[at], first: (self.diff_base[set] - base) as usize, end: (self.diff_base[set + 1] - base) as usize }
     }
 
     pub fn clear_cache(&mut self) {
@@ -129,17 +162,17 @@ impl SearchIndex {
     }
 
     pub fn words(&self) -> usize {
-        (self.diff_base[self.sets.len()] as usize).div_ceil(64)
+        (self.diff_base[self.diff_base.len() - 1] as usize).div_ceil(64)
     }
 
     /// The difficulties `f` matches as a search term (`BeatmapInfo.Match` for one term: the difficulty name or the metadata).
-    pub fn term_bits(&mut self, f: &OptionalTextFilter) -> std::rc::Rc<Bits> {
+    pub fn term_bits(&mut self, f: &OptionalTextFilter) -> std::sync::Arc<Bits> {
         let cacheable = f.match_mode() == MatchMode::Substring && !f.exclude_term;
         if cacheable && let Some(hit) = self.cache.get(f.folded_term()) {
             return hit.clone();
         }
         let mut out = vec![0u64; self.words()];
-        let n_sets = self.sets.len();
+        let n_sets = self.diff_base.len() - 1;
         if cacheable {
             let finder = memchr::memmem::Finder::new(f.folded_term().as_bytes());
             // the longest cached prefix of the term bounds what can match
@@ -162,23 +195,21 @@ impl SearchIndex {
                                     cur_set += 1;
                                 }
                                 cur_end = self.diff_base[cur_set + 1] as usize;
-                                cur_match = finder.find(self.sets[cur_set].hay.as_bytes()).is_some();
+                                cur_match = finder.find(self.set(cur_set).hay().as_bytes()).is_some();
                                 cur_valid = true;
                             }
-                            if cur_match || finder.find(self.sets[cur_set].diff_name(i - self.diff_base[cur_set] as usize).as_bytes()).is_some() {
+                            if cur_match || finder.find(self.set(cur_set).diff_name(i - self.diff_base[cur_set] as usize).as_bytes()).is_some() {
                                 set_bit(&mut out, i);
                             }
                         }
                     }
                 }
                 None => {
-                    // a term can only match across the `hay`/`diff_hay` junction if it contains the `\0` separator there
-                    let term_has_nul = term.as_bytes().contains(&0);
                     for si in 0..n_sets {
                         let (a, b) = (self.diff_base[si] as usize, self.diff_base[si + 1] as usize);
-                        let set = &self.sets[si];
-                        let in_hay = finder.find(set.hay.as_bytes()).is_some();
-                        if !in_hay && finder.find(set.diff_hay.as_bytes()).is_none() && !(term_has_nul && spans_junction(&finder, set.hay.as_bytes(), set.diff_hay.as_bytes(), term.len())) {
+                        let set = self.set(si);
+                        let in_hay = finder.find(set.hay().as_bytes()).is_some();
+                        if !in_hay && finder.find(set.names().as_bytes()).is_none() {
                             continue;
                         }
                         if in_hay {
@@ -204,7 +235,7 @@ impl SearchIndex {
                     if candidates.as_ref().is_some_and(|c| !bit(c, i)) {
                         continue;
                     }
-                    let set = &self.sets[si];
+                    let set = self.set(si);
                     let t = Texts { set, diff_name: set.diff_name(i - a), diff_author: set.diff_author(i - a) };
                     if f.matches_folded(t.diff_name) || t.metadata_matches(f) {
                         set_bit(&mut out, i);
@@ -212,7 +243,7 @@ impl SearchIndex {
                 }
             }
         }
-        let rc = std::rc::Rc::new(out);
+        let rc = std::sync::Arc::new(out);
         if cacheable {
             let key = f.folded_term().to_string();
             self.cache.insert(key.clone(), rc.clone());
@@ -247,7 +278,7 @@ impl SearchIndex {
 
 /// What a text filter needs to see of a difficulty.
 struct Texts<'a> {
-    set: &'a SetText,
+    set: SetText<'a>,
     diff_name: &'a str,
     diff_author: &'a str,
 }
@@ -256,7 +287,7 @@ impl Texts<'_> {
     /// lazer: BeatmapMetadataInfoExtensions.Match(metadata, filter) (the seven fields)
     fn metadata_matches(&self, f: &OptionalTextFilter) -> bool {
         if f.match_mode() == MatchMode::Substring && !f.exclude_term {
-            return self.set.hay.contains(f.folded_term());
+            return self.set.hay().contains(f.folded_term());
         }
         (0..FIELD_COUNT).any(|i| f.matches_folded(self.set.field(i)))
     }
@@ -294,12 +325,13 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
     if !matched {
         return false;
     }
-    let texts = Texts { set: &index.sets[set], diff_name: index.diff_name(set, diff), diff_author: index.sets[set].diff_author(diff) };
+    let text = index.set(set);
+    let texts = Texts { set: text, diff_name: text.diff_name(diff), diff_author: text.diff_author(diff) };
     if !criteria.search_terms.is_empty() && !terms_checked {
         matched = match_terms(&criteria.search_terms, &texts);
         // if a match wasn't found via text matching of terms, do a second catch-all check matching against online IDs.
         if !matched && let Some(n) = criteria.search_number {
-            matched = d.rare().online_id == n || s.online_id == n;
+            matched = d.rare().online_id == n || s.online() == n;
         }
     }
     if !matched {
@@ -315,8 +347,8 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
     matched &= !criteria.overall_difficulty.has_filter() || criteria.overall_difficulty.is_in_range(d.overall_difficulty);
     matched &= !criteria.length.has_filter() || criteria.length.is_in_range(d.length_ms);
     matched &= !criteria.last_played.has_filter() || criteria.last_played.is_in_range(d.last_played_ms.unwrap_or(super::query_dates::DATE_MIN));
-    matched &= !criteria.date_ranked.has_filter() || s.date_ranked_ms.is_some_and(|v| criteria.date_ranked.is_in_range(v));
-    matched &= !criteria.date_submitted.has_filter() || s.date_submitted_ms.is_some_and(|v| criteria.date_submitted.is_in_range(v));
+    matched &= !criteria.date_ranked.has_filter() || s.dates().ranked_ms.is_some_and(|v| criteria.date_ranked.is_in_range(v));
+    matched &= !criteria.date_submitted.has_filter() || s.dates().submitted_ms.is_some_and(|v| criteria.date_submitted.is_in_range(v));
     matched &= !criteria.bpm.has_filter() || criteria.bpm.is_in_range(d.bpm);
     matched &= !criteria.beat_divisor.has_filter() || criteria.beat_divisor.is_in_range(d.rare().beat_divisor);
     // shortcut: the set's status stands for the difficulty's `Status` (lazer stores one per difficulty; equal after import), upgrade with per-difficulty data
@@ -424,11 +456,11 @@ pub fn compare_beatmaps(sa: &SetInfo, da: usize, sb: &SetInfo, db: usize, stars:
         }
         SortMode::Title => title(sa, sb),
         SortMode::Author => ordinal_sort_by_case(&sa.creator, &sb.creator),
-        SortMode::Source => ordinal_sort_by_case(&sa.source, &sb.source),
+        SortMode::Source => ordinal_sort_by_case(&sa.song_source, &sb.song_source),
         SortMode::Difficulty => stars.0.partial_cmp(&stars.1).unwrap_or(Ordering::Equal),
-        SortMode::DateAdded => sb.date_added_ms.cmp(&sa.date_added_ms),
-        SortMode::DateRanked => cmp_opt(sb.date_ranked_ms, sa.date_ranked_ms),
-        SortMode::DateSubmitted => cmp_opt(sb.date_submitted_ms, sa.date_submitted_ms),
+        SortMode::DateAdded => sb.date_added().cmp(&sa.date_added()),
+        SortMode::DateRanked => cmp_opt(sb.dates().ranked_ms, sa.dates().ranked_ms),
+        SortMode::DateSubmitted => cmp_opt(sb.dates().submitted_ms, sa.dates().submitted_ms),
         SortMode::LastPlayed => {
             if aggregate {
                 compare_aggregate(sb, sa, |d| d.last_played_ms.map_or(i64::MIN / 1000, |v| v / 1000) as f64)
@@ -448,7 +480,7 @@ pub fn compare_beatmaps(sa: &SetInfo, da: usize, sb: &SetInfo, db: usize, stars:
         c = title(sa, sb);
     }
     if c == Ordering::Equal {
-        c = sb.date_added_ms.cmp(&sa.date_added_ms);
+        c = sb.date_added().cmp(&sa.date_added());
     }
     // If both failed to break the tie, fallback to our internal GUID for stability.
     if c == Ordering::Equal {
@@ -514,7 +546,7 @@ mod tests {
                 let mut s = SetInfo::new(i as u64 + 1, rng.pick(&TITLES), rng.pick(&ARTISTS), rng.pick(&CREATORS));
                 s.title_unicode = rng.pick(&TITLES).into();
                 s.artist_unicode = rng.pick(&ARTISTS).into();
-                s.source = rng.pick(&SOURCES).into();
+                s.song_source = rng.pick(&SOURCES).into();
                 s.tags = rng.pick(&TAGS).into();
                 for _ in 0..=rng.below(5) {
                     s.push(super::super::data::DifficultyInfo { name: rng.pick(&NAMES).into(), ..Default::default() });
@@ -531,7 +563,7 @@ mod tests {
         let mut out = Vec::new();
         let mut flat = 0usize;
         for s in sets {
-            let fields = [&s.creator, &s.artist, &s.artist_unicode, &s.title, &s.title_unicode, &s.source, &s.tags];
+            let fields = [&s.creator, &s.artist, &s.artist_unicode, &s.title, &s.title_unicode, &s.song_source, &s.tags];
             let mut hay = String::with_capacity(fields.iter().map(|f| f.len() + 1).sum());
             for f in fields {
                 hay.extend(f.chars().map(fold));
@@ -569,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn suffix_only_index_matches_the_old_all_hay_rule() {
+    fn the_index_matches_the_old_all_hay_rule() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         let sets = generated_sets(&mut rng, 300);
         let mut index = SearchIndex::new(&sets);
@@ -614,20 +646,5 @@ mod tests {
         let stream = old_reference(&sets, &fold_str("stream"));
         let want: Vec<usize> = stream.into_iter().filter(|i| old_reference(&sets, &fold_str("insane")).contains(i)).collect();
         assert_eq!(both, want, "two terms");
-    }
-
-    /// Measurement (ignored): bytes the index's per-set strings hold for a generated library of 20,000 sets, before and after
-    /// the suffix-only change -- run by hand with
-    /// `cargo test -p osu-lazer --lib suffix_only -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "measurement: prints index bytes, run by hand"]
-    fn measure_index_bytes() {
-        let mut rng = Rng(0x853C_49E6_748F_EA9B);
-        let sets = generated_sets(&mut rng, 20_000);
-        let index = SearchIndex::new(&sets);
-        let hay: usize = index.sets.iter().map(|s| s.field_offsets[7] as usize).sum();
-        let suffix: usize = index.sets.iter().map(|s| s.diff_hay.len()).sum();
-        // before the change each set also held `all_hay`, a second copy of `hay` with the suffix appended
-        eprintln!("20,000 sets: hay {hay} bytes, difficulty suffix {suffix} bytes; held before {} bytes, after {} bytes, saved {} bytes", 2 * hay + suffix, hay + suffix, hay);
     }
 }

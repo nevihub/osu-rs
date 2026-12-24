@@ -1,8 +1,8 @@
 //! `.osz` unpacking and scanning of the songs folder.
 
-use crate::cache::{In, Out, checked_body, decode_diffs, encode_diff, many, mtime_ns, write_atomic};
-use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
-use osu_core::Text;
+use crate::cache::{In, Out, checked_body, decode_diffs, many, mtime_ns, write_atomic};
+use crate::{osu_header, BeatmapSet, LibraryError, OsuFiles, SetFiles, Source};
+use osu_core::SongSet;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -316,39 +316,16 @@ struct ImportedRec {
     names: Vec<String>,
     /// (file name, size, modified time in ns) of each `.osu` file directly in the folder, in name order.
     stamps: Vec<(String, u64, u64)>,
-    title: Text,
-    title_unicode: Text,
-    artist: Text,
-    artist_unicode: Text,
-    creator: Text,
-    tags: Text,
-    song_source: Text,
-    online_id: Option<u64>,
-    /// osu!standard difficulties only (empty for a folder without any).
-    diffs: Arc<[Difficulty]>,
+    /// osu!standard difficulties only (none for a folder without any).
+    info: Arc<SongSet>,
+    osu_files: OsuFiles,
 }
 
 impl ImportedRec {
     /// The folder as a set; `None` when it has no osu!standard difficulty.
     fn to_set(&self, dir: &Path) -> Option<BeatmapSet> {
-        if self.diffs.is_empty() {
-            return None;
-        }
-        Some(BeatmapSet {
-            title: self.title.clone(),
-            title_unicode: self.title_unicode.clone(),
-            artist: self.artist.clone(),
-            artist_unicode: self.artist_unicode.clone(),
-            creator: self.creator.clone(),
-            online_id: self.online_id,
-            date_added_ms: None,
-            source: Source::Imported,
-            tags: self.tags.clone(),
-            song_source: self.song_source.clone(),
-            user_tags: Vec::new(),
-            difficulties: self.diffs.clone(),
-            files: SetFiles::Dir { dir: dir.to_path_buf(), names: self.names.clone() },
-        })
+        let files = SetFiles::Dir { dir: dir.to_path_buf(), names: self.names.clone() };
+        (!self.info.difficulties.is_empty()).then(|| BeatmapSet { info: self.info.clone(), source: Source::Imported, files, osu_files: self.osu_files.clone() })
     }
 }
 
@@ -403,22 +380,15 @@ pub(crate) fn scan_songs_dir_cached(songs_dir: &Path, cache_dir: Option<&Path>) 
                         dir_name: dir_name.clone(),
                         names: set_names.clone(),
                         stamps: st.clone(),
-                        title: set.title.clone(),
-                        title_unicode: set.title_unicode.clone(),
-                        artist: set.artist.clone(),
-                        artist_unicode: set.artist_unicode.clone(),
-                        creator: set.creator.clone(),
-                        tags: set.tags.clone(),
-                        song_source: set.song_source.clone(),
-                        online_id: set.online_id,
-                        diffs: set.difficulties.clone(),
+                        info: set.info.clone(),
+                        osu_files: set.osu_files.clone(),
                     });
                 }
                 sets.push(set);
             }
             None => {
                 if let Some(st) = &stamps {
-                    recs.push(ImportedRec { dir_name: dir_name.clone(), names, stamps: st.clone(), title: Text::default(), title_unicode: Text::default(), artist: Text::default(), artist_unicode: Text::default(), creator: Text::default(), tags: Text::default(), song_source: Text::default(), online_id: None, diffs: Arc::default() });
+                    recs.push(ImportedRec { dir_name: dir_name.clone(), names, stamps: st.clone(), info: Arc::default(), osu_files: OsuFiles::default() });
                 }
             }
         }
@@ -453,12 +423,7 @@ fn encode_imported(songs_dir: &Path, recs: &[ImportedRec]) -> Vec<u8> {
             o.u64(*len);
             o.u64(*mtime);
         }
-        o.strs(&[&r.title, &r.title_unicode, &r.artist, &r.artist_unicode, &r.creator, &r.tags, &r.song_source]);
-        o.opt(r.online_id, Out::u64);
-        o.u32(r.diffs.len() as u32);
-        for d in r.diffs.iter() {
-            encode_diff(&mut o, d, false);
-        }
+        crate::stable::encode_info(&mut o, &r.info, &r.osu_files);
     }
     o.finish(IMPORTED_END)
 }
@@ -474,8 +439,9 @@ fn decode_imported(b: &[u8], songs_dir: &Path) -> Option<Vec<ImportedRec>> {
         let stamps = many(i, 20, |i| Some((i.str()?, i.u64()?, i.u64()?)))?;
         let [title, title_unicode, artist, artist_unicode, creator, tags, song_source] = i.strs()?;
         let online_id = i.opt(|i| i.u64())?;
-        let diffs = decode_diffs(i, false)?.into();
-        Some(ImportedRec { dir_name, names, stamps, title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, diffs })
+        let (difficulties, osu_files) = decode_diffs(i, false)?;
+        let info = SongSet { title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, difficulties, ..Default::default() };
+        Some(ImportedRec { dir_name, names, stamps, info: info.into(), osu_files })
     })?;
     (i.at == i.b.len()).then_some(recs)
 }
@@ -532,7 +498,7 @@ impl BeatmapSet {
         let Some(dir) = self.imported_dir() else { return false };
         let Ok(Some(now)) = scan_set_dir(dir) else { return false };
         now.difficulties.len() == self.difficulties.len() && now.difficulties.iter().zip(self.difficulties.iter())
-            .all(|(a, b)| a.osu_ref == b.osu_ref && a.md5.is_some() && a.md5 == b.md5)
+            .all(|(a, b)| a.md5.is_some() && a.md5 == b.md5) && now.osu_files == self.osu_files
     }
 }
 
@@ -541,22 +507,7 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
     let mut names = Vec::new();
     list_files(dir, dir, &mut names)?;
     names.sort();
-    let mut set = BeatmapSet {
-        title: Text::default(),
-        title_unicode: Text::default(),
-        artist: Text::default(),
-        artist_unicode: Text::default(),
-        creator: Text::default(),
-        online_id: None,
-        date_added_ms: None,
-        source: Source::Imported,
-        tags: Text::default(),
-        song_source: Text::default(),
-        user_tags: Vec::new(),
-        difficulties: Arc::default(),
-        files: SetFiles::Dir { dir: dir.to_path_buf(), names: Vec::new() },
-    };
-    let mut diffs = Vec::new();
+    let (mut info, mut rows, mut kept) = (SongSet::default(), Vec::new(), Vec::new());
     for n in names.iter().filter(|n| !n.contains('/') && n.to_lowercase().ends_with(".osu")) {
         let p = dir.join(n);
         // A giant or broken `.osu` is skipped, not read whole: the set's other difficulties still list.
@@ -565,41 +516,18 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
         if h.mode != 0 {
             continue;
         }
-        if diffs.is_empty() {
-            set.title = h.title.into();
-            set.title_unicode = h.title_unicode.into();
-            set.artist = h.artist.into();
-            set.artist_unicode = h.artist_unicode.into();
-            set.creator = h.creator.into();
-            set.online_id = h.set_id;
-            set.tags = h.tags.into();
-            set.song_source = h.song_source.into();
+        if rows.is_empty() {
+            info = h.info();
         }
-        diffs.push(Difficulty {
-            name: h.version.into(),
-            audio_file: h.audio.into(),
-            background_file: h.background.into(),
-            length_ms: h.length_ms,
-            bpm: h.bpm,
-            star_rating: None,
-            // lazer's `MD5Hash` of the file: the star rater and the md5 lookups (collections, scores) need it
-            md5: Some(format!("{:x}", md5::compute(&bytes)).into()),
-            last_played_ms: None,
-            preview_time_ms: h.preview_time_ms,
-            approach_rate: h.approach_rate,
-            circle_size: h.circle_size,
-            overall_difficulty: h.overall_difficulty,
-            drain_rate: h.drain_rate,
-            osu_ref: n.clone(),
-            rare: None,
-        });
+        rows.push(h.row(&bytes));
+        kept.push(n);
     }
-    if diffs.is_empty() {
+    if rows.is_empty() {
         return Ok(None);
     }
-    set.difficulties = diffs.into();
-    set.files = SetFiles::Dir { dir: dir.to_path_buf(), names };
-    Ok(Some(set))
+    info.difficulties = rows.into();
+    let osu_files = kept.into_iter().collect();
+    Ok(Some(BeatmapSet { info: info.into(), source: Source::Imported, files: SetFiles::Dir { dir: dir.to_path_buf(), names }, osu_files }))
 }
 
 #[cfg(test)]

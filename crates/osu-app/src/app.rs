@@ -1667,6 +1667,7 @@ impl App {
             // retry opens nothing again).
             drop(opened_for_play);
             kit.skin_opened = None;
+            crate::legacy::release_other_skins(self.args.skin.as_deref());
             if let Some(mut text) = kit.text_upload.take() && !self.assets.text_loaded() {
                 loop {
                     match text.step(r) {

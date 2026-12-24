@@ -350,6 +350,18 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.lazer.is_some() && lazer_select::wanted()
     }
 
+    /// The play has the window: the song list's search index is not needed until the menu is back.
+    pub(crate) fn release_search_index(&mut self) {
+        if let Some(l) = self.lazer.as_mut() { l.host.screen.model.release_index() }
+    }
+
+    /// Makes a released search index again on a thread, once a screen that leads to the song list shows (not on a retry's way to the next play).
+    fn wake_search_index(&mut self) {
+        if self.lazer_on() && !matches!(self.screens.screen(), Shown::Loader | Shown::Player) && let Some(l) = self.lazer.as_mut() {
+            l.host.screen.model.rebuild_index();
+        }
+    }
+
     /// Whether the main menu is the current screen.
     fn main_active(&self) -> bool {
         self.lazer_menu.is_some() && self.lazer_on() && self.screens.screen() == Shown::MainMenu
@@ -1530,6 +1542,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     fn attach_inner(&mut self, window: Option<Arc<Window>>, mut host: Renderer, kit: &mut Kit) {
+        self.wake_search_index();
         let mut t = Instant::now();
         let stable = crate::settings::presentation() == crate::settings::Presentation::Stable;
         if stable && kit.ui.is_none() {
@@ -1926,3 +1939,6 @@ fn lap(what: &str, t: &mut Instant) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "../tests/it/search_index_release_tests.rs"]
+mod search_index_release_tests;

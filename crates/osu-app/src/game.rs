@@ -451,7 +451,7 @@ pub struct RunPrep {
 
 /// Reads lazer's skin index on a thread of its own: the first menu frame asks for it (`menu_bg` resolves the skin class), and
 /// read there it made the window thread copy and parse the whole database. Whoever asks while the thread still reads
-/// waits for it (`lazer_db::cached` holds its lock), so nothing is read twice. Test builds read nothing.
+/// waits for it (`lazer_db`'s cache holds its lock), so nothing is read twice. Test builds read nothing.
 fn warm_skin_index() {
     if settings::built_for_tests() {
         return;
@@ -1252,6 +1252,7 @@ impl Game<'_, '_> {
             Ok(()) => {
                 hub::set_background(play.background());
                 self.play = Some(play);
+                if let Some(menu) = self.menu.as_mut() { menu.release_search_index() }
             }
             Err(e) => {
                 // Back to the menu with the reason (the play kept the window and renderer for this).

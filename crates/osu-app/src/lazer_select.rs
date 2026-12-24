@@ -9,10 +9,9 @@
 //! ([`SampleBank`]).
 
 use osu_audio::{AudioEngine, SampleId};
-use osu_core::Text;
-use osu_library::{DifficultyRef, Library, SetId, Source};
+use osu_library::{DifficultyRef, Library, SetId};
 use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
-use osu_lazer::song_select::data::{OnlineStatus, SetInfo};
+use osu_lazer::song_select::data::SetInfo;
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
 use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
@@ -69,23 +68,8 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut set = SetInfo::new(i as u64, s.title.clone(), s.artist.clone(), s.creator.clone());
+            let mut set = SetInfo::of(i as u64, Arc::clone(&s.info));
             set.can_delete = s.imported_dir().and_then(Path::parent).is_some_and(|p| Some(p) == own.as_deref());
-            // An original identical to the romanisation needs no second copy: `preferred_text` falls back to the
-            // romanised side when the original is empty, and the search fields already carry the romanised text, so
-            // display and `title=`/`artist=` filters read the same (the differing original is kept, as before).
-            set.title_unicode = if s.title_unicode == s.title { Text::default() } else { s.title_unicode.clone() };
-            set.artist_unicode = if s.artist_unicode == s.artist { Text::default() } else { s.artist_unicode.clone() };
-            set.online_id = s.online_id.map_or(-1, |o| o as i32);
-            set.date_added_ms = s.date_added_ms.unwrap_or(0);
-            // lazer: BeatmapMetadata.Tags, Source and UserTags: what the search and `tag=` / `source=` filters read
-            set.tags = s.tags.clone();
-            set.source = s.song_source.clone();
-            set.user_tags = s.user_tags.clone();
-            set.status = match s.source {
-                Source::Lazer | Source::Imported | Source::Stable => OnlineStatus::None,
-            };
-            set.difficulties = Arc::clone(&s.difficulties);
             set
         })
         .collect()
@@ -117,9 +101,8 @@ pub(crate) fn current_collections(lib: &Library) -> Vec<osu_lazer::song_select::
 
 /// The immutable, library-derived data of lazer's song select, made as a whole so a background thread can build it
 /// beside the library open (which already builds the stable menu's model of the same library there) and the window
-/// thread only hands it to the carousel: [`sets_of`] clones every set's and difficulty's strings (~82k difficulties
-/// on the player's library), and making them at `prebuild_lazer` / a library swap put that clone walk back on the
-/// window thread. Made only for the library it was prepared from; `for_library` refuses any other
+/// thread only hands it to the carousel: [`sets_of`] walks every set (~23k on the player's library),
+/// and making them at `prebuild_lazer` / a library swap put that walk back on the window thread. Made only for the library it was prepared from; `for_library` refuses any other
 /// (including a different library with the same number of sets), and the callers fall back to making it on the spot, exactly as before.
 pub struct PreparedSelect {
     source: Arc<Library>,

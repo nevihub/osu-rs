@@ -19,6 +19,8 @@ pub enum SkinError {
          lazer's built-in Argon/Triangles skins have no files"
     )]
     NotAFileSkin { name: String, class: String },
+    #[error("the file list of skin {0:?} was released: read the skin index again")]
+    FilesReleased(String),
 }
 
 impl SkinError {

@@ -4,7 +4,7 @@ use super::hud::{HealthSet, HudSet};
 use super::{Anim, ArrowSet, BallSet, CircleSet, CursorSet, Img, JudgeSet, Legacy, SpinnerSet};
 use osu_render::{Color, Renderer, SpriteFont};
 use osu_skin::elements::{self, CircleKind, Judgement, JudgementKind};
-use osu_skin::{Colour, Font, Skin, SkinIndex, SkinOptions, SkinStack, Tex};
+use osu_skin::{Colour, Font, Skin, SkinEntry, SkinIndex, SkinOptions, SkinStack, Tex};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -132,6 +132,20 @@ fn cached_index() -> Result<Arc<SkinIndex>, String> {
     crate::lazer_db::skin_index()
 }
 
+/// The first skin whose name has all the words of `choice`.
+fn named<'a>(index: &'a SkinIndex, choice: &str) -> Option<&'a SkinEntry> {
+    let words: Vec<String> = choice.split_whitespace().map(str::to_lowercase).collect();
+    index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
+        let n = s.name.to_lowercase();
+        words.iter().all(|w| n.contains(w))
+    })
+}
+
+/// A play has its skin (`choice` as for [`pick`]): the files of the others are let go until one is wanted.
+pub(crate) fn release_other_skins(choice: Option<&str>) {
+    crate::lazer_db::release_skin_files(|index| choice.map_or_else(|| index.selected(), |c| named(index, c)).map(|s| s.id.clone()));
+}
+
 /// lazer's classic skin (`DefaultLegacySkin`) opened from its files, `None` without lazer's resources.
 pub fn classic_skin() -> Option<Skin> {
     Skin::from_folder(&classic_dir()?, SkinOptions { is_classic_default: true, ..SkinOptions::default() }).ok()
@@ -187,13 +201,7 @@ pub fn chosen_class(choice: Option<&str>) -> Option<String> {
         return choice.is_none().then(|| ARGON.to_string());
     };
     let entry = match choice {
-        Some(c) => {
-            let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
-            index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
-                let n = s.name.to_lowercase();
-                words.iter().all(|w| n.contains(w))
-            })?
-        }
+        Some(c) => named(&index, c)?,
         None => match index.selected() {
             Some(s) => s,
             None => return Some(ARGON.to_string()),
@@ -235,20 +243,13 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
         }
     };
     let entry = match choice {
-        Some(c) => {
-            let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
-            let found = index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
-                let n = s.name.to_lowercase();
-                words.iter().all(|w| n.contains(w))
-            });
-            match found {
-                Some(s) => s,
-                None => {
-                    let names: Vec<&str> = index.skins.iter().map(|s| s.name.as_str()).collect();
-                    return Err(format!("--skin {c:?}: no skin name contains all those words; the index has: {}", names.join(" | ")));
-                }
+        Some(c) => match named(&index, c) {
+            Some(s) => s,
+            None => {
+                let names: Vec<&str> = index.skins.iter().map(|s| s.name.as_str()).collect();
+                return Err(format!("--skin {c:?}: no skin name contains all those words; the index has: {}", names.join(" | ")));
             }
-        }
+        },
         None => match index.selected() {
             Some(s) => s,
             None => return Ok(None),
@@ -267,7 +268,7 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
             Some(dir) => Some(Skin::from_folder(dir, classic_opts).map_err(err)?),
             None => None,
         };
-        (index.open_entry(entry).map_err(err)?, fb)
+        (crate::lazer_db::open_skin(&index, entry)?, fb)
     } else {
         // Argon, Triangles and the 2008 skin have no image files here; Argon and Triangles have their own drawing (`lazer_field`, `lazer_hud`).
         return match choice {
@@ -289,19 +290,13 @@ fn active_skin(choice: Option<&str>) -> Option<Skin> {
     }
     let index = cached_index().ok()?;
     let entry = match choice {
-        Some(c) => {
-            let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
-            index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
-                let n = s.name.to_lowercase();
-                words.iter().all(|w| n.contains(w))
-            })?
-        }
+        Some(c) => named(&index, c)?,
         None => index.selected()?,
     };
     if !entry.is_file_skin() {
         return None;
     }
-    index.open_entry(entry).ok()
+    crate::lazer_db::open_skin(&index, entry).ok()
 }
 
 /// Loads the active user skin's `menu-background` texture (`SkinBackground`) as straight RGBA,

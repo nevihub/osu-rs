@@ -135,9 +135,9 @@ fn lazer_preview_starts_without_a_second_rest() {
 }
 
 /// A library of one map, a saved score for it, and the menu on song select.
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    lib: Arc<Library>,
+    pub(super) lib: Arc<Library>,
     md5: String,
     // Held for the fixture's life: the score store and the live settings are process-wide, so tests using a
     // fixture must not run beside a sibling that imports/clears scores or switches the presentation.
@@ -166,7 +166,7 @@ fn track_library(audio: &str, length_ms: f64) -> (tempfile::TempDir, Arc<Library
 
 /// A library of sets with the given online ids (the beatmap listing presents a set by its online id):
 /// set `i` is titled "Set i" with difficulties Normal/Insane.
-fn present_library(online_ids: &[Option<u64>]) -> (tempfile::TempDir, Arc<Library>) {
+pub(super) fn present_library(online_ids: &[Option<u64>]) -> (tempfile::TempDir, Arc<Library>) {
     let dir = tempfile::tempdir().unwrap();
     let hash = "a".repeat(64);
     let diff = |name: &str, md5: &str| {
@@ -189,11 +189,11 @@ fn present_library(online_ids: &[Option<u64>]) -> (tempfile::TempDir, Arc<Librar
     (dir, Arc::new(lib))
 }
 
-fn menu_inputs(lib: &Arc<Library>) -> (Args, StableMenu) {
+pub(super) fn menu_inputs(lib: &Arc<Library>) -> (Args, StableMenu) {
     (crate::args::parse(std::iter::empty()).unwrap(), StableMenu::new(Arc::clone(lib)))
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let lock = crate::scores::test_lock();
     let (dir, lib, md5) = track_library("audio.mp3", 20000.0);
     crate::scores::import_lazer(vec![crate::scores::tests::sample(&md5, 1_000_000, 1, true)]);
@@ -305,7 +305,7 @@ fn music_keys_restart_at_song_zero_and_a_pending_pause_survives_install() {
     assert_eq!(menu.list.menu.selection(), Some(d));
 }
 
-fn menu_on_song_select<'a>(lib: &'a Arc<Library>, list: &'a mut StableMenu, args: &'a crate::args::Args) -> MenuApp<'a, 'a> {
+pub(super) fn menu_on_song_select<'a>(lib: &'a Arc<Library>, list: &'a mut StableMenu, args: &'a crate::args::Args) -> MenuApp<'a, 'a> {
     let mut menu = MenuApp::new(lib, list, args.mods, args, None, None, None);
     let assets = crate::skin::asset_dir().unwrap();
     menu.lazer = Some(lazer_select::LazerSelect::new(Arc::clone(lib), osu_render::FontStore::new(100.0), assets, [1280.0, 720.0]));
@@ -317,7 +317,7 @@ fn menu_on_song_select<'a>(lib: &'a Arc<Library>, list: &'a mut StableMenu, args
 
 /// What the window owner does with a play that ends: the flow decides, and a `Results` build shows the score.
 /// `Some(end)` ends the play so; the returned build is what `Game::settle` would act on.
-fn play_ends(menu: &mut MenuApp, fx: &Fixture, end: crate::app::PlayEnd, launch: &Launch) -> Build {
+pub(super) fn play_ends(menu: &mut MenuApp, fx: &Fixture, end: crate::app::PlayEnd, launch: &Launch) -> Build {
     let results = end == crate::app::PlayEnd::Results;
     let built = menu.screens.play_ended(crate::screen_flow::PlayEnded { end, results, failure: None }).unwrap();
     if let Build::Results(l) = &built {
@@ -329,7 +329,7 @@ fn play_ends(menu: &mut MenuApp, fx: &Fixture, end: crate::app::PlayEnd, launch:
 }
 
 /// Song select picks the map with the given mods and the loader pushes the play, as `Game` does.
-fn start_play(menu: &mut MenuApp, fx: &Fixture, auto: bool) -> Launch {
+pub(super) fn start_play(menu: &mut MenuApp, fx: &Fixture, auto: bool) -> Launch {
     let difficulty = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 };
     let mut options = *menu.list.menu.options();
     options.auto = auto;

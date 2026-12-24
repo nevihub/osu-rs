@@ -23,6 +23,7 @@
 //! The reader never writes and never follows a ref outside the file: a malformed file is an error, not a panic.
 
 use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, SetFiles, Source};
+use osu_core::SongSet;
 use std::collections::HashMap;
 
 /// A malformed or unsupported file, with what was being read.
@@ -679,6 +680,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
             let mut song_source = String::new();
             let mut user_tags: Vec<String> = Vec::new();
             let mut diffs = Vec::new();
+            let mut hashes = Vec::new();
             for key in list_keys(file, sets_t.list_root(li, s_maps, row)?)? {
                 let (ml, mr) = maps_idx.find(key).ok_or_else(|| missing("Beatmap", key))?;
                 let Some(rk) = maps_t.link(ml, m_ruleset, mr)? else { return bad("a beatmap without a ruleset") };
@@ -734,9 +736,9 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                     circle_size: diff_t.cell(bl, b_cs)?.f32(br)?,
                     overall_difficulty: diff_t.cell(bl, b_od)?.f32(br)?,
                     drain_rate: diff_t.cell(bl, b_hp)?.f32(br)?,
-                    osu_ref: maps_t.strings(ml, m_hash)?.string(mr)?,
                     rare: None,
                 });
+                hashes.push(maps_t.strings(ml, m_hash)?.string(mr)?);
             }
             if diffs.is_empty() {
                 continue;
@@ -759,7 +761,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
             let online_id = online.get(row)?;
             let title = title.unwrap_or_default();
             let artist = artist.unwrap_or_default();
-            let set = BeatmapSet {
+            let info = SongSet {
                 title_unicode: crate::distinct_unicode(title_unicode.unwrap_or_default(), &title).into(),
                 title: title.into(),
                 artist_unicode: crate::distinct_unicode(artist_unicode.unwrap_or_default(), &artist).into(),
@@ -767,13 +769,12 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 creator: creator.unwrap_or_default().into(),
                 online_id: u64::try_from(online_id).ok().filter(|&i| i > 0),
                 date_added_ms: timestamp(&added, file, row)?,
-                source: Source::Lazer,
                 tags: tags.into(),
                 song_source: song_source.into(),
                 user_tags,
                 difficulties: diffs.into(),
-                files: SetFiles::Lazer(LazerFiles::from_blob(blob)),
             };
+            let set = BeatmapSet { info: info.into(), source: Source::Lazer, files: SetFiles::Lazer(LazerFiles::from_blob(blob)), osu_files: hashes.iter().collect() };
             // lazer: `usableBeatmapSets` is `!DeletePending && !Protected`: the intro's sets are kept apart, found by their hash
             let protected = match s_protected {
                 Some(c) => sets_t.cell(li, c)?.get(row)? != 0,

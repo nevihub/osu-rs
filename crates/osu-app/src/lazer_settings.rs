@@ -1285,6 +1285,8 @@ fn start_skin_refresh() -> Option<mpsc::Receiver<Vec<String>>> {
     let (send, recv) = mpsc::channel();
     match std::thread::Builder::new().name("lazer-skin-names".into()).spawn(move || {
         let _ = send.send(settings::skin_names());
+        // Another skin may be picked next: what a play let go is read here, not then.
+        crate::lazer_db::restore_skin_files();
     }) {
         Ok(_) => Some(recv),
         Err(e) => {
