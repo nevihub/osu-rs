@@ -431,6 +431,18 @@ impl SettingsPanel {
         self.scroll.current
     }
 
+    /// Puts a panel built again where the one before it was: its search and then its scroll.
+    pub fn restore_view(&mut self, tree: &mut Tree, search: &str, scroll: f64) {
+        if self.search.view.borrow_mut().set_text(tree, search, &mut Silent) {
+            self.apply_search(tree);
+        }
+        // the scroll clamps to the content, whose height `update` sets from the laid-out sections
+        tree.update();
+        self.update(tree);
+        tree.update();
+        self.scroll.scroll_to(tree, scroll, false);
+    }
+
     /// The samples the panel's own opening and closing played since the last call (`(name, balance)`).
     pub fn take_pop_samples(&self) -> Vec<(&'static str, f64)> {
         std::mem::take(&mut *self.pop_samples.borrow_mut())

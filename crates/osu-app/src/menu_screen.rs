@@ -365,10 +365,17 @@ impl<'r, 's> MenuApp<'r, 's> {
         if let Some(l) = self.lazer.as_mut() { l.host.screen.model.release_index() }
     }
 
+    /// A play is about to take the window: what only the menus draw is let go.
+    pub(crate) fn rest_for_play(&mut self) {
+        if let (Some(l), Some(host)) = (self.lazer.as_mut(), self.renderer.as_mut()) { l.rest(host) }
+        crate::lazer_settings::rest();
+    }
+
     /// Makes a released search index again on a thread, once a screen that leads to the song list shows (not on a retry's way to the next play).
     fn wake_search_index(&mut self) {
         if self.lazer_on() && !matches!(self.screens.screen(), Shown::Loader | Shown::Player) && let Some(l) = self.lazer.as_mut() {
             l.host.screen.model.rebuild_index();
+            l.wake();
         }
     }
 
@@ -2156,3 +2163,6 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/it/search_index_release_tests.rs"]
 mod search_index_release_tests;
+#[cfg(test)]
+#[path = "../tests/it/menu_rest_tests.rs"]
+mod menu_rest_tests;

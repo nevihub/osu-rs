@@ -7,9 +7,9 @@
 //! lazer keeps its textures in `osu.Game.Resources.dll`; the repo keeps what it needs as PNG files in `.assets/lazer`, one file per
 //! resource with the path's `/` written as `.` (`Textures.Cursor.menu-cursor.png` is lazer's `Textures/Cursor/menu-cursor`).
 
-use osu_render::{register_ui_image_in, register_ui_image_large, register_ui_image_leased_shared, register_ui_image_shared, ui_image_pixels, UiImage, UiImageLease, UiStore, Wrap};
+use osu_render::{read_ui_file, register_ui_image_file, register_ui_image_in, register_ui_image_large, register_ui_image_leased_shared, ui_image_pixels, ui_image_stands_alone, UiImage, UiImageLease, UiStore, Wrap};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug)]
@@ -131,22 +131,19 @@ impl TextureStore {
 
     /// The pixels are shared with the copy another store registered, while that one still waits for its upload: each screen makes
     /// its own store, and six of them load the same mod icons. Every copy gets its own place in the atlas, so how it is smoothed
-    /// does not change.
+    /// does not change. A picture too big for the atlas (the 1024 pixel logo) has no such place: one copy serves every store.
     fn load(&self, name: &str) -> Option<Texture> {
-        static LATEST: OnceLock<Mutex<HashMap<PathBuf, UiImage>>> = OnceLock::new();
-        let path = self.dir.join(format!("Textures.{}.png", name.replace('/', ".")));
+        type Latest = HashMap<Arc<Path>, (UiImage, u32, u32)>;
+        static LATEST: OnceLock<Mutex<Latest>> = OnceLock::new();
+        let path: Arc<Path> = self.dir.join(format!("Textures.{}.png", name.replace('/', "."))).into();
         let latest = LATEST.get_or_init(Default::default);
         let other = latest.lock().unwrap_or_else(|e| e.into_inner()).get(&path).copied();
-        let (rgba, w, h) = match other.and_then(ui_image_pixels) {
-            Some(kept) => kept,
-            None => {
-                let img = image::load_from_memory(&std::fs::read(&path).ok()?).ok()?.to_rgba8();
-                let (w, h) = img.dimensions();
-                (img.into_raw().into(), w, h)
-            }
-        };
-        let image = register_ui_image_shared(UiStore::Textures, Some(name), rgba, w, h, Wrap::None, Wrap::None)?;
-        latest.lock().unwrap_or_else(|e| e.into_inner()).insert(path, image);
+        if let Some((image, w, h)) = other.filter(|o| ui_image_stands_alone(o.0)) {
+            return Some(Texture::from_image(name, &self.label, image, w, h, self.scale_adjust));
+        }
+        let (rgba, w, h) = other.and_then(|o| ui_image_pixels(o.0)).or_else(|| read_ui_file(&path))?;
+        let image = register_ui_image_file(name, Arc::clone(&path), rgba, w, h)?;
+        latest.lock().unwrap_or_else(|e| e.into_inner()).insert(path, (image, w, h));
         Some(Texture::from_image(name, &self.label, image, w, h, self.scale_adjust))
     }
 }

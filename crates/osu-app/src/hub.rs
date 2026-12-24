@@ -32,6 +32,8 @@ pub struct Hub {
     /// Presentation=Lazer: lazer's settings overlay in place of `options` (built the first time it is asked for).
     pub lazer_options: Option<crate::lazer_settings::LazerSettings>,
     pub pending_skin_names: Option<Vec<String>>,
+    /// What is left of `lazer_options` while a play has it dropped.
+    pub(crate) kept_options: Option<crate::lazer_settings::Kept>,
     /// Presentation=Lazer: lazer's beatmap listing (built the first time it is opened, with the downloads setting on).
     pub lazer_listing: Option<crate::lazer_listing::LazerListing>,
     /// Presentation=Lazer: osu-rs's local profile page (built the first time the toolbar's user button opens it).
@@ -68,7 +70,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], drawn_pointer: None, mouse_left_down: false, window_focused: true, overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_profile: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], drawn_pointer: None, mouse_left_down: false, window_focused: true, overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, kept_options: None, lazer_listing: None, lazer_profile: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).

@@ -881,6 +881,8 @@ pub struct LazerSelect {
     panel_pics: crate::panel_pictures::PanelPictures,
     /// the main menu's picture: lazer's `BackgroundScreenDefault`
     pub menu_bg: crate::menu_bg::MenuBackground,
+    /// a play let go of the menus' pictures ([`rest`](Self::rest))
+    resting: bool,
     menu_intro_welcome: bool,
     beat: BeatTracker,
     map: Rc<RefCell<MapRead>>,
@@ -1000,6 +1002,7 @@ impl LazerSelect {
             pointer: None,
             panel_pics: crate::panel_pictures::PanelPictures::new(),
             menu_bg: crate::menu_bg::MenuBackground::new(),
+            resting: false,
             menu_intro_welcome: false,
             beat: BeatTracker::default(),
             map,
@@ -1446,6 +1449,8 @@ impl LazerSelect {
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
         self.host.cursor_rotation = crate::settings::cursor_rotation();
         self.bg.pump_host(host, dt);
+        self.wake(); // back from the loader of a retry
+        self.menu_bg.pump_wake(host, false);
         // a finished selection revision refreshes the wedge and the footer numbers before the host
         // ticks (its md5 reaches the scores through `selection_score_details` in the same menu frame)
         self.pump_selection();
@@ -1635,8 +1640,14 @@ impl LazerSelect {
     pub fn pump_picture(&mut self, host: &mut Renderer) {
         let (_, dt) = self.lap();
         self.bg.pump_host(host, dt);
+        self.menu_bg.pump_wake(host, false);
         self.drain_selection();
     }
+
+    /// A play takes the window: what only the menus draw leaves the GPU and memory until [`wake`](Self::wake).
+    pub(crate) fn rest(&mut self, host: &mut Renderer) { self.resting = true; self.menu_bg.rest(host, &self.lib, &self.assets); crate::menu_bg::MenuBackground::rest_ui_images(); }
+    #[cfg(test)] pub(crate) fn is_resting(&self) -> bool { self.resting }
+    pub(crate) fn wake(&mut self) { if std::mem::take(&mut self.resting) { self.menu_bg.wake(); crate::menu_bg::MenuBackground::wake_ui_images(); } }
 
     pub fn draw_content(&mut self, scene: &mut Scene, w: f32, h: f32) {
         self.host.resize(w, h);

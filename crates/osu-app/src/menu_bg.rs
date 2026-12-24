@@ -11,7 +11,7 @@ use osu_render::{Blend, Corners, PictureId, Renderer, Scene, UiQuad, UiTexture};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 
 /// Longest side of a decoded background texture (matches `lazer_select::MAX_PICTURE_SIDE`).
 const MAX_PICTURE_SIDE: u32 = 4096;
@@ -61,6 +61,19 @@ pub struct MenuBackground {
     /// When the first picture was queued. Past [`FIRST_WAIT_AFTER`] with nothing shown,
     /// the window thread waits for it, so the intro never reveals a black menu.
     first_asked: Option<std::time::Instant>,
+    /// The picture a play let go of, until the menu is back.
+    away: Option<Away>,
+}
+
+type Pixels = (Vec<u8>, [u32; 2]);
+
+struct Away {
+    slot: usize,
+    target: MenuBackgroundTarget,
+    lib: Arc<Library>,
+    assets: PathBuf,
+    decode: Option<Receiver<Option<Pixels>>>,
+    waited: bool,
 }
 
 /// The intro reveals the menu about 2.9 s after it starts; a first picture still loading by then is waited for (up to
@@ -122,7 +135,73 @@ impl MenuBackground {
             last_inputs: None,
             first_load_async: true,
             first_asked: None,
+            away: None,
         }
+    }
+
+    /// A play has the window: the picture leaves the GPU (35 MB for a 3840x2400 one). Not while two of them cross-fade.
+    pub fn rest(&mut self, host: &mut Renderer, lib: &Arc<Library>, assets: &Path) {
+        if let Some(a) = &mut self.away {
+            a.decode = None;
+            a.waited = false;
+        } else if let [(slot, _)] = self.active_layers()[..]
+            && let Some(target) = self.active.clone()
+            && let Some(pic) = self.slots[slot].take()
+        {
+            host.remove_picture(pic.id);
+            self.away = Some(Away { slot, target, lib: Arc::clone(lib), assets: assets.to_path_buf(), decode: None, waited: false });
+        }
+    }
+
+    /// Drops waiting menu-only UI icon pixels from the registry during a play.
+    pub fn rest_ui_images() {
+        osu_render::rest_ui_images(|file| {
+            file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Textures.Icons.") || n.starts_with("Textures.Online."))
+        });
+    }
+
+    /// Decodes the menu-only UI icon pixels again on a background thread when the menu returns.
+    pub fn wake_ui_images() {
+        if let Err(e) = std::thread::Builder::new().name("osu-rs menu pictures".into()).spawn(osu_render::wake_ui_images) {
+            crate::diag_warn!("menu pictures worker: {e}"); // each is read when it is drawn
+        }
+    }
+
+    /// The menu has the window again: decodes the picture a play let go of on a thread.
+    pub fn wake(&mut self) {
+        if let Some(a) = self.away.as_mut().filter(|a| a.decode.is_none()) {
+            let (tx, rx) = channel();
+            let (target, lib, assets) = (a.target.clone(), Arc::clone(&a.lib), a.assets.clone());
+            a.decode = std::thread::Builder::new().name("osu-rs menu background".into())
+                .spawn(move || { let _ = tx.send(load_target_picture(&target, &lib, &assets)); }).ok().map(|_| rx);
+        }
+    }
+
+    /// Uploads the woken picture once it is decoded; `wait` bounds one frame's wait when the menu draws it.
+    pub fn pump_wake(&mut self, host: &mut Renderer, wait: bool) {
+        if wait { self.wake() }
+        let Some(a) = self.away.as_mut() else { return };
+        let got = match &a.decode {
+            Some(rx) if wait && !a.waited => {
+                a.waited = true;
+                match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                    Err(RecvTimeoutError::Timeout) => return,
+                    got => got.ok().flatten(),
+                }
+            }
+            Some(rx) => match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                got => got.ok().flatten(),
+            },
+            None if wait => load_target_picture(&a.target, &a.lib, &a.assets),
+            None => return,
+        };
+        self.slots[a.slot] = got.and_then(|(rgba, size)| Some(Picture { id: host.create_picture(&rgba, size[0], size[1])?, size }));
+        if self.slots[a.slot].is_none() {
+            self.active = None; // the file is gone: `pump` asks for a picture anew
+            self.last_inputs = None;
+        }
+        self.away = None;
     }
 
     /// The window reads and decodes the first picture on the worker like every later one, so the first frame does not wait for
@@ -202,6 +281,7 @@ impl MenuBackground {
         inputs: &MenuBgInputs,
         dt_ms: f64,
     ) {
+        self.pump_wake(host, true);
         let changed = self.last_inputs.as_ref() != Some(inputs);
         if changed {
             self.next(inputs);

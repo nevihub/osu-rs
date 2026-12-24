@@ -591,6 +591,8 @@ pub struct LazerSettings {
     skins: Vec<String>,
     skin_refresh: Option<mpsc::Receiver<Vec<String>>>,
     pending_skins: Option<Vec<String>>,
+    /// The names a panel dropped for a play had: this one's rows until the refresh its open starts is in.
+    known_skins: Option<Vec<String>>,
     devices: Vec<osu_audio::OutputDevice>,
     device_refresh: Option<mpsc::Receiver<Vec<osu_audio::OutputDevice>>>,
     pending_devices: Option<Vec<osu_audio::OutputDevice>>,
@@ -648,7 +650,9 @@ impl LazerSettings {
         // lazer: the game's `DialogOverlay` sits above the settings overlay: the Maintenance
         // `MassDeleteConfirmationDialog`s are pushed on it (`IDialogOverlay.Push`).
         let dialogs = add_dialog_overlay(&mut tree, &mut input, content);
-        let trash_icon = osu_ui::icons::IconStore::load(assets).ok().and_then(|mut s| s.solid('\u{f1f8}'));
+        // one for every panel built: each load would take the icon a new place in the atlas
+        static TRASH: OnceLock<Option<Texture>> = OnceLock::new();
+        let trash_icon = TRASH.get_or_init(|| osu_ui::icons::IconStore::load(assets).ok()?.solid('\u{f1f8}')).clone();
         LazerSettings {
             tree,
             input,
@@ -671,6 +675,7 @@ impl LazerSettings {
             skins,
             skin_refresh: None,
             pending_skins: None,
+            known_skins: None,
             devices,
             device_refresh: None,
             pending_devices: None,
@@ -786,9 +791,29 @@ impl LazerSettings {
         self.panel.is_visible(&self.tree)
     }
 
+    /// Whether the panel can be dropped: gone from the screen with nothing left to apply.
+    fn idle(&self) -> bool {
+        !self.visible() && !self.mouse_down && self.deferred.is_empty() && !self.dialogs.is_visible() && self.maintenance_confirmed.borrow().is_empty()
+    }
+
+    fn restore(&mut self, kept: Kept) {
+        self.skin_refresh = kept.skin_refresh;
+        self.pending_skins = kept.pending_skins;
+        self.known_skins = Some(kept.skins);
+        self.panel.model.output_device.set_items(&mut self.tree, &mut self.input, kept.devices.iter().map(|d| d.name.clone()).collect());
+        self.devices = kept.devices;
+        self.device_refresh = kept.device_refresh;
+        self.pending_devices = kept.pending_devices;
+        self.bank = kept.bank;
+        self.panel.restore_view(&mut self.tree, &kept.search, kept.scroll);
+    }
+
     fn prepare_open(&mut self) {
         if self.skin_refresh.is_none() && self.pending_skins.is_none() {
             self.skin_refresh = take_warm_skin_refresh().or_else(start_skin_refresh);
+        }
+        if let Some(known) = self.known_skins.take() && self.pending_skins.is_none() {
+            self.pending_skins = Some(known);
         }
         if self.device_refresh.is_none() && self.pending_devices.is_none() {
             self.device_refresh = start_device_refresh();
@@ -1333,9 +1358,12 @@ pub fn warm_up() {
 
 fn build_panel(size: [f32; 2], assets: &SettingsAssets) -> Result<(), String> {
     let fonts = assets.take_fonts()?;
-    let imported = crate::hub::with(|h| h.pending_skin_names.take());
+    let (imported, kept) = crate::hub::with(|h| (h.pending_skin_names.take(), h.kept_options.take()));
     let mut built = LazerSettings::build(fonts, &assets.path, size, initial_skin_names(), assets.glyphs.clone());
-    built.skin_refresh = take_warm_skin_refresh();
+    match kept {
+        Some(kept) => built.restore(kept),
+        None => built.skin_refresh = take_warm_skin_refresh(),
+    }
     if let Some(names) = imported {
         built.refresh_skins(names);
     }
@@ -1393,12 +1421,46 @@ pub fn open_at_offset(window: [f32; 2]) -> bool {
     true
 }
 
+/// What the player left in a panel that was dropped for a play. The settings themselves live in `settings`.
+pub(crate) struct Kept {
+    search: String,
+    scroll: f64,
+    skins: Vec<String>,
+    skin_refresh: Option<mpsc::Receiver<Vec<String>>>,
+    pending_skins: Option<Vec<String>>,
+    devices: Vec<osu_audio::OutputDevice>,
+    device_refresh: Option<mpsc::Receiver<Vec<osu_audio::OutputDevice>>>,
+    pending_devices: Option<Vec<osu_audio::OutputDevice>>,
+    bank: crate::lazer_select::SampleBank,
+}
+
+/// Drops the closed panel for a play (about 7 MB). The next open builds it again ([`ensure`]), not the attach after the play.
+pub fn rest() {
+    crate::hub::with(|h| {
+        let Some(l) = h.lazer_options.take_if(|l| l.idle()) else { return };
+        if l.changed_since_release {
+            settings::save_now();
+        }
+        h.kept_options = Some(Kept {
+            search: l.panel.search_text(),
+            scroll: l.panel.scroll_position(),
+            skins: l.skins,
+            skin_refresh: l.skin_refresh,
+            pending_skins: l.pending_skins,
+            devices: l.devices,
+            device_refresh: l.device_refresh,
+            pending_devices: l.pending_devices,
+            bank: l.bank,
+        });
+    });
+}
+
 /// Finishes warming Settings at attach, before the first frame: the build itself (tens of ms) must not land
 /// on a presented frame. Called again at every attach; built once. When the warmed assets are not ready yet
 /// it does nothing and the first open builds instead ([`ensure`]).
 pub fn prepare_panel(window: (u32, u32)) {
     if let Some(Ok(assets)) = SETTINGS_ASSETS.get()
-        && !crate::hub::with(|h| h.lazer_options.is_some())
+        && !crate::hub::with(|h| h.lazer_options.is_some() || h.kept_options.is_some())
     {
         let _ = build_panel([window.0 as f32, window.1 as f32], assets);
     }
@@ -2315,3 +2377,7 @@ mod tests {
         set_sensitivity_active(None);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/it/settings_rest_tests.rs"]
+mod rest_tests;

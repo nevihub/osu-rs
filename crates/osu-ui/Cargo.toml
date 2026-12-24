@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 osu-render = { path = "../osu-render" }
-image = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -604,7 +604,7 @@ mod tests {
                 })
                 .collect();
             let wrap = [Wrap::None, Wrap::Repeat, Wrap::ClampToEdge][n % 3];
-            let data = UiImageData { rgba: rgba.into(), w: w as u32, h: h as u32, wrap_s: wrap, wrap_t: [Wrap::None, Wrap::Repeat][n % 2], place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 } };
+            let data = UiImageData { rgba: rgba.into(), w: w as u32, h: h as u32, wrap_s: wrap, wrap_t: [Wrap::None, Wrap::Repeat][n % 2], place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 }, file: None };
             atlas.add(device, queue, &data).expect("added");
             let rect = block_rect((x, y, w, h));
             let mut block = vec![0u8; (rect[2] - rect[0]) * (rect[3] - rect[1]) * 4];
@@ -664,7 +664,7 @@ mod tests {
                     }
                 })
                 .collect();
-            datas.push(UiImageData { rgba: rgba.into(), w: w as u32, h: h as u32, wrap_s: Wrap::None, wrap_t: Wrap::None, place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 } });
+            datas.push(UiImageData { rgba: rgba.into(), w: w as u32, h: h as u32, wrap_s: Wrap::None, wrap_t: Wrap::None, place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 }, file: None });
         }
         let size_of = |a: &UiAtlas| a.pages.iter().flatten().next().expect("one page").size;
         let levels_of = |a: &mut UiAtlas| {

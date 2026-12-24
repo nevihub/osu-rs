@@ -1698,8 +1698,9 @@ impl Game<'_, '_> {
                 }
                 let loader = menu.loader_started();
                 play.retain_loader(loader, menu.screens.retries());
-                let Some(gfx) = menu.detach() else { return };
                 let t = Instant::now();
+                menu.rest_for_play();
+                let Some(gfx) = menu.detach() else { return };
                 if let Some(picked) = self.loader_pick.take() {
                     crate::say!("timing: player loader pushed the play {:.0} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
                 }
@@ -1749,6 +1750,7 @@ impl Game<'_, '_> {
             }
         };
         let Some(menu) = self.menu.as_mut() else { return };
+        menu.rest_for_play();
         let Some(gfx) = menu.detach() else { return };
         crate::say!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
         diag::load_stage("prepared_ms", picked.elapsed().as_secs_f64() * 1000.0);

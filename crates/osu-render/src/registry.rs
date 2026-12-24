@@ -8,7 +8,9 @@
 //!   table), then the whole line scaled up by the window scale.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -61,6 +63,9 @@ pub(crate) struct UiImageData {
     pub wrap_s: crate::ui::Wrap,
     pub wrap_t: crate::ui::Wrap,
     pub place: crate::ui_place::Placement,
+    /// The PNG file the pixels came from. Such a picture can rest: `rgba` is empty (as after its upload) and [`ui_image_data`]
+    /// reads the file again.
+    pub file: Option<Arc<Path>>,
 }
 
 /// Pictures for [`Scene::ui_quad`](crate::Scene::ui_quad), kept the same way as [`register_image`]'s: each renderer
@@ -135,7 +140,86 @@ pub fn register_ui_image_shared(
         return None;
     }
     let place = crate::ui_place::place(store, name, w, h)?;
-    push_ui_image(UiImageData { rgba, w, h, wrap_s, wrap_t, place })
+    push_ui_image(UiImageData { rgba, w, h, wrap_s, wrap_t, place, file: None })
+}
+
+/// The straight RGBA pixels of a picture file.
+pub fn read_ui_file(file: &Path) -> Option<(Arc<[u8]>, u32, u32)> {
+    let img = image::load_from_memory(&std::fs::read(file).ok()?).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw().into(), w, h))
+}
+
+/// [`register_ui_image_shared`] (no wrap) for the pixels [`read_ui_file`] gave for `file`: they can be let go
+/// ([`rest_ui_images`]) and drawn from the file again.
+pub fn register_ui_image_file(name: &str, file: Arc<Path>, rgba: Arc<[u8]>, w: u32, h: u32) -> Option<crate::UiImage> {
+    if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let place = crate::ui_place::place(crate::UiStore::Textures, Some(name), w, h)?;
+    push_ui_image(UiImageData { rgba, w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place, file: Some(file) })
+}
+
+/// Whether `img` has a texture of its own instead of a place in the atlas (more than 976 pixels on a side).
+pub fn ui_image_stands_alone(img: crate::UiImage) -> bool {
+    ui_images().lock().is_ok_and(|g| g.get(img.0 as usize).and_then(Option::as_ref).is_some_and(|d| d.place.page == crate::ui_place::STANDALONE))
+}
+
+/// How often [`rest_ui_images`] ran, and the pictures it let go that [`wake_ui_images`] has not read again.
+static RESTING: Mutex<(u32, Vec<u32>)> = Mutex::new((0, Vec::new()));
+
+/// `d` over other pixels: none for a resting picture.
+fn over(d: &UiImageData, rgba: Arc<[u8]>) -> Arc<UiImageData> {
+    Arc::new(UiImageData { rgba, w: d.w, h: d.h, wrap_s: d.wrap_s, wrap_t: d.wrap_t, place: d.place, file: d.file.clone() })
+}
+
+/// Drops the decoded pixels of the file pictures `which` (their file) picks that no renderer has uploaded yet. One that is
+/// drawn meanwhile reads its file then.
+pub fn rest_ui_images(which: impl Fn(&Path) -> bool) {
+    let (Ok(mut resting), Ok(mut g)) = (RESTING.lock(), ui_images().lock()) else { return };
+    resting.0 += 1;
+    for (i, slot) in g.iter_mut().enumerate() {
+        if let Some(d) = slot && !d.rgba.is_empty() && d.file.as_deref().is_some_and(&which) {
+            *slot = Some(over(d, Arc::from([])));
+            resting.1.push(i as u32);
+        }
+    }
+}
+
+/// Reads the resting pictures' files again, each file once, until a new [`rest_ui_images`]. For a worker thread.
+pub fn wake_ui_images() {
+    let (run, ids) = RESTING.lock().map(|mut r| (r.0, std::mem::take(&mut r.1))).unwrap_or_default();
+    let mut files: HashMap<Arc<Path>, Vec<u32>> = HashMap::new();
+    for i in ids {
+        if let Some(file) = resting_file(i) { files.entry(file).or_default().push(i) }
+    }
+    let mut files: Vec<_> = files.into_iter().collect();
+    while let Some((file, ids)) = files.pop() {
+        let read = read_ui_file(&file);
+        let Ok(mut resting) = RESTING.lock() else { return };
+        if resting.0 != run {
+            resting.1.extend(ids.into_iter().chain(files.into_iter().flat_map(|(_, ids)| ids)));
+            return;
+        }
+        let Some((rgba, ..)) = read else { continue };
+        for i in ids { fill(i, &rgba); }
+    }
+}
+
+fn resting_file(i: u32) -> Option<Arc<Path>> {
+    let g = ui_images().lock().ok()?;
+    let d = g.get(i as usize)?.as_ref()?;
+    d.file.clone().filter(|_| d.rgba.is_empty())
+}
+
+fn fill(i: u32, rgba: &Arc<[u8]>) {
+    if let Ok(mut g) = ui_images().lock()
+        && let Some(Some(d)) = g.get_mut(i as usize)
+        && d.rgba.is_empty()
+        && rgba.len() == d.w as usize * d.h as usize * 4
+    {
+        *d = over(d, Arc::clone(rgba));
+    }
 }
 
 fn push_ui_image(data: UiImageData) -> Option<crate::UiImage> {
@@ -227,13 +311,13 @@ pub fn register_ui_image_large(rgba: Vec<u8>, w: u32, h: u32) -> Option<UiImageL
         return None;
     }
     let place = crate::ui_place::Placement { page: crate::ui_place::STANDALONE, x: 0, y: 0 };
-    push_ui_image(UiImageData { rgba: Arc::from(rgba.into_boxed_slice()), w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place }).map(UiImageLease)
+    push_ui_image(UiImageData { rgba: Arc::from(rgba.into_boxed_slice()), w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place, file: None }).map(UiImageLease)
 }
 
 /// What the registry holds: pictures with pixels still kept, and their bytes.
 pub fn ui_registry_stats() -> (usize, usize) {
     let g = ui_images().lock().expect("ui images");
-    let live = g.iter().flatten();
+    let live = g.iter().flatten().filter(|d| !d.rgba.is_empty());
     (live.clone().count(), live.map(|d| d.rgba.len()).sum())
 }
 
@@ -258,22 +342,24 @@ pub fn release_ui_pixels_after_upload(on: bool) {
 
 /// Called after a renderer wrote picture `i` to its atlas.
 pub(crate) fn ui_image_uploaded(i: u32) {
-    if RELEASE_UI_PIXELS.load(Ordering::Relaxed)
-        && let Ok(mut g) = ui_images().lock()
-        && let Some(slot) = g.get_mut(i as usize)
-    {
-        *slot = None;
+    if RELEASE_UI_PIXELS.load(Ordering::Relaxed) {
+        if let Ok(mut r) = RESTING.lock() { r.1.retain(|&x| x != i) }
+        if let Ok(mut g) = ui_images().lock() && let Some(slot) = g.get_mut(i as usize) {
+            *slot = slot.take().filter(|d| d.file.is_some()).map(|d| over(&d, Arc::from([])));
+        }
     }
 }
 
 pub(crate) fn ui_image_data(i: u32) -> Option<Arc<UiImageData>> {
-    ui_images().lock().ok()?.get(i as usize).cloned().flatten()
+    if let Some(file) = resting_file(i) { fill(i, &read_ui_file(&file)?.0) }
+    ui_images().lock().ok()?.get(i as usize).cloned().flatten().filter(|d| !d.rgba.is_empty())
 }
 
 /// The pixels and size of a registered UI picture while the registry still has them (see [`release_ui_pixels_after_upload`]), to
 /// register the same picture again without a second copy.
 pub fn ui_image_pixels(img: crate::UiImage) -> Option<(Arc<[u8]>, u32, u32)> {
-    ui_image_data(img.0).map(|d| (Arc::clone(&d.rgba), d.w, d.h))
+    let g = ui_images().lock().ok()?;
+    g.get(img.0 as usize)?.as_ref().filter(|d| !d.rgba.is_empty()).map(|d| (Arc::clone(&d.rgba), d.w, d.h))
 }
 
 /// A font registered with [`register_font`].
