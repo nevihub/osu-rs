@@ -44,7 +44,7 @@ fn host() -> Option<SongSelectHost> {
         return None;
     }
     let mut set = SetInfo::new(1, "Song", "Artist", "Mapper");
-    set.difficulties.push(DifficultyInfo { name: "Normal".into(), md5: "A".into(), ..Default::default() });
+    set.push(DifficultyInfo { name: "Normal".into(), md5: Some("A".into()), ..Default::default() });
     Some(SongSelectHost::new(osu_lazer::results::slice::load_results_fonts(&assets), &assets, [1366.0, 768.0], vec![set]))
 }
 

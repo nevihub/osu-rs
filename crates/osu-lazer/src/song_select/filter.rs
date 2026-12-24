@@ -42,12 +42,12 @@ impl SetText {
         off[7] = hay.len() as u32;
         let mut diff_hay = String::with_capacity(s.difficulties.iter().map(|d| d.name.len() + 1).sum());
         let mut diff_ends = Vec::with_capacity(s.difficulties.len());
-        for d in &s.difficulties {
+        for d in s.difficulties.iter() {
             diff_hay.extend(d.name.chars().map(fold));
             diff_ends.push(diff_hay.len() as u32);
             diff_hay.push('\0');
         }
-        let diff_authors = s.difficulties.iter().enumerate().filter(|(_, d)| !d.author.is_empty()).map(|(i, d)| (i as u32, fold_str(&d.author))).collect();
+        let diff_authors = s.difficulties.iter().enumerate().filter(|(_, d)| !d.rare().author.is_empty()).map(|(i, d)| (i as u32, fold_str(&d.rare().author))).collect();
         SetText { hay, diff_hay, diff_ends: diff_ends.into(), diff_authors, field_offsets: off }
     }
 
@@ -280,12 +280,13 @@ pub fn allow_gameplay_with_ruleset(beatmap_ruleset: i32, ruleset: i32, allow_con
 
 /// lazer: BeatmapCarouselFilterMatching.CheckCriteriaMatch. `ruleset` is `criteria.Ruleset` (osu!standard here).
 ///
-/// `terms_checked`: the search terms were already matched through [`SearchIndex::terms_bits`] (the numeric id fallback needs `false`).
-pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, diff: usize, criteria: &FilterCriteria, ruleset: i32, terms_checked: bool) -> bool {
+/// `stars` is the difficulty's `StarRating`. `terms_checked`: the search terms were already matched through [`SearchIndex::terms_bits`] (the numeric id fallback needs `false`).
+#[allow(clippy::too_many_arguments)] // `CheckCriteriaMatch`'s inputs, with the beatmap as its place and stars
+pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, diff: usize, stars: f64, criteria: &FilterCriteria, ruleset: i32, terms_checked: bool) -> bool {
     let s = &sets[set];
     let d = &s.difficulties[diff];
     // criteria.Ruleset == null || beatmap.AllowGameplayWithRuleset(criteria.Ruleset, criteria.AllowConvertedBeatmaps)
-    let mut matched = allow_gameplay_with_ruleset(d.ruleset, ruleset, criteria.allow_converted_beatmaps);
+    let mut matched = allow_gameplay_with_ruleset(d.rare().ruleset, ruleset, criteria.allow_converted_beatmaps);
     if let Some(sel) = criteria.selected_beatmap_set {
         // only check ruleset equality or convertability for selected beatmap
         return s.id == sel && matched;
@@ -298,16 +299,16 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
         matched = match_terms(&criteria.search_terms, &texts);
         // if a match wasn't found via text matching of terms, do a second catch-all check matching against online IDs.
         if !matched && let Some(n) = criteria.search_number {
-            matched = d.online_id == n || s.online_id == n;
+            matched = d.rare().online_id == n || s.online_id == n;
         }
     }
     if !matched {
         return false;
     }
-    let star = (d.star_rating * 100.0).floor() / 100.0; // FloorToDecimalDigits(2)
+    let star = (stars * 100.0).floor() / 100.0; // FloorToDecimalDigits(2)
     matched &= !criteria.star_difficulty.has_filter() || criteria.star_difficulty.is_in_range(star);
     // lazer: BeatmapCarouselFilterMatching.cs BeatmapCarouselFilterMatching.CheckCriteriaMatch
-    matched &= !criteria.user_star_difficulty.has_filter() || criteria.user_star_difficulty.is_in_range(d.star_rating);
+    matched &= !criteria.user_star_difficulty.has_filter() || criteria.user_star_difficulty.is_in_range(stars);
     matched &= !criteria.approach_rate.has_filter() || criteria.approach_rate.is_in_range(d.approach_rate);
     matched &= !criteria.drain_rate.has_filter() || criteria.drain_rate.is_in_range(d.drain_rate);
     matched &= !criteria.circle_size.has_filter() || criteria.circle_size.is_in_range(d.circle_size);
@@ -317,7 +318,7 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
     matched &= !criteria.date_ranked.has_filter() || s.date_ranked_ms.is_some_and(|v| criteria.date_ranked.is_in_range(v));
     matched &= !criteria.date_submitted.has_filter() || s.date_submitted_ms.is_some_and(|v| criteria.date_submitted.is_in_range(v));
     matched &= !criteria.bpm.has_filter() || criteria.bpm.is_in_range(d.bpm);
-    matched &= !criteria.beat_divisor.has_filter() || criteria.beat_divisor.is_in_range(d.beat_divisor);
+    matched &= !criteria.beat_divisor.has_filter() || criteria.beat_divisor.is_in_range(d.rare().beat_divisor);
     // shortcut: the set's status stands for the difficulty's `Status` (lazer stores one per difficulty; equal after import), upgrade with per-difficulty data
     matched &= criteria.online_status.is_in_range(s.status);
     if !matched {
@@ -348,7 +349,7 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
         }
     }
     if matched && let Some(hashes) = &criteria.collection_md5 {
-        matched &= hashes.contains(&*d.md5);
+        matched &= d.md5.as_ref().is_some_and(|m| m.with_str(|m| hashes.contains(m)));
     }
     matched
 }
@@ -399,7 +400,7 @@ fn cmp_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Ordering {
 }
 
 fn aggregate_max(s: &SetInfo, f: impl Fn(&super::data::DifficultyInfo) -> f64) -> Option<f64> {
-    s.difficulties.iter().filter(|d| !d.hidden).map(f).fold(None, |m, v| Some(m.map_or(v, |m: f64| if v > m { v } else { m })))
+    s.difficulties.iter().filter(|d| !d.rare().hidden).map(f).fold(None, |m, v| Some(m.map_or(v, |m: f64| if v > m { v } else { m })))
 }
 
 fn compare_aggregate(a: &SetInfo, b: &SetInfo, f: impl Fn(&super::data::DifficultyInfo) -> f64 + Copy) -> Ordering {
@@ -412,7 +413,8 @@ fn compare_aggregate(a: &SetInfo, b: &SetInfo, f: impl Fn(&super::data::Difficul
 }
 
 /// lazer: BeatmapCarouselFilterSorting.compare (the part that orders two beatmaps of different sets, or any two when `aggregate` is false)
-pub fn compare_beatmaps(sa: &SetInfo, da: usize, sb: &SetInfo, db: usize, sort: SortMode, aggregate: bool) -> Ordering {
+/// `stars` are their `StarRating`s.
+pub fn compare_beatmaps(sa: &SetInfo, da: usize, sb: &SetInfo, db: usize, stars: (f64, f64), sort: SortMode, aggregate: bool) -> Ordering {
     let (a, b) = (&sa.difficulties[da], &sb.difficulties[db]);
     let title = |x: &SetInfo, y: &SetInfo| ordinal_sort_by_case(&x.title, &y.title);
     let mut c = match sort {
@@ -423,7 +425,7 @@ pub fn compare_beatmaps(sa: &SetInfo, da: usize, sb: &SetInfo, db: usize, sort: 
         SortMode::Title => title(sa, sb),
         SortMode::Author => ordinal_sort_by_case(&sa.creator, &sb.creator),
         SortMode::Source => ordinal_sort_by_case(&sa.source, &sb.source),
-        SortMode::Difficulty => a.star_rating.partial_cmp(&b.star_rating).unwrap_or(Ordering::Equal),
+        SortMode::Difficulty => stars.0.partial_cmp(&stars.1).unwrap_or(Ordering::Equal),
         SortMode::DateAdded => sb.date_added_ms.cmp(&sa.date_added_ms),
         SortMode::DateRanked => cmp_opt(sb.date_ranked_ms, sa.date_ranked_ms),
         SortMode::DateSubmitted => cmp_opt(sb.date_submitted_ms, sa.date_submitted_ms),
@@ -456,8 +458,8 @@ pub fn compare_beatmaps(sa: &SetInfo, da: usize, sb: &SetInfo, db: usize, sort: 
 }
 
 /// lazer: BeatmapCarouselFilterSorting.compareDifficulty: ruleset, then star rating (stable for equal ones)
-pub fn compare_difficulty(a: &super::data::DifficultyInfo, b: &super::data::DifficultyInfo) -> Ordering {
-    a.ruleset.cmp(&b.ruleset).then(a.star_rating.partial_cmp(&b.star_rating).unwrap_or(Ordering::Equal))
+pub fn compare_difficulty(a: (&super::data::DifficultyInfo, f64), b: (&super::data::DifficultyInfo, f64)) -> Ordering {
+    a.0.rare().ruleset.cmp(&b.0.rare().ruleset).then(a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
 }
 
 #[cfg(test)]
@@ -515,7 +517,7 @@ mod tests {
                 s.source = rng.pick(&SOURCES).into();
                 s.tags = rng.pick(&TAGS).into();
                 for _ in 0..=rng.below(5) {
-                    s.difficulties.push(super::super::data::DifficultyInfo { name: rng.pick(&NAMES).into(), ..Default::default() });
+                    s.push(super::super::data::DifficultyInfo { name: rng.pick(&NAMES).into(), ..Default::default() });
                 }
                 s
             })
@@ -536,19 +538,19 @@ mod tests {
                 hay.push('\0');
             }
             let mut all_hay = hay.clone();
-            for d in &s.difficulties {
+            for d in s.difficulties.iter() {
                 all_hay.extend(d.name.chars().map(fold));
                 all_hay.push('\0');
             }
             if all_hay.contains(term) {
                 if hay.contains(term) {
-                    for _ in &s.difficulties {
+                    for _ in s.difficulties.iter() {
                         out.push(flat);
                         flat += 1;
                     }
                     continue;
                 }
-                for d in &s.difficulties {
+                for d in s.difficulties.iter() {
                     if fold_str(&d.name).contains(term) {
                         out.push(flat);
                     }

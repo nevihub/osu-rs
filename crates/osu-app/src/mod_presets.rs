@@ -277,7 +277,7 @@ mod tests {
         let fonts = crate::lazer_select::read_fonts(&assets).unwrap();
         let make_host = || {
             let mut set = SetInfo::new(1, "Song", "Artist", "Mapper");
-            set.difficulties.push(DifficultyInfo { name: "Normal".into(), md5: "A".into(), ..Default::default() });
+            set.push(DifficultyInfo { name: "Normal".into(), md5: Some("A".into()), ..Default::default() });
             SongSelectHost::new(fonts.clone(), &assets, [1366.0, 768.0], vec![set])
         };
         let run = |h: &mut SongSelectHost, t: &mut f64, ms: f64| -> Vec<HostEvent> {

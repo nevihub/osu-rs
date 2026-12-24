@@ -188,8 +188,8 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                     .map(|&(name, rank, score, combo, accuracy, mods, _, age)| osu_menu::ScoreRow { rank: rank.into(), name: name.into(), score, combo, accuracy, mods: mods.into(), date_ms: now_ms - age as i64 })
                     .collect();
                 let misses: Vec<u32> = ORACLE_SCORES[..take].iter().map(|s| s.6).collect();
-                let md5 = diff.md5.as_deref().ok_or("missing MD5 for imported score fixture")?;
-                sel.set_scores(Some(md5.into()), &rows, &misses, &[]);
+                let md5 = diff.md5.as_ref().ok_or("missing MD5 for imported score fixture")?;
+                sel.set_scores(Some(md5.to_string().into()), &rows, &misses, &[]);
             }
             sel.frame(None, &mut host);
             if screen == "mod-select" {

@@ -630,7 +630,7 @@ impl CarouselView {
                     }
                 };
                 model.visible_difficulties_into(s, g, &mut self.visible);
-                p.prepare(tree, now, item.depth_layer, set, &self.visible, s, self.prefer_unicode);
+                p.prepare(tree, now, item.depth_layer, set, model.stars_of(s), &self.visible, s, self.prefer_unicode);
                 Kinded::Set(p)
             }
             // `GetDrawableForDisplay`: `if (!grouping.BeatmapSetsGroupedTogether) return standalonePanelPool.Get();`
@@ -649,7 +649,7 @@ impl CarouselView {
                         StandalonePanel::new(tree, input, &env, self.panels, id, now)
                     }
                 };
-                p.prepare(tree, now, item.depth_layer, set, d as usize, model.shown_stars(s, d), s, self.prefer_unicode);
+                p.prepare(tree, now, item.depth_layer, set, d as usize, model.shown_stars(s, d), model.stars_of(s), s, self.prefer_unicode);
                 Kinded::Standalone(p)
             }
             Model::Beatmap(s, d, _) => {
@@ -859,7 +859,7 @@ impl CarouselView {
                 (Kinded::Standalone(p), Model::Beatmap(s, d, _)) => p.set_stars(tree, now, model.shown_stars(s, d)),
                 (Kinded::Set(p), Model::Set(s, g)) => {
                     model.visible_difficulties_into(s, g, &mut self.visible);
-                    p.set_spread(tree, &model.sets[s as usize], &self.visible);
+                    p.set_spread(tree, &model.sets[s as usize], model.stars_of(s), &self.visible);
                 }
                 _ => {}
             }
@@ -877,7 +877,7 @@ impl CarouselView {
         for l in &mut self.live {
             if let (Kinded::Set(p), Model::Set(s, g), Some(_)) = (&mut l.panel, l.model, l.item) {
                 model.visible_difficulties_into(s, g, &mut self.visible);
-                p.set_spread(tree, &model.sets[s as usize], &self.visible);
+                p.set_spread(tree, &model.sets[s as usize], model.stars_of(s), &self.visible);
             }
         }
     }

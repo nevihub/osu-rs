@@ -157,6 +157,7 @@ fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: &[OsuStamp
             overall_difficulty: h.overall_difficulty,
             drain_rate: h.drain_rate,
             osu_ref: f,
+            rare: None,
         });
     }
     rec
@@ -320,7 +321,7 @@ pub(crate) fn to_set(songs: &Path, r: FolderRec) -> Option<BeatmapSet> {
         tags: r.tags,
         song_source: r.song_source,
         user_tags: Vec::new(),
-        difficulties: r.diffs,
+        difficulties: r.diffs.into(),
         files: SetFiles::Folder(songs.join(&r.name)),
     })
 }

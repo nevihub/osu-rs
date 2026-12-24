@@ -28,7 +28,7 @@ use crate::builder::{EffectKind, EffectParams};
 use crate::renderer::GrowBuf;
 use crate::scene::{Blend, Cmd, Color, Scene};
 use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::{Arc, LazyLock}};
 
 /// What `BufferedContainerDrawNode.ApplyState` takes from the container. See [`Scene::buffered_begin`].
 #[derive(Clone, Copy, Debug)]
@@ -193,11 +193,14 @@ pub(crate) struct FbEntry {
     pub last_frame: u64,
 }
 
+/// The blur and the grayscale pipeline, made when first asked for: a container without effects needs neither. A warm thread
+/// (see `Pipelines::start`) makes them, at the latest [`Renderer::prewarm_ui_images`](crate::Renderer::prewarm_ui_images) does, before a play.
+pub(crate) type Effects = Arc<LazyLock<[wgpu::RenderPipeline; 2], Box<dyn FnOnce() -> [wgpu::RenderPipeline; 2] + Send>>>;
+
 pub(crate) struct BufferGpu {
     pub entries: HashMap<u64, FbEntry>,
     format: wgpu::TextureFormat,
-    pub blur: wgpu::RenderPipeline,
-    pub gray: wgpu::RenderPipeline,
+    pub effects: Effects,
     params_bgl: wgpu::BindGroupLayout,
     src_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -239,10 +242,11 @@ impl BufferGpu {
             bind_group_layouts: &[Some(&params_bgl), Some(&src_bgl)],
             immediate_size: 0,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("effects"), source: wgpu::ShaderSource::Wgsl(include_str!("effects.wgsl").into()) });
-        // BlendingParameters.None: the pass replaces what is in the target
-        let make = |label: &'static str, entry: &'static str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let dev = device.clone();
+        let effects: Effects = Arc::new(LazyLock::new(Box::new(move || {
+            let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("effects"), source: wgpu::ShaderSource::Wgsl(include_str!("effects.wgsl").into()) });
+            // BlendingParameters.None: the pass replaces what is in the target
+            [("osu-render blur", "fs_blur"), ("osu-render grayscale", "fs_gray")].map(|(label, entry)| dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
@@ -257,10 +261,8 @@ impl BufferGpu {
                 }),
                 multiview_mask: None,
                 cache: None,
-            })
-        };
-        let blur = make("osu-render blur", "fs_blur");
-        let gray = make("osu-render grayscale", "fs_gray");
+            }))
+        })));
         // framework: the frame buffer's texture is filtered linearly and has no mipmaps
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("osu-render effect sampler"),
@@ -271,8 +273,7 @@ impl BufferGpu {
         BufferGpu {
             entries: HashMap::new(),
             format,
-            blur,
-            gray,
+            effects,
             params_bgl,
             src_bgl,
             sampler,

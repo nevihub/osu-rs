@@ -408,7 +408,7 @@ fn difficulty_search() {
         .enumerate()
         .map(|(i, (title, diff))| {
             let mut s = SetInfo::new(i as u64 + 1, *title, "", "");
-            s.difficulties.push(DifficultyInfo { name: (*diff).into(), ..Default::default() });
+            s.push(DifficultyInfo { name: (*diff).into(), ..Default::default() });
             s
         })
         .collect();
@@ -436,7 +436,7 @@ fn difficulty_search() {
     let index = SearchIndex::new(&sets);
     for (q, expected) in cases {
         let c = apply(q);
-        let visible: Vec<usize> = (0..sets.len()).filter(|&i| check_criteria_match(&index, &sets, i, 0, &c, 0, false)).collect();
+        let visible: Vec<usize> = (0..sets.len()).filter(|&i| check_criteria_match(&index, &sets, i, 0, 0.0, &c, 0, false)).collect();
         assert_eq!(visible, expected, "{q}");
     }
 }
@@ -446,15 +446,15 @@ fn matching_the_new_keywords() {
     let mut a = SetInfo::new(1, "a", "", "");
     a.status = OnlineStatus::Ranked;
     a.date_ranked_ms = date_only(2012, 3, 5);
-    a.difficulties.push(DifficultyInfo { name: "x".into(), beat_divisor: 12, last_played_ms: Some(now()), md5: "AAA".into(), ..Default::default() });
+    a.push(DifficultyInfo { name: "x".into(), rare: Some(Box::new(osu_core::Rare { beat_divisor: 12, ..Default::default() })), last_played_ms: Some(now()), md5: Some("AAA".into()), ..Default::default() });
     let mut b = SetInfo::new(2, "b", "", "");
     b.status = OnlineStatus::Loved;
-    b.difficulties.push(DifficultyInfo { name: "y".into(), beat_divisor: 4, md5: "BBB".into(), ..Default::default() });
+    b.push(DifficultyInfo { name: "y".into(), rare: Some(Box::new(osu_core::Rare { beat_divisor: 4, ..Default::default() })), md5: Some("BBB".into()), ..Default::default() });
     let sets = vec![a, b];
     let index = SearchIndex::new(&sets);
     let hit = |q: &str| -> Vec<usize> {
         let c = apply(q);
-        (0..2).filter(|&i| check_criteria_match(&index, &sets, i, 0, &c, 0, false)).collect()
+        (0..2).filter(|&i| check_criteria_match(&index, &sets, i, 0, 0.0, &c, 0, false)).collect()
     };
     assert_eq!(hit("divisor=12"), [0]);
     assert_eq!(hit("divisor<12"), [1]);
@@ -469,8 +469,8 @@ fn matching_the_new_keywords() {
     // the collection's hashes
     let mut c = apply("");
     c.collection_md5 = Some(std::rc::Rc::new(["BBB".to_string()].into_iter().collect()));
-    assert!(!check_criteria_match(&index, &sets, 0, 0, &c, 0, false));
-    assert!(check_criteria_match(&index, &sets, 1, 0, &c, 0, false));
+    assert!(!check_criteria_match(&index, &sets, 0, 0, 0.0, &c, 0, false));
+    assert!(check_criteria_match(&index, &sets, 1, 0, 0.0, &c, 0, false));
 }
 
 /// lazer: BeatmapInfoExtensions.AllowGameplayWithRuleset (read in source; the oracle has no carousel target). With osu! as the ruleset,
@@ -489,15 +489,15 @@ fn converted_beatmaps_setting_changes_nothing_for_osu() {
     assert!(!allow_gameplay_with_ruleset(3, 1, true));
 
     let mut a = SetInfo::new(1, "a", "", "");
-    a.difficulties.push(DifficultyInfo { name: "std".into(), ..Default::default() });
+    a.push(DifficultyInfo { name: "std".into(), ..Default::default() });
     let mut b = SetInfo::new(2, "b", "", "");
-    b.difficulties.push(DifficultyInfo { name: "taiko".into(), ruleset: 1, ..Default::default() });
+    b.push(DifficultyInfo { name: "taiko".into(), rare: Some(Box::new(osu_core::Rare { ruleset: 1, ..Default::default() })), ..Default::default() });
     let sets = vec![a, b];
     let index = SearchIndex::new(&sets);
     for allow in [false, true] {
         let mut c = apply("");
         c.allow_converted_beatmaps = allow;
-        let visible: Vec<usize> = (0..2).filter(|&i| check_criteria_match(&index, &sets, i, 0, &c, 0, false)).collect();
+        let visible: Vec<usize> = (0..2).filter(|&i| check_criteria_match(&index, &sets, i, 0, 0.0, &c, 0, false)).collect();
         assert_eq!(visible, [0], "allow {allow}");
     }
 }

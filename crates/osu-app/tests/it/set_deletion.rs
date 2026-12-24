@@ -33,8 +33,8 @@ fn open(songs: &Path) -> Arc<Library> {
     Arc::new(Library::open(None, songs).unwrap())
 }
 
-fn hashes(lib: &Library) -> Vec<&str> {
-    let mut out = lib.sets().iter().map(|s| s.difficulties[0].md5.as_deref().unwrap()).collect::<Vec<_>>();
+fn hashes(lib: &Library) -> Vec<String> {
+    let mut out = lib.sets().iter().map(|s| s.difficulties[0].md5.as_ref().unwrap().to_string()).collect::<Vec<_>>();
     out.sort_unstable();
     out
 }
@@ -74,7 +74,7 @@ fn run(golden: &Value, songs: &Path, replace_during_hold: bool) {
         assert_eq!(serde_json::json!(hashes(&open(songs))), state["usable"], "library at {t}");
         let screen = &ui.host.screen;
         let (s, d) = screen.selected.expect("selection");
-        assert_eq!(screen.model.sets[s as usize].difficulties[d as usize].md5.as_str(), state["selected"], "selection at {t}");
+        assert_eq!(screen.model.sets[s as usize].difficulties[d as usize].md5.as_ref().unwrap().to_string(), state["selected"], "selection at {t}");
         if t == 3400 || t == 4000 || t == 5596 {
             let dialog = nodes(&ui.host, ui.host.dialogs.node());
             assert!(dialog.iter().any(|n| n["type"] == "BeatmapDeleteDialog"), "no set dialog at {t}: {}", text(&dialog));
@@ -87,7 +87,7 @@ fn run(golden: &Value, songs: &Path, replace_during_hold: bool) {
                 let prefix = format!("{}.", panel["path"].as_str().unwrap());
                 let titles = tree.iter().filter(|n| n["path"].as_str().unwrap().starts_with(&prefix)).filter_map(|n| n["text"].as_str()).collect::<Vec<_>>();
                 let set = screen.model.sets.iter().find(|set| titles.contains(&set.title.as_str())).unwrap_or_else(|| panic!("unknown panel {titles:?}"));
-                panels.push(set.difficulties[0].md5.as_str());
+                panels.push(set.difficulties[0].md5.as_ref().unwrap().to_string());
             }
             panels.sort_unstable();
             assert_eq!(serde_json::json!(panels), state["panels"], "visible sets at {t}");

@@ -166,7 +166,7 @@ fn read_osr(path: &Path) -> Result<osu_replay::Osr, String> {
 /// the dropped-replay import uses for a replay's names), or `None`.
 pub fn difficulty_for_md5(lib: &Library, md5: &str) -> Option<DifficultyRef> {
     for (si, set) in lib.sets().iter().enumerate() {
-        if let Some(index) = set.difficulties.iter().position(|d| d.md5.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(md5))) {
+        if let Some(index) = set.difficulties.iter().position(|d| d.md5.as_ref().is_some_and(|m| m.with_str(|m| m.eq_ignore_ascii_case(md5)))) {
             return Some(DifficultyRef { set: SetId(si), index });
         }
     }

@@ -462,7 +462,7 @@ impl Model {
         let mut sets = Vec::with_capacity(lib.sets().len());
         let mut text = String::with_capacity(lib.sets().len() * 64);
         let count = lib.sets().iter().map(|s| s.difficulties.len()).sum();
-        let mut names = String::with_capacity(lib.sets().iter().flat_map(|s| &s.difficulties).map(|d| d.name.len() + 1).sum());
+        let mut names = String::with_capacity(lib.sets().iter().flat_map(|s| s.difficulties.iter()).map(|d| d.name.len() + 1).sum());
         let mut diffs = Vec::with_capacity(count);
         let mut by_stars = Vec::with_capacity(count);
         let md5_coll = Self::memberships(collections);
@@ -481,8 +481,8 @@ impl Model {
             let end = text.len() as u32;
             text.push(char::from(10));
             let (mut max_len, mut max_bpm) = (0.0f64, 0.0f64);
-            for d in &s.difficulties {
-                if let Some(c) = d.md5.as_deref().and_then(|m| md5_coll.get(m)) {
+            for d in s.difficulties.iter() {
+                if let Some(c) = d.md5.as_ref().and_then(|m| m.with_str(|m| md5_coll.get(m))) {
                     coll = coll.min(*c);
                 }
                 last_played = last_played.max(d.last_played_ms);

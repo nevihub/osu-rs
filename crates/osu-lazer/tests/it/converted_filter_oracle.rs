@@ -30,10 +30,10 @@ fn converted_beatmaps_filter_matches_lazer() {
     let mut sets: Vec<SetInfo> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         let mut s = SetInfo::new(i as u64 + 1, e["id"].as_str().unwrap(), "", "");
-        s.difficulties.push(DifficultyInfo {
+        s.push(DifficultyInfo {
             name: e["difficulty_name"].as_str().unwrap_or("").into(),
-            md5: e["md5"].as_str().unwrap_or("").into(),
-            ruleset: e["online_id"].as_i64().expect("online_id") as i32,
+            md5: e["md5"].as_str().map(Into::into),
+            rare: Some(Box::new(osu_core::Rare { ruleset: e["online_id"].as_i64().expect("online_id") as i32, ..Default::default() })),
             ..Default::default()
         });
         sets.push(s);
@@ -50,7 +50,7 @@ fn converted_beatmaps_filter_matches_lazer() {
         let visible: Vec<String> = entries
             .iter()
             .enumerate()
-            .filter(|(i, _)| check_criteria_match(&index, &sets, *i, 0, &criteria, selected, false))
+            .filter(|(i, _)| check_criteria_match(&index, &sets, *i, 0, 0.0, &criteria, selected, false))
             .map(|(_, e)| e["id"].as_str().unwrap().to_string())
             .collect();
         let want: Vec<String> = c["visible"].as_array().expect("visible").iter().map(|v| v.as_str().unwrap().to_string()).collect();

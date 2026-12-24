@@ -35,7 +35,7 @@ fn long_titles_scroll_as_in_lazer() {
     let artist = ["Tsukino"; 16].join(" / ");
     let mut set = SetInfo::new(1, &title, &artist, "Riana");
     set.status = OnlineStatus::None;
-    set.difficulties = vec![DifficultyInfo { name: "GoldenMine's Hard".into(), star_rating: 3.4, circle_size: 4.0, approach_rate: 8.0, overall_difficulty: 5.0, drain_rate: 6.0, ..Default::default() }];
+    set.difficulties = vec![DifficultyInfo { name: "GoldenMine's Hard".into(), star_rating: Some(3.4), circle_size: 4.0, approach_rate: 8.0, overall_difficulty: 5.0, drain_rate: 6.0, ..Default::default() }].into();
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: times.clone(), assets, sets: vec![set], select: Some((0, 0)), script: Value::Null };
     let mut slice = SongSelectSlice::new(cfg);
     slice.screen.set_global_beatmap(&mut slice.tree, Some((0, 0)));

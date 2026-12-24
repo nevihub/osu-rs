@@ -107,8 +107,8 @@ fn compare(name: &str, golden_file: &str, script_file: &str, root_type: &str, sk
     let times: Vec<f64> = golden["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
     let _guard = crate::common::pixel_lock();
     let mut sets = check::oracle_sets();
-    sets[0].difficulties[0].length_ms = 93_000.0;
-    sets[0].difficulties[0].bpm = 152.0;
+    let row = &mut std::sync::Arc::make_mut(&mut sets[0].difficulties)[0];
+    (row.length_ms, row.bpm) = (93_000.0, 152.0);
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: times.clone(), assets, sets, select: Some((0, 0)), script };
     let mut slice = SongSelectSlice::new(cfg);
     slice.screen.object_counts = Box::new(|_, _| (111, 133, 1));

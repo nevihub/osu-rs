@@ -120,8 +120,8 @@ pub struct GroupContext<'a> {
 }
 
 /// `getGroupsBy` of one difficulty: the group it falls in (`None`: the difficulty is in no group and is dropped).
-/// `rank` is the difficulty's top local rank (`GetLocalUserTopRanks`).
-pub fn define_group(mode: GroupMode, set: &SetInfo, diff: &DifficultyInfo, rank: Option<ScoreRank>, ctx: &GroupContext) -> Option<GroupDef> {
+/// `stars` is its rating and `rank` is the difficulty's top local rank (`GetLocalUserTopRanks`).
+pub fn define_group(mode: GroupMode, set: &SetInfo, diff: &DifficultyInfo, stars: f64, rank: Option<ScoreRank>, ctx: &GroupContext) -> Option<GroupDef> {
     Some(match mode {
         GroupMode::None | GroupMode::Variant => return None,
         GroupMode::Artist => alphabetically(&set.artist),
@@ -136,7 +136,7 @@ pub fn define_group(mode: GroupMode, set: &SetInfo, diff: &DifficultyInfo, rank:
         GroupMode::RankedStatus => by_status(set.status),
         // FormatUtils.RoundBPM: (int)Math.Round(bpm), half to even
         GroupMode::Bpm => by_bpm(diff.bpm.round_ties_even() as i32),
-        GroupMode::Difficulty => by_stars(diff.star_rating),
+        GroupMode::Difficulty => by_stars(stars),
         GroupMode::Length => by_length(diff.length_ms),
         GroupMode::Source => {
             if set.source.is_empty() {

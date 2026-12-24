@@ -13,7 +13,7 @@ use osu_ui::*;
 
 fn sets() -> Vec<SetInfo> {
     let mut s = SetInfo::new(1, "Title", "Artist", "mapper");
-    s.difficulties = vec![DifficultyInfo { name: "Hard".into(), star_rating: 3.0, ..DifficultyInfo::default() }];
+    s.difficulties = vec![DifficultyInfo { name: "Hard".into(), star_rating: Some(3.0), ..DifficultyInfo::default() }].into();
     vec![s]
 }
 

@@ -21,7 +21,7 @@ const NOW: i64 = 1_800_000_000_000;
 fn library() -> Vec<SetInfo> {
     let mut s = SetInfo::new(1, "Ichiban no Takaramono ~Yui final ver.~", "Girls Dead Monster STARRING LiSA", "Yumerios");
     s.status = OnlineStatus::None;
-    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: 3.0, circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }];
+    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: Some(3.0), circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }].into();
     vec![s]
 }
 

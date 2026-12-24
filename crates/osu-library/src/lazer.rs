@@ -155,6 +155,7 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
                     overall_difficulty: d.overall_difficulty,
                     drain_rate: d.drain_rate,
                     osu_ref: d.osu_sha256,
+                    rare: None,
                 })
                 .collect(),
             files: SetFiles::Lazer(s.files),

@@ -185,7 +185,7 @@ pub fn library() -> Vec<osu_lazer::song_select::data::SetInfo> {
     s.status = OnlineStatus::None;
     s.source = "Angel Beats!".into();
     s.tags = "Anime pop jpop j-pop ballad My Most Precious Treasure Ending full ver ed version episode ep 10 Japanese Female vocalist sad love song".into();
-    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: 3.0, circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }];
+    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: Some(3.0), circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }].into();
     vec![s]
 }
 

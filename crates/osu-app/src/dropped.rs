@@ -225,7 +225,7 @@ pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord,
 /// to the map's `.osu` bytes, as the play loader takes it (`loader::load_difficulty`).
 fn difficulty_ref_for_md5(lib: &Library, md5: &str) -> Option<DifficultyRef> {
     for (set, s) in lib.sets().iter().enumerate() {
-        if let Some(index) = s.difficulties.iter().position(|d| d.md5.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(md5))) {
+        if let Some(index) = s.difficulties.iter().position(|d| d.md5.as_ref().is_some_and(|m| m.with_str(|m| m.eq_ignore_ascii_case(md5)))) {
             return Some(DifficultyRef { set: SetId(set), index });
         }
     }

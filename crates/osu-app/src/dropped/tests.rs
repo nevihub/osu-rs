@@ -48,7 +48,7 @@ fn a_replay_import_fills_its_names_from_the_library() {
     zip_file(&osz, &[("a.osu", osu_text()), ("Song.MP3", b"mp3".to_vec())]);
     let mut lib = Library::open_with_stable(None, &songs, None, None).unwrap();
     lib.import_osz(&osz).unwrap();
-    let md5 = lib.sets()[0].difficulties[0].md5.clone().unwrap();
+    let md5 = lib.sets()[0].difficulties[0].md5.as_ref().unwrap().to_string();
 
     let src = osr_file(tmp.path(), &md5, |_| {});
     let rec = import_osr_with_library(&src, &tmp.path().join("replays"), Some(&lib)).unwrap();
@@ -69,7 +69,7 @@ fn a_replay_dropped_with_its_set_gets_its_names() {
     let md5 = {
         let mut probe = Library::open_with_stable(None, &tmp.path().join("probe-songs"), None, None).unwrap();
         probe.import_osz(&osz).unwrap();
-        probe.sets()[0].difficulties[0].md5.clone().unwrap()
+        probe.sets()[0].difficulties[0].md5.as_ref().unwrap().to_string()
     };
     let src = osr_file(tmp.path(), &md5, |o| o.health_graph = "0|100,100|50,".into());
     let open_songs = songs.clone();
@@ -104,7 +104,7 @@ fn a_stable_replay_imports_with_its_converted_score_or_is_refused() {
     zip_file(&osz, &[("a.osu", osu_text()), ("Song.MP3", b"mp3".to_vec())]);
     let mut lib = Library::open_with_stable(None, &songs, None, None).unwrap();
     lib.import_osz(&osz).unwrap();
-    let md5 = lib.sets()[0].difficulties[0].md5.clone().unwrap();
+    let md5 = lib.sets()[0].difficulties[0].md5.as_ref().unwrap().to_string();
 
     let stable = |o: &mut osu_replay::Osr| {
         o.version = 20140721;

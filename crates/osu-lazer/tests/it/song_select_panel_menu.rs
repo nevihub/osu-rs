@@ -30,9 +30,9 @@ fn with_md5(root: &std::path::Path, sets: &mut [SetInfo]) {
     ];
     for (s, fs) in sets.iter_mut().zip(files) {
         s.can_delete = true; // The oracle imported these sets into its own temporary Realm.
-        for (d, f) in s.difficulties.iter_mut().zip(fs) {
+        for (d, f) in std::sync::Arc::make_mut(&mut s.difficulties).iter_mut().zip(fs) {
             let bytes = std::fs::read(root.join("reference/maps").join(f)).expect("map file");
-            d.md5 = format!("{:x}", md5::compute(bytes)).into();
+            d.md5 = Some(format!("{:x}", md5::compute(bytes)).into());
         }
     }
 }
@@ -40,7 +40,7 @@ fn with_md5(root: &std::path::Path, sets: &mut [SetInfo]) {
 /// The oracle's `--collections 3`: the first three of its fixed names, fixed IDs, each holding every third difficulty by MD5.
 fn collections(sets: &[SetInfo]) -> Vec<CollectionInfo> {
     let names = ["Favourites", "Practice", "To farm"];
-    let mut hashes: Vec<String> = sets.iter().flat_map(|s| s.difficulties.iter().map(|d| d.md5.to_string())).collect();
+    let mut hashes: Vec<String> = sets.iter().flat_map(|s| s.difficulties.iter().map(|d| d.md5.as_ref().map_or_else(String::new, ToString::to_string))).collect();
     hashes.sort();
     names
         .iter()
@@ -112,8 +112,8 @@ fn panel_context_menu_matches_the_oracle() {
     let times: Vec<f64> = golden["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
     let _guard = pixel_lock();
     let mut sets = check::oracle_sets();
-    sets[0].difficulties[0].length_ms = 93_000.0;
-    sets[0].difficulties[0].bpm = 152.0;
+    let row = &mut std::sync::Arc::make_mut(&mut sets[0].difficulties)[0];
+    (row.length_ms, row.bpm) = (93_000.0, 152.0);
     with_md5(&root, &mut sets);
     let colls = collections(&sets);
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: times.clone(), assets, sets, select: Some((0, 0)), script: slice_script(&golden) };

@@ -880,7 +880,7 @@ mod tests {
         };
         let loaded = load(&data).expect("the Rust reader loads client.realm");
         let (mut checked, mut bad) = (0usize, Vec::new());
-        for (i, d) in loaded.sets.iter().flat_map(|s| &s.difficulties).enumerate() {
+        for (i, d) in loaded.sets.iter().flat_map(|s| s.difficulties.iter()).enumerate() {
             if i % 4 != 0 {
                 continue;
             }
@@ -942,7 +942,7 @@ mod tests {
             if w.difficulties.len() != g.difficulties.len() {
                 note(format!("set {i} difficulty count: oracle {} rust {}", w.difficulties.len(), g.difficulties.len()));
             }
-            for (j, (wd, gd)) in w.difficulties.iter().zip(&g.difficulties).enumerate() {
+            for (j, (wd, gd)) in w.difficulties.iter().zip(g.difficulties.iter()).enumerate() {
                 macro_rules! dcmp {
                     ($f:ident) => {
                         // Compared as debug text: the doubles are bit-exact (shortest round-trip text) and NaN equals NaN.

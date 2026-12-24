@@ -38,15 +38,15 @@ use std::collections::BTreeMap;
 const TIMES: [f64; 14] = [0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0, 160.0, 200.0, 300.0, 400.0, 500.0, 600.0, 1000.0];
 
 fn diff(name: &str, stars: f64, bg: &str, online: i32) -> DifficultyInfo {
-    DifficultyInfo { name: name.into(), star_rating: stars, length_ms: 93_000.0, bpm: 152.0, background_file: bg.into(), online_id: online, ..DifficultyInfo::default() }
+    DifficultyInfo { name: name.into(), star_rating: Some(stars), length_ms: 93_000.0, bpm: 152.0, background_file: bg.into(), rare: Some(Box::new(osu_core::Rare { online_id: online, ..Default::default() })), ..DifficultyInfo::default() }
 }
 
 fn panel_bg_set(two: bool) -> SetInfo {
     let mut s = SetInfo::new(2, "Panel Bg Test", "Oracle Artist", "osu-rs");
     s.online_id = 999001;
-    s.difficulties = vec![diff("Normal", 3.40, "panel-bg.png", 999001)];
+    s.difficulties = vec![diff("Normal", 3.40, "panel-bg.png", 999001)].into();
     if two {
-        s.difficulties.push(diff("Hard", 3.53, "panel-bg.png", 999002));
+        s.push(diff("Hard", 3.53, "panel-bg.png", 999002));
     }
     s
 }
@@ -54,7 +54,7 @@ fn panel_bg_set(two: bool) -> SetInfo {
 fn snd_vol_set() -> SetInfo {
     let mut s = SetInfo::new(1, "bruh bruh bruh", "bruh", "mrekk");
     s.online_id = 1228843;
-    s.difficulties = vec![DifficultyInfo { name: "pewdekz' EARPHONE WARNING (IM NOT JOKING)".into(), star_rating: 0.80, length_ms: 1_000.0, bpm: 10_000.0, online_id: 2556517, ..DifficultyInfo::default() }];
+    s.difficulties = vec![DifficultyInfo { name: "pewdekz' EARPHONE WARNING (IM NOT JOKING)".into(), star_rating: Some(0.80), length_ms: 1_000.0, bpm: 10_000.0, rare: Some(Box::new(osu_core::Rare { online_id: 2556517, ..Default::default() })), ..DifficultyInfo::default() }].into();
     s
 }
 

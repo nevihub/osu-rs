@@ -43,20 +43,6 @@ fn old_star_cache_file(cache_dir: &Path) -> PathBuf {
     cache_dir.join("star-ratings-v1.bin")
 }
 
-fn parse_md5(s: &str) -> Option<Md5> {
-    let b = s.as_bytes();
-    if b.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, o) in out.iter_mut().enumerate() {
-        let h = (b[2 * i] as char).to_digit(16)?;
-        let l = (b[2 * i + 1] as char).to_digit(16)?;
-        *o = (h * 16 + l) as u8;
-    }
-    Some(out)
-}
-
 /// Ratings by map md5; a negative value marks a map that cannot be rated. Empty when the file is missing or damaged.
 pub(crate) fn load(cache_dir: &Path) -> HashMap<Md5, f64> {
     let Ok(b) = std::fs::read(star_cache_file(cache_dir)) else { return HashMap::new() };
@@ -99,9 +85,9 @@ pub(crate) fn fill(sets: &mut [crate::BeatmapSet], m: &HashMap<Md5, f64>) -> usi
         return 0;
     }
     let mut n = 0;
-    for d in sets.iter_mut().flat_map(|s| s.difficulties.iter_mut()) {
+    for d in sets.iter_mut().flat_map(|s| Arc::make_mut(&mut s.difficulties)) {
         if d.star_rating.is_none()
-            && let Some(k) = d.md5.as_deref().and_then(parse_md5)
+            && let Some(k) = d.md5.as_ref().and_then(osu_core::Md5::key)
             && let Some(&v) = m.get(&k)
             && v >= 0.0
         {
@@ -218,7 +204,7 @@ fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
                 continue;
             }
             let Some(md5) = d.md5.as_ref() else { continue };
-            let Some(key) = parse_md5(md5) else { continue };
+            let Some(key) = md5.key() else { continue };
             if known.contains_key(&key) {
                 continue;
             }
@@ -330,8 +316,8 @@ impl Library {
     pub fn apply_stars(&mut self, updates: &[StarUpdate]) -> usize {
         let mut n = 0;
         for u in updates {
-            if let Some(d) = self.sets.get_mut(u.at.set.0).and_then(|s| s.difficulties.get_mut(u.at.index))
-                && d.md5.as_deref() == Some(u.md5.as_str())
+            if let Some(d) = self.sets.get_mut(u.at.set.0).and_then(|s| Arc::make_mut(&mut s.difficulties).get_mut(u.at.index))
+                && d.md5.as_ref().is_some_and(|m| *m == *u.md5)
             {
                 d.star_rating = Some(u.stars);
                 n += 1;
@@ -363,13 +349,6 @@ mod tests {
         assert!(load(&dir).is_empty(), "the worker does not trust an older calculator");
         assert_eq!(load_any(&dir).get(&[7u8; 16]), Some(&4.25), "the menu shows it until then");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn md5_hex_parses() {
-        assert_eq!(parse_md5("00ff10000000000000000000000000ab").unwrap()[..3], [0x00, 0xff, 0x10]);
-        assert!(parse_md5("zz").is_none());
-        assert!(parse_md5(&"g".repeat(32)).is_none());
     }
 
     #[test]

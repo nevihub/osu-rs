@@ -180,21 +180,21 @@ fn list_and_publish(lib: &Library) {
 /// route as the play loader (`Library::read_osu` of the difficulty with that MD5; read-only here).
 pub fn load_for_library(r_dir: &Path, lib: &Library) -> Loaded {
     let refs = refs_by_md5(lib);
-    let osu_bytes_of = |md5: &str| refs.get(&*md5.to_ascii_lowercase()).and_then(|r| lib.read_osu(*r).ok());
+    let osu_bytes_of = |md5: &str| refs.get(&md5.to_ascii_lowercase().into()).and_then(|r| lib.read_osu(*r).ok());
     let names_of = |md5: &str| {
-        let (set, d) = lib.difficulty(*refs.get(md5)?)?;
+        let (set, d) = lib.difficulty(*refs.get(&md5.into())?)?;
         Some((format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.to_string(), set.online_id))
     };
     load_named(r_dir, &names_of, &osu_bytes_of)
 }
 
 /// Every difficulty of `lib` by its MD5 (lowercase).
-fn refs_by_md5(lib: &Library) -> HashMap<std::borrow::Cow<'_, str>, DifficultyRef> {
+fn refs_by_md5(lib: &Library) -> HashMap<osu_core::Md5, DifficultyRef> {
     let mut out = HashMap::new();
     for (set, s) in lib.sets().iter().enumerate() {
         for (index, d) in s.difficulties.iter().enumerate() {
-            let Some(md5) = d.md5.as_deref() else { continue };
-            let key = if md5.bytes().any(|b| b.is_ascii_uppercase()) { md5.to_ascii_lowercase().into() } else { md5.into() };
+            let Some(md5) = d.md5.as_ref() else { continue };
+            let key = md5.with_str(str::to_ascii_lowercase).into();
             out.entry(key).or_insert(DifficultyRef { set: SetId(set), index });
         }
     }

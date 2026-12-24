@@ -85,13 +85,13 @@ impl SetPanel {
     /// caller's list (its background key's set half). The background assignment lands 50 ms later (`assign`).
     /// lazer: PanelBeatmapSet.cs `titleText.Text = new RomanisableString(beatmapSet.Metadata.TitleUnicode, beatmapSet.Metadata.Title)` (and the artist likewise): the localisation preference picks the side.
     #[allow(clippy::too_many_arguments)] // mirrors `PrepareForUse`'s inputs (set, visible difficulties, background key, localisation preference)
-    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, visible: &[bool], set_index: u32, prefer_unicode: bool) {
+    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, stars: &[f64], visible: &[bool], set_index: u32, prefer_unicode: bool) {
         self.core.prepare_for_use(tree, now, depth_layer);
         let file = super::panel_background::set_background_file(set);
         self.background.assign(tree, file.map(|file| super::panel_background::BgKey { set: set_index, file }), now);
         self.set_texts(tree, set, prefer_unicode);
         self.status_pill.set_status(tree, set.status);
-        self.set_spread(tree, set, visible);
+        self.set_spread(tree, set, stars, visible);
     }
 
     /// The title and artist texts for the localisation preference (`FrameworkSetting.ShowUnicode` changed): only the two text nodes, no spread or background work.
@@ -101,9 +101,9 @@ impl SetPanel {
     }
 
     /// The spread after new star ratings (or a new visibility): the same items as `prepare` builds.
-    pub fn set_spread(&mut self, tree: &mut Tree, set: &SetInfo, visible: &[bool]) {
+    pub fn set_spread(&mut self, tree: &mut Tree, set: &SetInfo, stars: &[f64], visible: &[bool]) {
         self.items.clear();
-        self.items.extend(set.difficulties.iter().enumerate().filter(|(_, d)| d.ruleset == 0).map(|(i, d)| SpreadItem { stars: d.star_rating, visible: visible.get(i).copied().unwrap_or(true) }));
+        self.items.extend(set.difficulties.iter().enumerate().zip(stars).filter(|((_, d), _)| d.rare().ruleset == 0).map(|((i, _), &stars)| SpreadItem { stars, visible: visible.get(i).copied().unwrap_or(true) }));
         self.spread.set_items(tree, &self.items);
         self.spread.set_expanded(tree, self.core.expanded);
     }

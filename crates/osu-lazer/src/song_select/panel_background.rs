@@ -34,7 +34,7 @@ pub struct BgKey {
 /// (`PanelBeatmapSet.PrepareForUse`: `Beatmaps.MinBy(b => b.OnlineID)`), else the first difficulty that has one
 /// (the app's wedge picture makes the same fallback).
 pub fn set_background_file(set: &SetInfo) -> Option<String> {
-    let lowest = set.difficulties.iter().min_by_key(|d| d.online_id);
+    let lowest = set.difficulties.iter().min_by_key(|d| d.rare().online_id);
     lowest.and_then(|d| non_empty(&d.background_file)).or_else(|| set.difficulties.iter().find_map(|d| non_empty(&d.background_file)))
 }
 
@@ -244,15 +244,16 @@ mod tests {
 
     #[test]
     fn set_background_file_prefers_lowest_online_id() {
+        use std::sync::Arc;
         let mut set = SetInfo::new(1, "t", "a", "c");
-        let d1 = DifficultyInfo { online_id: 100, background_file: "late.jpg".into(), ..DifficultyInfo::default() };
-        let d2 = DifficultyInfo { online_id: 5, background_file: "early.jpg".into(), ..DifficultyInfo::default() };
-        set.difficulties = vec![d1, d2];
+        let d1 = DifficultyInfo { rare: Some(Box::new(osu_core::Rare { online_id: 100, ..Default::default() })), background_file: "late.jpg".into(), ..DifficultyInfo::default() };
+        let d2 = DifficultyInfo { rare: Some(Box::new(osu_core::Rare { online_id: 5, ..Default::default() })), background_file: "early.jpg".into(), ..DifficultyInfo::default() };
+        set.difficulties = vec![d1, d2].into();
         assert_eq!(set_background_file(&set).as_deref(), Some("early.jpg"));
         // the lowest-id difficulty has no picture: the first that has one
-        set.difficulties[1].background_file = "".into();
+        Arc::make_mut(&mut set.difficulties)[1].background_file = "".into();
         assert_eq!(set_background_file(&set).as_deref(), Some("late.jpg"));
-        set.difficulties[0].background_file = "".into();
+        Arc::make_mut(&mut set.difficulties)[0].background_file = "".into();
         assert_eq!(set_background_file(&set), None);
         let none = SetInfo::new(2, "t", "a", "c");
         assert_eq!(set_background_file(&none), None);

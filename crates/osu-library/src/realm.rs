@@ -735,6 +735,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                     overall_difficulty: diff_t.cell(bl, b_od)?.f32(br)?,
                     drain_rate: diff_t.cell(bl, b_hp)?.f32(br)?,
                     osu_ref: maps_t.strings(ml, m_hash)?.string(mr)?,
+                    rare: None,
                 });
             }
             if diffs.is_empty() {
@@ -770,7 +771,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 tags: tags.into(),
                 song_source: song_source.into(),
                 user_tags,
-                difficulties: diffs,
+                difficulties: diffs.into(),
                 files: SetFiles::Lazer(LazerFiles::from_blob(blob)),
             };
             // lazer: `usableBeatmapSets` is `!DeletePending && !Protected`: the intro's sets are kept apart, found by their hash

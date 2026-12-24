@@ -194,7 +194,7 @@ pub(super) struct Pipelines {
     shapes: Job<Pair>,
     sliders: Job<Pair>,
     /// The UI state, handed over before its pipelines are done; `None` where the frame thread makes each on first use.
-    ui: Option<mpsc::Receiver<UiGpu>>,
+    ui: Option<mpsc::Receiver<(UiGpu, BufferGpu)>>,
     ui_threads: Vec<JoinHandle<()>>,
 }
 
@@ -234,19 +234,20 @@ impl Pipelines {
         let mut ui_threads = Vec::new();
         let ui = threads.then(|| {
             let (tx, rx) = mpsc::channel();
-            let ui = UiGpu::new(device, format, &bgl, ui_pages);
+            let (ui, fbs) = (UiGpu::new(device, format, &bgl, ui_pages), BufferGpu::new(device, format));
             for part in 0..crate::ui_gpu::WARM_PARTS.len() {
-                let pipes = ui.pipes.clone();
-                ui_threads.extend(std::thread::Builder::new().name(format!("ui-pipelines-{part}")).spawn(move || pipes.warm(part)));
+                // whichever thread is done first makes the effect pair
+                let (pipes, effects) = (ui.pipes.clone(), fbs.effects.clone());
+                ui_threads.extend(std::thread::Builder::new().name(format!("ui-pipelines-{part}")).spawn(move || { pipes.warm(part); std::sync::LazyLock::force(&effects); }));
             }
-            let _ = tx.send(ui);
+            let _ = tx.send((ui, fbs));
             rx
         });
         Pipelines { format, bgl, shapes, sliders, ui, ui_threads }
     }
 
     /// The shape and the slider pipelines (waits for them) and the UI state.
-    pub fn take(self) -> (Pair, Pair, Option<mpsc::Receiver<UiGpu>>) {
+    pub fn take(self) -> (Pair, Pair, Option<mpsc::Receiver<(UiGpu, BufferGpu)>>) {
         (self.shapes.take(), self.sliders.take(), self.ui)
     }
 

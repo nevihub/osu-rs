@@ -280,6 +280,9 @@ impl DragScroll for ScrollModel {
 
 pub struct Carousel {
     pub sets: Vec<SetInfo>,
+    /// `BeatmapInfo.StarRating` per difficulty (flat, as `flat_base`): the rows' own, then what the background rater finds. The rows are the
+    /// library's too and stay as they are.
+    stars: Vec<f64>,
     index: SearchIndex,
     /// difficulties of the ruleset that are not hidden (bits as in `SearchIndex::term_bits`)
     eligible: Bits,
@@ -295,7 +298,7 @@ pub struct Carousel {
     diff_dirty: std::collections::HashSet<u32>,
     flat_order: Vec<(u32, u16)>,
     /// `BeatmapDifficultyCache` values: the star rating of a difficulty for the selected mods, where one has arrived. The panels and the wedge
-    /// show it (`starRatingDisplay.Current`); sorting, grouping and filtering keep using `BeatmapInfo.StarRating` (`DifficultyInfo::star_rating`).
+    /// show it (`starRatingDisplay.Current`); sorting, grouping and filtering keep using `BeatmapInfo.StarRating` (`stars`).
     shown_stars: HashMap<(u32, u16), f64>,
 
     pub items: Vec<Item>,
@@ -384,14 +387,16 @@ impl Carousel {
         let mut eligible = vec![0u64; total.div_ceil(64) as usize];
         for (si, s) in sets.iter().enumerate() {
             for (di, d) in s.difficulties.iter().enumerate() {
-                if d.ruleset == 0 && !d.hidden {
+                if d.rare().ruleset == 0 && !d.rare().hidden {
                     let i = flat_base[si] as usize + di;
                     eligible[i >> 6] |= 1 << (i & 63);
                 }
             }
         }
+        let stars = sets.iter().flat_map(|s| s.difficulties.iter()).map(|d| d.star_rating.unwrap_or(0.0)).collect();
         Carousel {
             sets,
+            stars,
             index,
             eligible,
             ruleset: 0,
@@ -451,10 +456,10 @@ impl Carousel {
         let mut n = 0;
         let track_sets = matches!(self.sorted_for, Some((sort, true)) if sort != SortMode::Difficulty);
         for &(s, d, stars) in updates {
-            if let Some(diff) = self.sets.get_mut(s as usize).and_then(|set| set.difficulties.get_mut(d as usize))
-                && diff.star_rating != stars
+            if let Some(i) = self.flat(s, d)
+                && self.stars[i] != stars
             {
-                diff.star_rating = stars;
+                self.stars[i] = stars;
                 n += 1;
                 if track_sets { self.diff_dirty.insert(s); }
             }
@@ -474,7 +479,18 @@ impl Carousel {
     /// The star rating the panels and the wedge show for `(set, difficulty)`: the mod-adjusted value when one has arrived, else `StarRating`
     /// (what `GetBindableDifficulty` starts with: `new StarDifficulty(beatmapInfo.StarRating, 0)`).
     pub fn shown_stars(&self, s: u32, d: u16) -> f64 {
-        self.shown_stars.get(&(s, d)).copied().unwrap_or_else(|| self.sets.get(s as usize).and_then(|set| set.difficulties.get(d as usize)).map_or(0.0, |x| x.star_rating))
+        self.shown_stars.get(&(s, d)).copied().unwrap_or_else(|| self.flat(s, d).map_or(0.0, |i| self.stars[i]))
+    }
+
+    /// The place of `(set, difficulty)` in `stars`.
+    fn flat(&self, s: u32, d: u16) -> Option<usize> {
+        self.sets.get(s as usize)?.difficulties.get(d as usize)?;
+        Some(self.flat_base[s as usize] as usize + d as usize)
+    }
+
+    /// The stored star ratings (`BeatmapInfo.StarRating`) of a set's difficulties.
+    pub fn stars_of(&self, s: u32) -> &[f64] {
+        &self.stars[self.flat_base[s as usize] as usize..self.flat_base[s as usize + 1] as usize]
     }
 
     /// New mod-adjusted star ratings `(set, difficulty, stars)`; `None` goes back to the stored rating. Returns how many shown values changed.
@@ -566,12 +582,13 @@ impl Carousel {
         if together {
             let mut order: Vec<u32> = (0..sets.len() as u32).filter(|&s| !sets[s as usize].difficulties.is_empty()).collect();
             // every beatmap of a set orders the same between sets (set-level keys), so the first one stands in
-            order.sort_by(|&a, &b| compare_beatmaps(&sets[a as usize], 0, &sets[b as usize], 0, sort, true));
+            order.sort_by(|&a, &b| compare_beatmaps(&sets[a as usize], 0, &sets[b as usize], 0, (0.0, 0.0), sort, true));
             self.set_order = order;
             let mut diff_order = Vec::with_capacity(self.flat_base[sets.len()] as usize);
-            for s in sets {
+            for (si, s) in sets.iter().enumerate() {
+                let of = |d: u16| (&s.difficulties[d as usize], self.stars[self.flat_base[si] as usize + d as usize]);
                 let mut idx: Vec<u16> = (0..s.difficulties.len() as u16).collect();
-                idx.sort_by(|&a, &b| compare_difficulty(&s.difficulties[a as usize], &s.difficulties[b as usize]));
+                idx.sort_by(|&a, &b| compare_difficulty(of(a), of(b)));
                 diff_order.extend(idx);
             }
             self.diff_order = diff_order;
@@ -581,7 +598,8 @@ impl Carousel {
             for (si, s) in sets.iter().enumerate() {
                 flat.extend((0..s.difficulties.len() as u16).map(|d| (si as u32, d)));
             }
-            flat.sort_by(|&(sa, da), &(sb, db)| compare_beatmaps(&sets[sa as usize], da as usize, &sets[sb as usize], db as usize, sort, false));
+            let star = |s: u32, d: u16| self.stars[self.flat_base[s as usize] as usize + d as usize];
+            flat.sort_by(|&(sa, da), &(sb, db)| compare_beatmaps(&sets[sa as usize], da as usize, &sets[sb as usize], db as usize, (star(sa, da), star(sb, db)), sort, false));
             self.flat_order = flat;
             self.set_order.clear();
             self.diff_order.clear();
@@ -600,12 +618,12 @@ impl Carousel {
                 continue;
             }
             let base = self.flat_base[s as usize] as usize;
-            let diffs = &set.difficulties;
+            let of = |d: u16| (&set.difficulties[d as usize], self.stars[base + d as usize]);
             let slice = &mut self.diff_order[base..base + n];
             for (i, v) in slice.iter_mut().enumerate() {
                 *v = i as u16;
             }
-            slice.sort_by(|&a, &b| compare_difficulty(&diffs[a as usize], &diffs[b as usize]));
+            slice.sort_by(|&a, &b| compare_difficulty(of(a), of(b)));
         }
     }
 
@@ -628,7 +646,7 @@ impl Carousel {
                     if !SearchIndex::has(&bits, flat) {
                         continue;
                     }
-                    let ok = (fast || !self.sets[si].difficulties[di].hidden) && check_criteria_match(&self.index, &self.sets, si, di, criteria, ruleset, fast);
+                    let ok = (fast || !self.sets[si].difficulties[di].rare().hidden) && check_criteria_match(&self.index, &self.sets, si, di, self.stars[flat], criteria, ruleset, fast);
                     if !ok {
                         bits[flat >> 6] &= !(1 << (flat & 63));
                     }
@@ -731,9 +749,9 @@ impl Carousel {
         keys.clear();
         keys.reserve(total);
         for s in &self.sets {
-            for d in &s.difficulties {
-                let rank = if self.group_mode == GroupMode::RankAchieved { self.local_ranks.get(&*d.md5).copied() } else { None };
-                let key = match define_group(self.group_mode, s, d, rank, &ctx) {
+            for d in s.difficulties.iter() {
+                let rank = if self.group_mode == GroupMode::RankAchieved { d.md5.as_ref().and_then(|m| m.with_str(|m| self.local_ranks.get(m).copied())) } else { None };
+                let key = match define_group(self.group_mode, s, d, self.stars[keys.len()], rank, &ctx) {
                     None => NO_GROUP,
                     Some(def) => {
                         let uncased = def.uncased();
@@ -1675,14 +1693,14 @@ mod tests {
     // ---- star rating updates: kept orders must match a full resort exactly ----
 
     fn diff(name: &str, stars: f64, bpm: f64, length_ms: f64, last_played_ms: Option<i64>) -> DifficultyInfo {
-        DifficultyInfo { name: name.into(), star_rating: stars, bpm, length_ms, last_played_ms, ..DifficultyInfo::default() }
+        DifficultyInfo { name: name.into(), star_rating: Some(stars), bpm, length_ms, last_played_ms, ..DifficultyInfo::default() }
     }
 
     fn make_set(id: u64, title: &str, artist: &str, creator: &str, source: &str, date_added_ms: i64, difficulties: Vec<DifficultyInfo>) -> SetInfo {
         let mut s = SetInfo::new(id, title, artist, creator);
         s.source = source.into();
         s.date_added_ms = date_added_ms;
-        s.difficulties = difficulties;
+        s.difficulties = difficulties.into();
         s
     }
 
@@ -1690,9 +1708,9 @@ mod tests {
     /// equal stars inside set 2, a hidden and a non-osu! difficulty (both stay in `diff_order`, never match).
     fn star_test_library() -> Vec<SetInfo> {
         let mut hidden = diff("Hidden", 9.9, 999.0, 999_000.0, Some(9999));
-        hidden.hidden = true;
+        hidden.rare = Some(Box::new(osu_core::Rare { hidden: true, ..Default::default() }));
         let mut taiko = diff("Taiko", 0.5, 0.0, 0.0, None);
-        taiko.ruleset = 1;
+        taiko.rare = Some(Box::new(osu_core::Rare { ruleset: 1, ..Default::default() }));
         vec![
             make_set(100, "beta", "Zed", "bob", "SrcB", 300, vec![diff("Hard", 4.0, 180.0, 200_000.0, Some(5000)), diff("Easy", 1.5, 120.0, 100_000.0, None), diff("Insane", 5.5, 180.0, 210_000.0, Some(9000))]),
             make_set(20, "Alpha", "Yan", "amy", "SrcA", 200, vec![diff("Normal", 2.0, 170.0, 150_000.0, Some(8000)), hidden]),
@@ -1972,7 +1990,7 @@ mod tests {
                 .map(|i| {
                     let s = ((batch * 256 + i * 7919) % 20_500) as u32;
                     let d = (i % 4) as u16;
-                    let stars = c.sets[s as usize].difficulties[d as usize].star_rating + if i % 2 == 0 { 0.37 } else { -0.91 };
+                    let stars = c.stars_of(s)[d as usize] + if i % 2 == 0 { 0.37 } else { -0.91 };
                     (s, d, stars)
                 })
                 .collect()

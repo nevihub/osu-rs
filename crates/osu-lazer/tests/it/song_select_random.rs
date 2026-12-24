@@ -25,10 +25,10 @@ fn both_algorithms_and_rewind_pick_the_same_maps_as_lazer() {
             let mut set = SetInfo::new(s as u64 + 1, &title, "Artist", "Mapper");
             for id in ids.as_array().unwrap() {
                 let online_id = id.as_i64().unwrap() as i32;
-                set.difficulties.push(DifficultyInfo {
+                set.push(DifficultyInfo {
                     name: format!("Level {online_id}").into(),
-                    star_rating: f64::from(online_id),
-                    online_id,
+                    star_rating: Some(f64::from(online_id)),
+                    rare: Some(Box::new(osu_core::Rare { online_id, ..Default::default() })),
                     ..Default::default()
                 });
             }
@@ -40,7 +40,7 @@ fn both_algorithms_and_rewind_pick_the_same_maps_as_lazer() {
         model.filter(criteria.clone());
         assert_eq!(model.beatmaps_grouped_together(), grouped);
         model.set_current_beatmap(Some((0, 0)));
-        assert_eq!(case["initial"], model.sets[0].difficulties[0].online_id);
+        assert_eq!(case["initial"], model.sets[0].difficulties[0].rare().online_id);
         model.take_events();
 
         let mut filtered = false;
@@ -70,7 +70,7 @@ fn both_algorithms_and_rewind_pick_the_same_maps_as_lazer() {
             }
             assert_eq!(requests, usize::from(ok), "case {index} step {step}");
             let (s, d) = model.current_beatmap().expect("current selection");
-            let selected = model.sets[s as usize].difficulties[d as usize].online_id;
+            let selected = model.sets[s as usize].difficulties[d as usize].rare().online_id;
             assert_eq!(action["selected"], selected, "case {index} step {step}");
             checked += 1;
         }

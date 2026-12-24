@@ -110,6 +110,27 @@ fn blur_matches_the_shader_on_the_cpu() {
     assert!(pixel(&got, 56, 60)[0] > 0);
 }
 
+/// framework: sh_Grayscale.fs: the colour mixed towards its luminance (0.299, 0.587, 0.114) by `GrayscaleStrength`.
+#[test]
+fn grayscale_mixes_towards_the_luminance() {
+    let mut r = renderer_sized(W, H);
+    for strength in [0.5f32, 1.0] {
+        let mut s = Scene::new();
+        let mut b = begin(3, [40.0, 40.0, 60.0, 50.0]);
+        b.grayscale = strength;
+        s.buffered_begin(&b);
+        white_box(&mut s, 50.0, 50.0, 30.0, 20.0, [0.8, 0.4, 0.2, 1.0]);
+        s.buffered_end();
+        r.render(&s).unwrap();
+        let got = pixel(&r.read_pixels().unwrap(), 60, 55);
+        let luminance = 0.8 * 0.299 + 0.4 * 0.587 + 0.2 * 0.114;
+        for (c, v) in [0.8f32, 0.4, 0.2].into_iter().enumerate() {
+            let want = (v + (luminance - v) * strength) * 255.0;
+            assert!((f32::from(got[c]) - want).abs() <= 1.5, "strength {strength} channel {c}: {got:?}, want {want}");
+        }
+    }
+}
+
 #[test]
 fn cached_container_redraws_only_when_its_content_changes() {
     let mut r = renderer_sized(W, H);

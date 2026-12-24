@@ -147,7 +147,7 @@ pub(crate) fn encode_diff(o: &mut Out, d: &Difficulty, full: bool) {
     if full {
         o.opt(d.star_rating, Out::f64);
     }
-    o.opt(d.md5.as_deref(), Out::str);
+    o.opt(d.md5.as_ref(), |o, m| m.with_str(|s| o.str(s)));
     if full {
         o.opt(d.last_played_ms, Out::i64);
     }
@@ -181,6 +181,7 @@ fn decode_diff(i: &mut In<'_>, full: bool, audio: &mut Text, background: &mut Te
         overall_difficulty: i.f32()?,
         drain_rate: i.f32()?,
         osu_ref: i.str()?,
+        rare: None,
     })
 }
 
@@ -203,7 +204,7 @@ fn encode_set(o: &mut Out, s: &BeatmapSet) -> Option<()> {
     let SetFiles::Lazer(files) = &s.files else { return None };
     o.str(files.blob());
     o.u32(s.difficulties.len() as u32);
-    for d in &s.difficulties {
+    for d in s.difficulties.iter() {
         encode_diff(o, d, true);
     }
     Some(())
@@ -316,7 +317,7 @@ impl<'a> In<'a> {
         let n = self.u32()? as usize;
         Some(std::str::from_utf8(self.take(n)?).ok()?.to_owned())
     }
-    pub(crate) fn text(&mut self) -> Option<Text> {
+    pub(crate) fn text<T: From<&'a str>>(&mut self) -> Option<T> {
         let n = self.u32()? as usize;
         Some(std::str::from_utf8(self.take(n)?).ok()?.into())
     }
@@ -372,7 +373,7 @@ fn decode_set(i: &mut In<'_>) -> Option<BeatmapSet> {
     if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
         return None;
     }
-    let difficulties = decode_diffs(i, true)?;
+    let difficulties = decode_diffs(i, true)?.into();
     Some(BeatmapSet {
         title,
         title_unicode,

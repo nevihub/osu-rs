@@ -12,7 +12,7 @@ use osu_audio::{AudioEngine, SampleId};
 use osu_core::Text;
 use osu_library::{DifficultyRef, Library, SetId, Source};
 use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
-use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
+use osu_lazer::song_select::data::{OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
 use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
@@ -85,24 +85,7 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
             set.status = match s.source {
                 Source::Lazer | Source::Imported | Source::Stable => OnlineStatus::None,
             };
-            set.difficulties = s
-                .difficulties
-                .iter()
-                .map(|d| DifficultyInfo {
-                    name: d.name.clone(),
-                    star_rating: d.star_rating.unwrap_or(0.0),
-                    length_ms: d.length_ms,
-                    bpm: d.bpm,
-                    approach_rate: d.approach_rate,
-                    drain_rate: d.drain_rate,
-                    circle_size: d.circle_size,
-                    overall_difficulty: d.overall_difficulty,
-                    md5: d.md5.clone().unwrap_or_default(),
-                    last_played_ms: d.last_played_ms,
-                    background_file: d.background_file.clone(),
-                    ..DifficultyInfo::default()
-                })
-                .collect();
+            set.difficulties = Arc::clone(&s.difficulties);
             set
         })
         .collect()
@@ -1193,7 +1176,7 @@ impl LazerSelect {
 
     /// What the cache calls the beatmap of `(set, difficulty)`: its md5 (the same beatmap keeps its ratings when the library is opened again).
     fn star_id(&self, s: u32, d: u16) -> String {
-        self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }).and_then(|(_, x)| x.md5.as_deref().map(str::to_string)).unwrap_or_else(|| format!("{s}:{d}"))
+        self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }).and_then(|(_, x)| x.md5.as_ref().map(ToString::to_string)).unwrap_or_else(|| format!("{s}:{d}"))
     }
 
     /// Once per frame: asks `BeatmapDifficultyCache` for the difficulties on show (the selected one first and at once, the others after
@@ -1641,7 +1624,7 @@ pub(crate) fn menu_background_picture(assets: &Path, display: u32) -> Option<(Ve
 pub(crate) fn find_md5(lib: &Library, md5: &str) -> Option<(u32, u16)> {
     for (si, s) in lib.sets().iter().enumerate() {
         for (di, d) in s.difficulties.iter().enumerate() {
-            if d.md5.as_deref() == Some(md5) {
+            if d.md5.as_ref().is_some_and(|m| *m == *md5) {
                 return Some((si as u32, di as u16));
             }
         }
@@ -1746,7 +1729,7 @@ pub(crate) mod tests {
         let lib = Arc::new(Library::open_with_cache(None, songs.path(), None).unwrap());
         let d = DifficultyRef { set: SetId(0), index: 0 };
         let original_md5 = osu_core::golden::md5_hex(&bytes);
-        assert_eq!(lib.difficulty(d).unwrap().1.md5.as_deref(), Some(original_md5.as_str()));
+        assert_eq!(lib.difficulty(d).unwrap().1.md5, Some(original_md5.as_str().into()));
         let mut select = LazerSelect::new(lib, FontStore::new(100.0), songs.path().to_owned(), [1280.0, 720.0]);
         select.select(0, 0);
         // the first parse runs on the worker; the window thread never waits for it inline

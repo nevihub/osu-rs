@@ -17,7 +17,7 @@ use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use std::path::PathBuf;
 
 fn diff(name: &str, stars: f64, cs: f32, ar: f32, od: f32, hp: f32) -> DifficultyInfo {
-    DifficultyInfo { name: name.into(), author: author_of_map(name).into(), star_rating: stars, circle_size: cs, approach_rate: ar, overall_difficulty: od, drain_rate: hp, ..Default::default() }
+    DifficultyInfo { name: name.into(), rare: Some(Box::new(osu_core::Rare { author: author_of_map(name).to_string(), ..Default::default() })), star_rating: Some(stars), circle_size: cs, approach_rate: ar, overall_difficulty: od, drain_rate: hp, ..Default::default() }
 }
 
 /// `BeatmapMetadata.Author` of the oracle's maps (the `Creator:` line of each `reference/maps` file): a difficulty's own mapper, which
@@ -39,7 +39,7 @@ fn author_of_map(difficulty: &str) -> &'static str {
 fn set(id: u64, title: &str, artist: &str, creator: &str, diffs: Vec<DifficultyInfo>) -> SetInfo {
     let mut s = SetInfo::new(id, title, artist, creator);
     s.status = OnlineStatus::None;
-    s.difficulties = diffs;
+    s.difficulties = diffs.into();
     s
 }
 
@@ -109,8 +109,8 @@ fn main() {
     };
     let mut sets = oracle_sets();
     // the oracle's selected map (linear.osu): 1:33 long at 152 BPM
-    sets[0].difficulties[0].length_ms = 93_000.0;
-    sets[0].difficulties[0].bpm = 152.0;
+    let row = &mut std::sync::Arc::make_mut(&mut sets[0].difficulties)[0];
+    (row.length_ms, row.bpm) = (93_000.0, 152.0);
     let cfg = SliceConfig { width, height, snapshot_times: times, assets: PathBuf::from(".assets/lazer"), sets, select: Some((0, 0)), script };
     let mut slice = SongSelectSlice::new(cfg);
     // the oracle's selected map (linear.osu): its object counts (the library does not carry them)

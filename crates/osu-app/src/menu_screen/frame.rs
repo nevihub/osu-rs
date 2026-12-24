@@ -92,7 +92,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             l.set_scores(md5, &rows, &misses, &replays);
             rows
         } else {
-            let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.as_deref().map(str::to_string))
+            let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.as_ref().map(ToString::to_string))
                 .or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
             md5.as_deref().map(crate::scores::rows_for).unwrap_or_default()
         };

@@ -41,8 +41,9 @@ pub use safe_path::{enclosed_agrees, is_windows_invalid_component, safe_relative
 pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 pub use stable_collections::{merge_stable_collections, parse_stable_collections, read_stable_collections, StableCollection};
 
-use osu_core::Text;
-use std::sync::OnceLock;
+pub use osu_core::SongRow as Difficulty;
+use osu_core::{Md5, Text};
+use std::sync::{Arc, OnceLock};
 use std::path::{Path, PathBuf};
 
 /// Index of a set inside [`Library::sets`]. Stable while the library lives
@@ -67,38 +68,6 @@ pub enum Source {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Difficulty {
-    pub name: Text,
-    pub audio_file: Text,
-    /// Empty when the map has no background.
-    pub background_file: Text,
-    /// Song length as stored by lazer; `0.0` when unknown (old lazer imports, all imported sets).
-    pub length_ms: f64,
-    /// Lazer: stored value. Imported: from the first uncommented timing point; `0.0` when unknown.
-    pub bpm: f64,
-    /// Lazer's stored star rating; `None` for imported sets and when lazer has none.
-    pub star_rating: Option<f64>,
-    /// Known for lazer sets only.
-    pub md5: Option<Text>,
-    /// Lazer's `BeatmapInfo.LastPlayed` as milliseconds since 1970; `None` when never played or unknown.
-    pub last_played_ms: Option<i64>,
-    /// The map's preview point (`PreviewTime`) in ms, when known without reading the `.osu` file: lazer's stored value
-    /// when the index has one (`preview_time_ms`), the file's own value (format offset applied) for imported sets.
-    /// `None` when unknown or when the map has no preview point.
-    pub preview_time_ms: Option<i64>,
-    /// lazer: `BeatmapInfo.Difficulty` (`BeatmapDifficulty`): the stored `ApproachRate`, `CircleSize`, `OverallDifficulty` and
-    /// `DrainRate` (HP) of the difficulty, before mods. Lazer: its database; imported and stable sets: the `.osu` file's
-    /// `[Difficulty]` section as `LegacyBeatmapDecoder` reads it (clamped to 0..10, AR = OD when the file has no ApproachRate,
-    /// 5 for a missing key). An index file written before these existed has `5.0` for all four.
-    pub approach_rate: f32,
-    pub circle_size: f32,
-    pub overall_difficulty: f32,
-    pub drain_rate: f32,
-    /// Lazer: sha256 of the .osu file. Imported: the .osu file name inside the set folder.
-    pub(crate) osu_ref: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct BeatmapSet {
     pub title: Text,
     /// lazer: `BeatmapMetadata.TitleUnicode` (the original-language title) of the first osu!standard difficulty.
@@ -120,7 +89,8 @@ pub struct BeatmapSet {
     pub song_source: Text,
     /// lazer: `BeatmapMetadata.UserTags` (assigned online; empty for a library that never saw them).
     pub user_tags: Vec<String>,
-    pub difficulties: Vec<Difficulty>,
+    /// Shared with song select, which shows these rows.
+    pub difficulties: Arc<[Difficulty]>,
     pub(crate) files: SetFiles,
 }
 
@@ -226,19 +196,6 @@ enum LazerSource<'a> {
 /// listing's download worker). The set is listed by the next [`Library::open`] of the same `songs_dir`.
 pub fn import_osz_into(songs_dir: &Path, osz: &Path) -> Result<(), LibraryError> {
     import::import_osz(songs_dir, osz).map(|_| ())
-}
-
-/// An md5 hex string as a number, for set membership without cloning it.
-fn md5_key(s: &str) -> Option<u128> {
-    if s.len() != 32 {
-        return None;
-    }
-    let mut k: u128 = 0;
-    for b in s.bytes() {
-        let v = (b as char).to_digit(16)? as u128;
-        k = (k << 4) | v;
-    }
-    Some(k)
 }
 
 /// Lazer's data folder, sets, collections and themed intro sets, and where they were read from.
@@ -379,16 +336,15 @@ impl Library {
     fn merge_stable(sets: &mut Vec<BeatmapSet>, songs: &Path, recs: Option<Vec<stable::FolderRec>>) -> usize {
         let mut stable_sets = 0;
         if let Some(recs) = recs {
-            // Dedupe by the parsed md5 (a u128): cloning every lazer md5 string here cost tens of ms of the start.
+            // Dedupe by the parsed md5: cloning every lazer md5 string here cost tens of ms of the start.
             // A difficulty without an md5 (or with one that is not 32 hex digits) is always kept, as before.
-            let mut seen: std::collections::HashSet<u128> = sets
+            let mut seen: std::collections::HashSet<[u8; 16]> = sets
                 .iter()
                 .flat_map(|s| s.difficulties.iter())
-                .filter_map(|d| d.md5.as_deref())
-                .filter_map(md5_key)
+                .filter_map(|d| d.md5.as_ref()?.key())
                 .collect();
             for mut r in recs {
-                r.diffs.retain(|d| d.md5.as_deref().and_then(md5_key).is_none_or(|k| seen.insert(k)));
+                r.diffs.retain(|d| d.md5.as_ref().and_then(Md5::key).is_none_or(|k| seen.insert(k)));
                 if let Some(set) = stable::to_set(songs, r) {
                     sets.push(set);
                     stable_sets += 1;
@@ -490,9 +446,9 @@ impl Library {
             let theme = old.themed_extra.get(i - old.themed.len())?.get()?;
             return self.resolve_theme(&theme.hash, || Ok(theme.set.clone())).ok();
         }
-        let md5 = old_diff.md5.as_deref()?;
+        let md5 = old_diff.md5.as_ref()?;
         let matches = self.sets.iter().enumerate().filter_map(|(set, entry)| {
-            let index = entry.difficulties.iter().position(|d| d.md5.as_deref() == Some(md5))?;
+            let index = entry.difficulties.iter().position(|d| d.md5.as_ref() == Some(md5))?;
             Some((DifficultyRef { set: SetId(set), index }, entry))
         });
         matches.min_by_key(|(_, entry)| match (&old_set.files, &entry.files) {

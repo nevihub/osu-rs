@@ -48,7 +48,7 @@ pub fn take_jump() -> Option<DifficultyRef> {
 /// The library difficulty with this md5 (any letter case).
 pub fn find_by_md5(lib: &Library, md5: &str) -> Option<DifficultyRef> {
     lib.sets().iter().enumerate().find_map(|(si, set)| {
-        let di = set.difficulties.iter().position(|d| d.md5.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(md5)))?;
+        let di = set.difficulties.iter().position(|d| d.md5.as_ref().is_some_and(|m| m.with_str(|m| m.eq_ignore_ascii_case(md5))))?;
         Some(DifficultyRef { set: SetId(si), index: di })
     })
 }
@@ -81,9 +81,9 @@ pub fn names_by_md5(lib: &Library, unicode: bool) -> HashMap<String, MapNames> {
         } else {
             (&set.title, &set.artist)
         };
-        for d in &set.difficulties {
-            let Some(md5) = d.md5.as_deref() else { continue };
-            out.entry(md5.to_ascii_lowercase()).or_insert_with(|| MapNames { title: title.to_string(), artist: artist.to_string(), difficulty: d.name.to_string() });
+        for d in set.difficulties.iter() {
+            let Some(md5) = d.md5.as_ref() else { continue };
+            out.entry(md5.with_str(str::to_ascii_lowercase)).or_insert_with(|| MapNames { title: title.to_string(), artist: artist.to_string(), difficulty: d.name.to_string() });
         }
     }
     out

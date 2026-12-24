@@ -42,7 +42,7 @@ fn scanner_filters_mode_and_reads_md5_and_length() {
     assert_eq!(set.difficulties.len(), 1);
     let d = &set.difficulties[0];
     assert_eq!(d.name, "Easy");
-    assert_eq!(d.md5.as_deref(), Some(md5_hex(&std_map).as_str()));
+    assert_eq!(d.md5, Some(md5_hex(&std_map).into()));
     assert_eq!((d.length_ms, d.bpm, d.preview_time_ms, d.star_rating), (2000.0, 120.0, Some(1000), None));
     assert_eq!((d.audio_file.as_str(), d.background_file.as_str()), ("a.mp3", "bg.jpg"));
     // `osu()` has no AR/CS/OD/HP lines: lazer's default of 5 for each, through the stable cache file
@@ -128,7 +128,7 @@ fn a_map_in_both_libraries_shows_once_and_lazer_wins() {
     fs::write(&index_path, index.to_string()).unwrap();
     let lib = Library::open_with_stable(Some(&index_path), &own, Some(&cache), Some(&songs)).unwrap();
     let all = lib.search("");
-    let shared_hits: Vec<_> = all.iter().filter(|r| lib.difficulty(**r).unwrap().1.md5.as_deref() == Some(md5.as_str())).collect();
+    let shared_hits: Vec<_> = all.iter().filter(|r| lib.difficulty(**r).unwrap().1.md5 == Some(md5.as_str().into())).collect();
     assert_eq!(shared_hits.len(), 1, "the shared map is listed once");
     let (set, d) = lib.difficulty(*shared_hits[0]).unwrap();
     assert_eq!((set.source, d.star_rating), (Source::Lazer, Some(5.5)), "lazer's entry wins");
@@ -157,7 +157,7 @@ fn edited_in_place_osu_is_reread_even_when_the_folder_time_stays() {
     assert_eq!(lib.sets()[0].title, "After A Much Longer Title");
     assert_eq!(lib.sets()[0].difficulties[0].name, "Hard");
     assert_eq!(lib.sets()[0].difficulties[0].length_ms, 8000.0);
-    assert_eq!(lib.sets()[0].difficulties[0].md5.as_deref(), Some(md5_hex(&edited).as_str()));
+    assert_eq!(lib.sets()[0].difficulties[0].md5, Some(md5_hex(&edited).into()));
     assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0, "unchanged again");
 }
 

@@ -540,8 +540,8 @@ fn refs_by_md5(lib: &Library) -> HashMap<String, DifficultyRef> {
     let mut out = HashMap::new();
     for (set, s) in lib.sets().iter().enumerate() {
         for (index, d) in s.difficulties.iter().enumerate() {
-            let Some(md5) = d.md5.as_deref() else { continue };
-            out.entry(md5.to_ascii_lowercase()).or_insert(DifficultyRef { set: SetId(set), index });
+            let Some(md5) = d.md5.as_ref() else { continue };
+            out.entry(md5.with_str(str::to_ascii_lowercase)).or_insert(DifficultyRef { set: SetId(set), index });
         }
     }
     out
@@ -685,7 +685,7 @@ fn run_pass(lib: &Library) -> u64 {
         .iter()
         .flat_map(|s| s.difficulties.iter())
         .filter(|d| d.length_ms > 0.0)
-        .filter_map(|d| d.md5.as_ref().map(|m| (m.to_ascii_lowercase(), d.length_ms)))
+        .filter_map(|d| d.md5.as_ref().map(|m| (m.with_str(str::to_ascii_lowercase), d.length_ms)))
         .collect();
     profile.play_time_seconds = plays
         .iter()

@@ -157,7 +157,7 @@ impl StandalonePanel {
     /// `PrepareForUse` for difficulty `d` of `set` (`computeStarRating` included: the difficulty cache answers at once here).
     // shortcut: the status of the difficulty (`BeatmapInfo.Status`) is the set's; the difficulty has none of its own in `DifficultyInfo`.
     #[allow(clippy::too_many_arguments)] // mirrors `PrepareForUse`'s inputs (set, difficulty, stars, background key)
-    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, d: usize, stars: f64, set_index: u32, prefer_unicode: bool) {
+    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, d: usize, stars: f64, stored: &[f64], set_index: u32, prefer_unicode: bool) {
         self.core.prepare_for_use(tree, now, depth_layer);
         let diff: &DifficultyInfo = &set.difficulties[d];
         // `PrepareForUse`: the background is this beatmap's working beatmap, assigned 50 ms later
@@ -167,12 +167,12 @@ impl StandalonePanel {
         self.set_texts(tree, set, prefer_unicode);
         self.status_pill.set_status(tree, set.status);
         tree.set_text(self.difficulty_text, &diff.name);
-        tree.set_text_fmt(self.author_text, format_args!("mapped by {}", diff.author_of(set)));
+        tree.set_text_fmt(self.author_text, format_args!("mapped by {}", set.author_of(diff)));
         self.star_rating.set_current(tree, stars, now);
         // `SpreadDisplay.updateBeatmap`: `Beatmap.Value.BeatmapSet.Beatmaps.Except([Beatmap.Value]).Where(b => b.AllowGameplayWithRuleset(...))`
         // shortcut: osu!standard difficulties only, as `panel_set.rs` (converts of other rulesets are not in the library offline).
         self.others.clear();
-        self.others.extend(set.difficulties.iter().enumerate().filter(|(i, o)| *i != d && o.ruleset == 0).map(|(_, o)| o.star_rating));
+        self.others.extend(set.difficulties.iter().enumerate().zip(stored).filter(|((i, o), _)| *i != d && o.rare().ruleset == 0).map(|(_, &stars)| stars));
         self.others.sort_by(f64::total_cmp);
         self.spread.update_beatmap(tree, &self.others, stars);
     }

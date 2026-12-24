@@ -6,6 +6,7 @@
 use crate::text::preferred_text;
 use osu_core::Text;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// lazer: osu.Game/Beatmaps/BeatmapOnlineStatus.cs (the values the filter and the pill use)
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord, Hash)]
@@ -60,68 +61,8 @@ pub struct CollectionInfo {
     pub md5s: Vec<String>,
 }
 
-/// One difficulty (`BeatmapInfo`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct DifficultyInfo {
-    /// `DifficultyName`
-    pub name: Text,
-    /// `BeatmapMetadata.Author.Username` of this difficulty (a guest difficulty has its own mapper); empty = the set's `creator`.
-    // shortcut: the library (`osu-library`) carries only the set's creator, so the app leaves this empty and a guest difficulty reads "mapped by <set creator>". The panel, the title wedge and the `creator=` filter read this field; the free search terms, the author sort and the author group still read the set's creator. Upgrade when the library reads each difficulty's author (and its tags, source and title, which lazer also keeps per beatmap).
-    pub author: Text,
-    /// `Ruleset.OnlineID` (0 = osu!standard). Song select shows osu!standard only (`FilterCriteria.Ruleset`).
-    pub ruleset: i32,
-    /// `StarRating`. shortcut: the caller supplies it (osu-library has lazer's stored value or nothing; 0 is shown as "0.00").
-    pub star_rating: f64,
-    /// `Length` in ms
-    pub length_ms: f64,
-    pub bpm: f64,
-    pub approach_rate: f32,
-    pub drain_rate: f32,
-    pub circle_size: f32,
-    pub overall_difficulty: f32,
-    /// `OnlineID`; `-1` when the difficulty has none
-    pub online_id: i32,
-    /// `Hidden`
-    pub hidden: bool,
-    /// `LastPlayed` (ms since 1970)
-    pub last_played_ms: Option<i64>,
-    /// `MD5Hash`
-    pub md5: Text,
-    /// The background picture's file name inside the set (`BeatmapMetadata.BackgroundFile`); empty when none.
-    pub background_file: Text,
-    /// `BeatDivisor`
-    pub beat_divisor: i32,
-}
-
-impl DifficultyInfo {
-    /// `beatmap.Metadata.Author.Username`: the difficulty's own mapper, else the set's.
-    pub fn author_of<'a>(&'a self, set: &'a SetInfo) -> &'a str {
-        if self.author.is_empty() { &set.creator } else { &self.author }
-    }
-}
-
-impl Default for DifficultyInfo {
-    fn default() -> Self {
-        DifficultyInfo {
-            name: Text::default(),
-            author: Text::default(),
-            ruleset: 0,
-            star_rating: 0.0,
-            length_ms: 0.0,
-            bpm: 0.0,
-            approach_rate: 5.0,
-            drain_rate: 5.0,
-            circle_size: 5.0,
-            overall_difficulty: 5.0,
-            online_id: -1,
-            hidden: false,
-            last_played_ms: None,
-            md5: Text::default(),
-            background_file: Text::default(),
-            beat_divisor: 4,
-        }
-    }
-}
+/// One difficulty (`BeatmapInfo`): the library's own row.
+pub use osu_core::SongRow as DifficultyInfo;
 
 /// One set (`BeatmapSetInfo` with its `BeatmapMetadata`; the metadata is the set's, as in the library).
 #[derive(Clone, Debug, PartialEq)]
@@ -145,10 +86,17 @@ pub struct SetInfo {
     pub date_ranked_ms: Option<i64>,
     pub date_submitted_ms: Option<i64>,
     pub status: OnlineStatus,
-    pub difficulties: Vec<DifficultyInfo>,
+    /// Shared with the library. Ratings that arrive later are in [`Carousel`](super::carousel::Carousel), not here.
+    pub difficulties: Arc<[DifficultyInfo]>,
 }
 
 impl SetInfo {
+    /// `beatmap.Metadata.Author.Username`: the difficulty's own mapper, else the set's.
+    pub fn author_of<'a>(&'a self, d: &'a DifficultyInfo) -> &'a str {
+        let own = &d.rare().author;
+        if own.is_empty() { &self.creator } else { own }
+    }
+
     /// lazer: osu.Game/Beatmaps/BeatmapMetadataInfoExtensions.cs `GetDisplayTitleRomanisable`'s fields, `RomanisableString(TitleUnicode, Title)` as `PanelBeatmapSet`/`BeatmapTitleWedge` display it.
     pub fn display_title(&self, prefer_unicode: bool) -> &str {
         preferred_text(&self.title_unicode, &self.title, prefer_unicode)
@@ -157,6 +105,11 @@ impl SetInfo {
     /// lazer: `RomanisableString(ArtistUnicode, Artist)` (`BeatmapMetadataInfoExtensions.GetDisplayTitleRomanisable`).
     pub fn display_artist(&self, prefer_unicode: bool) -> &str {
         preferred_text(&self.artist_unicode, &self.artist, prefer_unicode)
+    }
+
+    /// Adds a difficulty (lists made here and in tests; the library's sets come with their rows).
+    pub fn push(&mut self, row: DifficultyInfo) {
+        self.difficulties = self.difficulties.iter().cloned().chain([row]).collect();
     }
 
     pub fn new(id: u64, title: impl Into<Text>, artist: impl Into<Text>, creator: impl Into<Text>) -> SetInfo {
@@ -176,7 +129,7 @@ impl SetInfo {
             date_ranked_ms: None,
             date_submitted_ms: None,
             status: OnlineStatus::None,
-            difficulties: Vec::new(),
+            difficulties: Arc::default(),
         }
     }
 }

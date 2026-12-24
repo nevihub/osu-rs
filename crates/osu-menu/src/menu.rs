@@ -581,10 +581,10 @@ impl Menu {
 
     pub fn set_local_ranks(&mut self, ranks: &HashMap<String, String>) {
         use crate::model::RANKS;
-        for (info, d) in self.model.diffs.iter_mut().zip(self.lib.sets().iter().flat_map(|s| &s.difficulties)) {
-            info.rank = d.md5.as_ref().and_then(|m| {
-                if m.bytes().any(|b| b.is_ascii_uppercase()) { ranks.get(&m.to_ascii_lowercase()) } else { ranks.get(&**m) }
-            })
+        for (info, d) in self.model.diffs.iter_mut().zip(self.lib.sets().iter().flat_map(|s| s.difficulties.iter())) {
+            info.rank = d.md5.as_ref().and_then(|m| m.with_str(|m| {
+                if m.bytes().any(|b| b.is_ascii_uppercase()) { ranks.get(&m.to_ascii_lowercase()) } else { ranks.get(m) }
+            }))
                 .and_then(|rank| RANKS.iter().position(|&r| r == rank)).unwrap_or(RANKS.len() - 1);
         }
         if self.sort == SortMode::Rank || self.group == GroupMode::Rank {
@@ -1137,7 +1137,7 @@ impl Menu {
         self.model.coll_names = collections.iter().map(|c| c.name.clone()).collect();
         let memberships = Model::memberships(collections);
         for (set, info) in self.lib.sets().iter().zip(&mut self.model.sets) {
-            info.coll = set.difficulties.iter().filter_map(|d| memberships.get(d.md5.as_deref()?).copied()).min().unwrap_or(u32::MAX);
+            info.coll = set.difficulties.iter().filter_map(|d| d.md5.as_ref()?.with_str(|m| memberships.get(m).copied())).min().unwrap_or(u32::MAX);
         }
         // An open manage picker lists the same collections: refresh it too (its typed name stays).
         if let Some(picker) = &mut self.picker {
@@ -1457,7 +1457,7 @@ impl Menu {
         let mut n = 0;
         for u in updates {
             let Some((_, d)) = self.lib.difficulty(u.at) else { continue };
-            if d.md5.as_deref() != Some(u.md5.as_str()) {
+            if d.md5.as_ref().is_none_or(|m| *m != *u.md5) {
                 continue;
             }
             if !self.model.unlisted {

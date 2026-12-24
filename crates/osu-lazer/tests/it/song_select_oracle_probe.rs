@@ -79,7 +79,7 @@ fn leaderboard_scope_items_match_lazers_enum() {
 
     let mut s = SetInfo::new(1, "Ichiban no Takaramono ~Yui final ver.~", "Girls Dead Monster STARRING LiSA", "Yumerios");
     s.status = OnlineStatus::None;
-    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: 3.0, circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }];
+    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: Some(3.0), circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }].into();
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: vec![0.0], assets, sets: vec![s], select: Some((0, 0)), script: Value::Null };
     let mut slice = SongSelectSlice::new(cfg);
     slice.screen.set_global_beatmap(&mut slice.tree, Some((0, 0)));

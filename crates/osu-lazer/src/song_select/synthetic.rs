@@ -27,12 +27,11 @@ pub fn synthetic_library(sets: usize, diffs_per_set: usize) -> Vec<SetInfo> {
             s.date_added_ms = (next() % 1_000_000_000) as i64;
             s.online_id = (i + 1) as i32;
             for d in 0..diffs_per_set {
-                s.difficulties.push(DifficultyInfo {
+                s.push(DifficultyInfo {
                     name: NAMES[(next() as usize + d) % 12].into(),
-                    star_rating: 1.0 + d as f64 * 1.1 + (next() % 100) as f64 / 100.0,
+                    star_rating: Some(1.0 + d as f64 * 1.1 + (next() % 100) as f64 / 100.0),
                     length_ms: 90_000.0 + (next() % 120_000) as f64,
                     bpm: 120.0 + (next() % 100) as f64,
-                    online_id: (i * 10 + d + 1) as i32,
                     ..DifficultyInfo::default()
                 });
             }

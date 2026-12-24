@@ -630,7 +630,7 @@ fn original_language_checkbox_changes_song_select_like_lazer() {
         let mut set = SetInfo::new(1, input("title"), input("artist"), "mapper");
         set.title_unicode = input("title_unicode").into();
         set.artist_unicode = input("artist_unicode").into();
-        set.difficulties.push(DifficultyInfo { name: "Hard".into(), star_rating: 3.0, ..Default::default() });
+        set.push(DifficultyInfo { name: "Hard".into(), star_rating: Some(3.0), ..Default::default() });
         let mut host = SongSelectHost::new(FontStore::new(100.0), &root().join(".assets/lazer"), [1366.0, 768.0], vec![set]);
         host.screen.set_global_beatmap(&mut host.tree, Some((0, 0)));
         host.frame(0.0);

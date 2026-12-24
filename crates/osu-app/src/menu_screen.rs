@@ -555,7 +555,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         let skip = !settings.show_loader;
         let osu = self.lib.read_osu(launch.difficulty).ok();
         let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
-        let md5 = diff.md5.as_deref().map(str::to_string).or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
+        let md5 = diff.md5.as_ref().map(ToString::to_string).or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
         let epilepsy = osu.as_deref().is_some_and(|b| String::from_utf8_lossy(&b[..b.len().min(16_384)]).lines().any(|l| l.trim() == "EpilepsyWarning: 1"));
         // The play's load reuses these bytes (see `take_loader_osu`) instead of reading the file again.
         self.loader_osu = osu.map(|b| (launch.difficulty, b));
@@ -901,10 +901,10 @@ impl<'r, 's> MenuApp<'r, 's> {
         if let Some(loading) = self.loader.as_ref()
             && let Some((set, diff)) = self.lib.difficulty(loading.launch().difficulty)
         {
-            for d in &set.difficulties {
+            for d in set.difficulties.iter() {
                 if d.audio_file == diff.audio_file
                     && let Some(m) = d.md5.as_ref()
-                    && !targets.iter().any(|t| **m == *t.as_str())
+                    && !targets.iter().any(|t| *m == *t.as_str())
                 {
                     targets.push(m.to_string());
                 }

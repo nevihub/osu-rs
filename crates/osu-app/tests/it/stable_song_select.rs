@@ -150,12 +150,12 @@ fn render(lab: &mut Lab, shot: &Shot) -> RgbaImage {
             // local D on Wave Island Easy (rank icon visible in both). No player data is opened.
             menu.handle(Event::Text("wave".into()));
             assert_eq!(menu.result_counts(), (1, 4));
-            let md5 = lib.difficulty(d).unwrap().1.md5.as_deref().unwrap().to_string();
+            let md5 = lib.difficulty(d).unwrap().1.md5.as_ref().unwrap().to_string();
             menu.set_local_ranks(&[(md5, "D".into())].into());
         }
         "31" => {
             // Wave Island Easy has a local D in the post-play capture. No player data is opened.
-            let md5 = lib.difficulty(d).unwrap().1.md5.as_deref().unwrap().to_string();
+            let md5 = lib.difficulty(d).unwrap().1.md5.as_ref().unwrap().to_string();
             menu.set_local_ranks(&[(md5, "D".into())].into());
         }
         "18" | "19" => {

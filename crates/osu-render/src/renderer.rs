@@ -1,5 +1,5 @@
 use crate::buffered::{BufferGpu, PARAM_STRIDE};
-use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PASS_STRIDE, PICTURE_SET_BASE};
+use crate::builder::{Batch, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PASS_STRIDE, PICTURE_SET_BASE};
 
 use crate::config::{BackendPreference, FrameStats, PassKind, PresentPreference, RenderConfig, RenderError};
 use crate::fill;
@@ -304,8 +304,8 @@ pub struct Renderer {
     ui_gpu: Option<UiGpu>,
     /// A window's UI pipelines are made on their own thread while the program starts (making them takes 140 - 170 ms, which
     /// the first frame that drew a UI quad then paid as a hitch); `prepare_ui` takes them.
-    ui_pending: Option<std::sync::mpsc::Receiver<UiGpu>>,
-    /// The frame buffers and effect pipelines of buffered containers; made the first time a frame draws one.
+    ui_pending: Option<std::sync::mpsc::Receiver<(UiGpu, BufferGpu)>>,
+    /// The frame buffers and effect pipelines of buffered containers; made together with `ui_gpu`.
     fbs: Option<BufferGpu>,
     /// The pictures of `create_picture`; a removed one leaves `None`.
     pictures: Vec<Option<PictureGpu>>,
@@ -346,10 +346,7 @@ fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[E
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(match e.kind {
-            EffectKind::Blur => &fbs.blur,
-            EffectKind::Grayscale => &fbs.gray,
-        });
+        pass.set_pipeline(&fbs.effects[e.kind as usize]);
         pass.set_bind_group(0, fbs.params_group(), &[index * PARAM_STRIDE as u32]);
         pass.set_bind_group(1, &entry.tex[src].as_ref().expect("source buffer").src_group, &[]);
         pass.draw(0..3, 0..1);
@@ -681,21 +678,22 @@ impl Renderer {
     // A picture can be the very first UI resource. Reuse the worker's bind groups and
     // pipelines even in that case, instead of starting a second synchronous compilation.
     fn ensure_ui(&mut self) {
-        self.ui_gpu.get_or_insert_with(|| {
-            self.ui_pending.take().and_then(|rx| rx.recv().ok())
-                .unwrap_or_else(|| UiGpu::new(&self.device, self.format, &self.bgl, self.builder.ui_pages_per_set))
-        });
+        if self.ui_gpu.is_none() {
+            let (ui, fbs) = self.ui_pending.take().and_then(|rx| rx.recv().ok())
+                .unwrap_or_else(|| (UiGpu::new(&self.device, self.format, &self.bgl, self.builder.ui_pages_per_set), BufferGpu::new(&self.device, self.format)));
+            (self.ui_gpu, self.fbs) = (Some(ui), Some(fbs));
+        }
     }
 
     /// Makes the UI pipelines on first use and packs the registered UI pictures the scene draws that the atlas lacks,
     /// ahead of the first frame that draws them, avoiding cold-start mipmap and upload spikes during gameplay.
     pub fn prewarm_ui_images(&mut self, images: &[crate::UiImage]) {
-        // Buffered containers' pipelines compile on first use: make them at this prewarm (menu/play attach), not on a gameplay frame.
-        self.fbs.get_or_insert_with(|| BufferGpu::new(&self.device, self.format));
+        self.ensure_ui();
+        // Buffered containers' effect pipelines, where no warm thread made them: at this prewarm (menu/play attach), not on a gameplay frame.
+        std::sync::LazyLock::force(&self.fbs.as_ref().unwrap().effects);
         if images.is_empty() {
             return;
         }
-        self.ensure_ui();
         let ui = self.ui_gpu.as_mut().unwrap();
         let missing: Vec<crate::UiImage> = images.iter().copied().filter(|img| self.builder.ui_rects.get(img.0 as usize).is_none_or(Option::is_none)).collect();
         if !missing.is_empty() {
@@ -762,7 +760,7 @@ impl Renderer {
 
     /// Makes the frame buffers the frame's buffered containers need (and drops the ones nobody drew for a while).
     fn prepare_buffered(&mut self) {
-        let fbs = self.fbs.get_or_insert_with(|| BufferGpu::new(&self.device, self.format));
+        let fbs = self.fbs.as_mut().expect("made with the UI state");
         let ui = self.ui_gpu.as_ref().expect("a buffered container draws UI quads");
         for r in &self.builder.regions {
             let device = &self.device;

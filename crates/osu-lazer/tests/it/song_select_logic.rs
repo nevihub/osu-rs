@@ -10,7 +10,7 @@ use osu_lazer::song_select::grouping::NO_GROUP;
 fn set(id: u64, title: &str, artist: &str, creator: &str, diffs: &[(&str, f64)]) -> SetInfo {
     let mut s = SetInfo::new(id, title, artist, creator);
     for (n, stars) in diffs {
-        s.difficulties.push(DifficultyInfo { name: (*n).into(), star_rating: *stars, ..DifficultyInfo::default() });
+        s.push(DifficultyInfo { name: (*n).into(), star_rating: Some(*stars), ..DifficultyInfo::default() });
     }
     s
 }
@@ -210,7 +210,7 @@ fn difficulty_sort_lists_beatmaps_alone() {
     c.filter(cr);
     assert!(!c.beatmaps_grouped_together());
     assert_eq!(c.items.len(), 7);
-    let stars: Vec<f64> = c.items.iter().map(|i| if let Model::Beatmap(s, d, _) = i.model { c.sets[s as usize].difficulties[d as usize].star_rating } else { f64::NAN }).collect();
+    let stars: Vec<f64> = c.items.iter().map(|i| if let Model::Beatmap(s, d, _) = i.model { c.stars_of(s)[d as usize] } else { f64::NAN }).collect();
     assert!(stars.windows(2).all(|w| w[0] <= w[1]), "{stars:?}");
 }
 
@@ -302,10 +302,10 @@ fn difficulty_groups_split_the_sets_into_single_beatmaps() {
 fn a_set_can_be_in_several_groups() {
     // BPM groups: one set with difficulties at 100 and 200 BPM is in two groups (the sets are grouped together)
     let mut a = set(1, "alpha", "A", "m", &[("Easy", 1.0), ("Hard", 3.0)]);
-    a.difficulties[0].bpm = 100.0;
-    a.difficulties[1].bpm = 200.0;
+    std::sync::Arc::make_mut(&mut a.difficulties)[0].bpm = 100.0;
+    std::sync::Arc::make_mut(&mut a.difficulties)[1].bpm = 200.0;
     let mut b = set(2, "beta", "B", "m", &[("Only", 2.0)]);
-    b.difficulties[0].bpm = 100.0;
+    std::sync::Arc::make_mut(&mut b.difficulties)[0].bpm = 100.0;
     let mut c = carousel(vec![a, b]);
     grouped(&mut c, GroupMode::Bpm);
     let titles: Vec<String> = group_headers(&c).into_iter().map(|h| h.0).collect();

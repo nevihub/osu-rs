@@ -16,6 +16,7 @@ fn diff(name: &str) -> Difficulty {
         overall_difficulty: 8.0,
         drain_rate: 6.0,
         osu_ref: "hash-a".to_string(),
+        rare: None,
     }
 }
 
@@ -32,7 +33,7 @@ fn set(title: &str) -> BeatmapSet {
         tags: "alpha beta".into(),
         song_source: "Some Game".into(),
         user_tags: vec!["speed".to_string()],
-        difficulties: vec![diff("Hard"), diff("Insane")],
+        difficulties: vec![diff("Hard"), diff("Insane")].into(),
         files: SetFiles::Lazer(LazerFiles::from_blob("a.osu\0hash-a\0audio.mp3\0hash-b\0".to_string())),
     }
 }
@@ -78,4 +79,27 @@ fn realm_cache_round_trip_and_stamp_change() {
     assert!(write(&dir, &realm, stamp2, &fresh2));
     let cached2 = read(&dir, &realm, stamp2).expect("the rebuilt cache");
     assert_eq!(cached2, fresh2);
+}
+
+/// An md5 is stored as its text (length, then bytes), as before it was kept as 16 bytes, and every text comes back as it was.
+#[test]
+fn md5s_keep_the_cache_format() {
+    let lower = "0123456789abcdef0123456789abcdef";
+    for md5 in [Some(lower), Some("0123456789ABCDEF0123456789ABCDEF"), Some("md5-a"), Some(""), None] {
+        let d = Difficulty { md5: md5.map(Into::into), ..diff("Hard") };
+        let mut o = Out(Vec::new());
+        encode_diff(&mut o, &d, true);
+        let mut before = Out(Vec::new());
+        before.strs(&["Hard", "audio.mp3", ""]);
+        [1234.5, 180.0].into_iter().for_each(|v| before.f64(v));
+        before.opt(Some(6.25), Out::f64);
+        before.opt(md5, Out::str);
+        before.opt(Some(-1), Out::i64);
+        before.opt(None, Out::i64);
+        [9.0, 4.5, 8.0, 6.0].into_iter().for_each(|v| before.f32(v));
+        before.str("hash-a");
+        assert_eq!(o.0, before.0, "{md5:?}");
+        let back = decode_diff(&mut In { b: &o.0, at: 0 }, true, &mut Text::default(), &mut Text::default());
+        assert_eq!(back, Some(d));
+    }
 }

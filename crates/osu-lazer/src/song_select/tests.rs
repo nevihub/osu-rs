@@ -154,11 +154,11 @@ fn shown_stars_follow_the_cache_and_leave_the_stored_rating_alone() {
     let on_show = s.screen.visible_beatmaps();
     assert!(!on_show.is_empty(), "the selected set's difficulties have panels");
     let (set, d) = on_show[0];
-    let stored = s.screen.model.sets[set as usize].difficulties[d as usize].star_rating;
+    let stored = s.screen.model.stars_of(set)[d as usize];
     assert_eq!(s.screen.model.shown_stars(set, d), stored, "a panel starts with BeatmapInfo.StarRating");
     s.screen.apply_shown_stars(&mut s.tree, &[(set, d, Some(stored + 2.0))]);
     assert_eq!(s.screen.model.shown_stars(set, d), stored + 2.0);
-    assert_eq!(s.screen.model.sets[set as usize].difficulties[d as usize].star_rating, stored, "sorting and grouping keep the stored rating");
+    assert_eq!(s.screen.model.stars_of(set)[d as usize], stored, "sorting and grouping keep the stored rating");
     s.step(2000.0);
     s.screen.apply_shown_stars(&mut s.tree, &[(set, d, None)]);
     assert_eq!(s.screen.model.shown_stars(set, d), stored, "back to the stored rating");
@@ -167,19 +167,19 @@ fn shown_stars_follow_the_cache_and_leave_the_stored_rating_alone() {
 /// Three sets for the original-language preference: one with distinct originals, one with none (empty strings), one with only an original artist.
 fn unicode_sets() -> Vec<super::data::SetInfo> {
     use super::data::{DifficultyInfo, SetInfo};
-    let diff = || DifficultyInfo { name: "Hard".into(), star_rating: 3.0, ..DifficultyInfo::default() };
+    let diff = || DifficultyInfo { name: "Hard".into(), star_rating: Some(3.0), ..DifficultyInfo::default() };
     let mut a = SetInfo::new(1, "RomTitleAAA", "RomArtistAAA", "mapperA");
     a.title_unicode = "元のタイトルAAA".into();
     a.artist_unicode = "元のアーティストAAA".into();
-    a.difficulties = vec![diff()];
+    a.difficulties = vec![diff()].into();
     let mut b = SetInfo::new(2, "PlainTitleBBB", "PlainArtistBBB", "mapperB");
     b.title_unicode = "".into();
     b.artist_unicode = "".into();
-    b.difficulties = vec![diff()];
+    b.difficulties = vec![diff()].into();
     let mut c = SetInfo::new(3, "RomTitleCCC", "RomArtistCCC", "mapperC");
     c.title_unicode = "".into();
     c.artist_unicode = "元のアーティストCCC".into();
-    c.difficulties = vec![diff()];
+    c.difficulties = vec![diff()].into();
     vec![a, b, c]
 }
 

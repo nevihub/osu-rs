@@ -127,8 +127,8 @@ fn the_search_box_ime_composition_acts_like_lazers() {
     );
 
     let mut sets = vec![check::oracle_sets().into_iter().next().expect("the linear set")];
-    sets[0].difficulties[0].length_ms = 93_000.0;
-    sets[0].difficulties[0].bpm = 152.0;
+    let row = &mut std::sync::Arc::make_mut(&mut sets[0].difficulties)[0];
+    (row.length_ms, row.bpm) = (93_000.0, 152.0);
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: times.clone(), assets, sets, select: Some((0, 0)), script: slice_script };
     let mut slice = SongSelectSlice::new(cfg);
     slice.screen.object_counts = Box::new(|_, _| (111, 133, 1));

@@ -170,11 +170,11 @@ fn panel_set_menu_entries(set: &SetInfo, expanded: bool, collections: &[super::d
     }
     // `createCollectionMenuItem` per collection (Realm order by name; the filter keeps them sorted): the ternary
     // state counts this set's difficulties the collection already holds
-    let diffs: Vec<&str> = set.difficulties.iter().map(|d| d.md5.as_str()).filter(|m| !m.is_empty()).collect();
+    let diffs: Vec<_> = set.difficulties.iter().filter_map(|d| d.md5.as_ref()).filter(|m| !m.is_empty()).collect();
     let children: Vec<MenuEntry> = collections
         .iter()
         .map(|c| {
-            let count = diffs.iter().filter(|m| c.md5s.iter().any(|h| h == **m)).count();
+            let count = diffs.iter().filter(|m| c.md5s.iter().any(|h| ***m == *h.as_str())).count();
             let (state, icon) = if count == 0 {
                 (TernaryState::False, None)
             } else if count == diffs.len() {
@@ -189,7 +189,7 @@ fn panel_set_menu_entries(set: &SetInfo, expanded: bool, collections: &[super::d
     // lazer: PanelBeatmapSet.ContextMenuItems adds `Manage...` (OsuMenuItem -> manageCollectionsDialog.Show)
     children.push(MenuEntry::new("Manage...", Standard, true));
     items.push(MenuEntry::with_children("Collections", Standard, children));
-    if set.difficulties.iter().any(|d| d.hidden) {
+    if set.difficulties.iter().any(|d| d.rare().hidden) {
         items.push(MenuEntry::new("Restore all hidden", Standard, true));
     }
     items.push(MenuEntry::new("Delete", Destructive, set.can_delete));
@@ -555,7 +555,7 @@ impl SongSelectScreen {
                 .sets
                 .get(s as usize)
                 .and_then(|set| set.difficulties.get(d as usize))
-                .and_then(|diff| (!diff.md5.is_empty()).then(|| diff.md5.to_string())),
+                .and_then(|diff| diff.md5.as_ref().filter(|m| !m.is_empty()).map(|m| m.to_string())),
             None => None,
         };
         self.filter.set_collection_beatmap(tree, collection_md5);
@@ -563,9 +563,14 @@ impl SongSelectScreen {
         if let Some((s, d)) = sel
             && let Some(load) = self.load_map.as_mut()
             && let Some(n) = load(s, d)
-            && let Some(diff) = self.model.sets.get_mut(s as usize).and_then(|set| set.difficulties.get_mut(d as usize))
+            && let Some(diff) = self.model.sets.get(s as usize).and_then(|set| set.difficulties.get(d as usize))
         {
-            (diff.approach_rate, diff.circle_size, diff.overall_difficulty, diff.drain_rate) = (n.approach_rate, n.circle_size, n.overall_difficulty, n.drain_rate);
+            let file = (n.approach_rate, n.circle_size, n.overall_difficulty, n.drain_rate);
+            // the rows are shared with the library: copied only when the file says something else
+            if (diff.approach_rate, diff.circle_size, diff.overall_difficulty, diff.drain_rate) != file {
+                let diff = &mut std::sync::Arc::make_mut(&mut self.model.sets[s as usize].difficulties)[d as usize];
+                (diff.approach_rate, diff.circle_size, diff.overall_difficulty, diff.drain_rate) = file;
+            }
             counts = Some((n.circles, n.sliders, n.spinners));
         }
         if let Some((s, d)) = sel
@@ -762,14 +767,11 @@ impl SongSelectScreen {
         let was_true = entry.ternary == Some(TernaryState::True);
         let mut collections = self.filter.collections().to_vec();
         let Some(coll) = collections.iter_mut().find(|c| c.name == entry.label) else { return };
-        for diff in &set.difficulties {
-            if diff.md5.is_empty() {
-                continue;
-            }
+        for md5 in set.difficulties.iter().filter_map(|d| d.md5.as_ref()).filter(|m| !m.is_empty()) {
             if was_true {
-                coll.md5s.retain(|m| diff.md5 != *m.as_str());
-            } else if !coll.md5s.iter().any(|m| diff.md5 == *m.as_str()) {
-                coll.md5s.push(diff.md5.to_string());
+                coll.md5s.retain(|m| *md5 != *m.as_str());
+            } else if !coll.md5s.iter().any(|m| *md5 == *m.as_str()) {
+                coll.md5s.push(md5.to_string());
             }
         }
         let updated = coll.clone();
