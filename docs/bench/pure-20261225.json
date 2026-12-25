@@ -1,0 +1,50 @@
+{
+  "date": "2026-12-25",
+  "revision": "f10e239eb2",
+  "backend": "Dx12",
+  "gpu": "NVIDIA GeForce RTX 2060",
+  "plays": [
+    {
+      "wall_ms": 3225.297,
+      "cpu_ms": 1515.625,
+      "frames": 3221,
+      "p99_interval_ms": 1.343,
+      "peak_working_set_mib": 255.031
+    },
+    {
+      "wall_ms": 5827.244,
+      "cpu_ms": 2265.625,
+      "frames": 5825,
+      "p99_interval_ms": 1.151,
+      "peak_working_set_mib": 272.059
+    },
+    {
+      "wall_ms": 2025.904,
+      "cpu_ms": 921.875,
+      "frames": 2022,
+      "p99_interval_ms": 1.215,
+      "peak_working_set_mib": 274.02
+    },
+    {
+      "wall_ms": 1267.3,
+      "cpu_ms": 718.75,
+      "frames": 1266,
+      "p99_interval_ms": 1.279,
+      "peak_working_set_mib": 262.504
+    },
+    {
+      "wall_ms": 3178.079,
+      "cpu_ms": 1531.25,
+      "frames": 3178,
+      "p99_interval_ms": 1.279,
+      "peak_working_set_mib": 270.223
+    },
+    {
+      "wall_ms": 5506.251,
+      "cpu_ms": 2390.625,
+      "frames": 5505,
+      "p99_interval_ms": 1.279,
+      "peak_working_set_mib": 272.156
+    }
+  ]
+}

@@ -5,87 +5,59 @@
 <h1 align="center">osu-rs</h1>
 
 <p align="center">
-  An offline osu!standard practice client built in Rust.<br />
-  Slow down a map, loop the part you keep missing, or practise a miss from your replay.
+  <strong>Pure brings osu!standard to Rust.</strong><br>
+  The goal is a one-to-one match for osu!lazer’s offline solo play with less CPU and memory use.
 </p>
 
 <p align="center">
-  <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1215.1--beta-e8649f" alt="Release 2026.1215.1-beta" /></a>
+  <a href="https://github.com/nevihub/osu-rs/releases/tag/2026.1215.1-beta"><img src="https://img.shields.io/badge/release-earlier%20practice%20beta%20%C2%B7%202026.1215.1--beta-e8649f" alt="Earlier practice beta 2026.1215.1-beta" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/nevihub/osu-rs/releases/latest"><strong>Download the latest beta</strong></a> ·
-  <a href="docs/PLAYER-GUIDE.md">Player guide</a> ·
-  <a href="https://nevihub.github.io/osu-rs/">Website</a>
+  <a href="#play-pure">Play Pure</a> · <a href="docs/bench/README.md">Benchmarks</a> ·
+  <a href="https://nevihub.github.io/osu-rs/">Website</a> · <a href="https://github.com/nevihub/osu-rs/issues">Report a difference</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
-    <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-    <img alt="Uncapped 1080p gameplay on Windows (8 paired 60 s runs on Gaster Blaster). Median worst stutter spike: 2.16 ms for osu-rs in exclusive fullscreen vs 15.03 ms for osu!lazer (cap lifted, composited). 1% low FPS: 1,684 vs 694; P99.9 frame time: 0.70 vs 1.58 ms; P99 frame time: 0.52 vs 1.29 ms; peak memory: 209 vs 898 MiB." src="docs/bench/bench-light.svg" width="100%">
-  </picture>
-</p>
+![An autoplay run with the Argon skin in osu-rs](https://github.com/nevihub/osu-rs/releases/download/readme-media/04-gameplay-argon-autoplay.png)
 
-<p align="center">
-  <a href="docs/bench/README.md#1000-fps">1,000 FPS results</a> ·
-  <a href="docs/bench/README.md">Test setup and all runs</a>
-</p>
+## What’s in Pure?
 
-## Install
+Pick a map from your library, choose your mods and play for a local score. Pure focuses on the parts you notice on every map, from the way a slider follows your cursor to when you hear a hitsound. It reads your installed maps and skins without changing the originals.
 
-| System | Download | Start playing |
-| --- | --- | --- |
-| Windows x64 | [Installer](https://github.com/nevihub/osu-rs/releases/latest/download/osu-rs-setup.exe) or [portable zip](https://github.com/nevihub/osu-rs/releases/latest/download/osu-rs-portable.zip) | Run the installer, or unzip and open `osu-rs.exe`. |
-| macOS · Apple Silicon | [Mac zip](https://github.com/nevihub/osu-rs/releases/latest/download/osu-rs-macos.zip) | Unzip and move `osu-rs.app` to Applications. |
-| Linux x86-64 | [Linux zip](https://github.com/nevihub/osu-rs/releases/latest/download/osu-rs-linux.zip) | Unzip and run `./osu-rs`. |
+**Parity is a work in progress.** We’re testing timing, skins and the offline interface against lazer before adding extras. There’s no login, ranked submission, multiplayer, editor or support for other rulesets. [See what we test](docs/LAZER-PORT.md) and [what’s still missing](docs/PORT-CHECKLIST.md).
 
-osu-rs reads your lazer maps and skins and looks for stable’s Songs folder. It leaves both libraries untouched. You can also drop a beatmap (`.osz`) or skin (`.osk`) onto the window.
+## How much lighter?
 
-If you don’t have lazer installed, the first launch downloads about 120 MB of game resources. You don’t need an osu! account. Scores stay on your computer.
+In a matched Windows test at a 1,000 FPS cap, osu-rs used **67% less CPU and 78% less memory** than osu!lazer. Lazer had the shorter P99 frame gap.
 
-## Practise a section
+| Median of eight runs per client | osu-rs | osu!lazer |
+| --- | ---: | ---: |
+| Average FPS | 999.5 | 973.6 |
+| CPU use (100% = one logical core) | 55.5% | 170.0% |
+| Average working set | 194.4 MiB | 882.5 MiB |
+| Frame gap at the 99th percentile | 1.69 ms | 1.52 ms |
 
-Pause with `Esc` and click **−** or **+** to change speed, approach rate or circle size. Resume from the same spot. Changing these values makes the run practice only.
+December 13, 2026 · *Gaster Blaster* on autoplay · 60 seconds per run · 1080p borderless at 280 Hz · Ryzen 5 5600X and RTX 2060. This comparison used an earlier osu-rs build. Skin and startup paths could differ. [Setup and all 16 runs](docs/bench/README.md#matched-borderless-runs)
 
-Press `I` just before the tricky part and `O` just after it. By default, each repeat starts 1.5 seconds before your first mark. Press `P` to clear the loop and keep playing.
+**Pure playtest, December 25** · Build `f10e239e` averaged **999.4 FPS** across six short plays totaling 21 seconds. Peak working set reached **274 MiB**. These are in-game diagnostics with no paired lazer run. [See the six samples](docs/bench/README.md#pure-playtest)
 
-| During play | Keys |
-| --- | --- |
-| Slow down or speed up by 0.05× | `[` or `]` |
-| Jump back or forward 5 seconds | `←` or `→` |
-| Jump to the previous or next bookmark | `Alt` + `←` or `Alt` + `→` |
-| Change approach rate (AR) | `↑` or `↓` |
-| Change circle size (CS) | `Page Up` or `Page Down` |
+## Play Pure
 
-**Watching a replay?** Press `F8` or `F9` to jump between misses. Press `F6` to take over and practise that section.
-
-<details>
-<summary>See song select, mods and gameplay</summary>
-
-![Song select](https://github.com/nevihub/osu-rs/releases/download/readme-media/02-song-select.png)
-![Choosing mods](https://github.com/nevihub/osu-rs/releases/download/readme-media/03-mod-select.png)
-![Practising a map at 1.25× speed](https://github.com/nevihub/osu-rs/releases/download/readme-media/05-practice-speed-1.25x.png)
-
-</details>
-
-<details>
-<summary>Build from source</summary>
-
-## Building
-
-Use stable Rust with the MSVC toolchain on Windows or the Xcode Command Line Tools on macOS. On Ubuntu, install `libasound2-dev libwayland-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config` first.
+Check [GitHub Releases](https://github.com/nevihub/osu-rs/releases) for a build marked **Pure**. Version `2026.1215.1-beta` is the older practice edition. To try Pure from source now, use stable Rust and run
 
 ```sh
-cargo build --locked --release -p osu-app
+cargo build --locked --release -p osu-app --bin osu-pure
 ```
 
-The executable is `target/release/osu-app` (`osu-app.exe` on Windows). For a portable package, run `python3 tools/make-pack.py <new-output-folder>`. Use `python` on Windows.
+Open `target/release/osu-pure.exe` on Windows or `target/release/osu-pure` on macOS and Linux. Use MSVC on Windows or Xcode Command Line Tools on macOS. On Ubuntu install `libasound2-dev libwayland-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config` before building.
 
-[Architecture](docs/ARCHITECTURE.md) · [How we test against lazer](docs/LAZER-PORT.md) · [Contributing](AGENTS.md)
+On first launch, osu-rs looks for lazer’s resources. If they’re missing, it downloads about 120 MB. Pure keeps settings and scores in its own `osu-rs-pure` folder. Check GitHub manually for updates.
 
-</details>
+## Help us match lazer
+
+Try a map you know well with the same skin and mods in both clients. If a slider looks wrong, a sound lands late or a menu behaves differently, [open an issue](https://github.com/nevihub/osu-rs/issues/new) with the build, OS, map difficulty, timestamp and what you expected. Remove personal paths before sharing logs.
+
+[Architecture](docs/ARCHITECTURE.md) · [Contributing](AGENTS.md) · [Player guide for the earlier practice edition](docs/PLAYER-GUIDE.md)
 
 ---
 

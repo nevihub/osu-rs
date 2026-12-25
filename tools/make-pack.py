@@ -1,5 +1,5 @@
-"""Builds the release package: a folder with the binary (osu-rs.exe on Windows, osu-rs on Linux), README.txt and the
-licences, and nothing of ppy's. On macOS the folder holds an app bundle instead: `osu-rs.app/Contents/MacOS/osu-rs`
+"""Builds the release package: a folder with the binary (osu-pure.exe on Windows, osu-pure on Linux), README.txt and the
+licences, and nothing of ppy's. On macOS the folder holds an app bundle instead: `osu-pure.app/Contents/MacOS/osu-pure`
 with `Info.plist` in `Contents` and the licences and README in `Contents/Resources`.
 
     python tools/make-pack.py <out-dir> --version 2026.1206.1-beta [--cpu x86-64-v2] [--target-dir DIR] [--exe PATH]
@@ -16,13 +16,11 @@ time through the `OSU_RS_VERSION` environment variable, which the game reads wit
 built without it is a "dev" build: it never checks for updates. With `--exe` the stamp is whatever that exe was built with, so build
 it with `OSU_RS_VERSION` set. Without `--version` this script makes an unstamped package and says so.
 
-`--zip` also writes the portable zip (the release's `osu-rs-portable.zip` on Windows, `osu-rs-linux.zip` on Linux,
-`osu-rs-macos.zip` on macOS, with `osu-rs.app` at the top level; the binary is chmodded 0755 first, so the zip
+`--zip` also writes the portable zip (the release's `osu-pure-portable.zip` on Windows, `osu-pure-linux.zip` on Linux,
+`osu-pure-macos.zip` on macOS, with `osu-pure.app` at the top level; the binary is chmodded 0755 first, so the zip
 records that mode). On macOS the bundle is ad-hoc signed (`codesign -s -`, no Developer ID, no notarization) and
 verified (`codesign --verify --deep --strict`) before zipping. `--installer` runs Inno Setup (`ISCC.exe`) on
-tools/installer/osu-rs.iss and writes `osu-rs-setup.exe` into that folder. Upload all to the release: the game downloads
-`osu-rs-setup.exe` (installed copy on Windows) or the portable zip (portable copy on any platform), and checks the file against
-the SHA-256 `digest` that GitHub shows for each asset. `--installer` is Windows-only and the script refuses it elsewhere.
+tools/installer/osu-rs.iss and writes `osu-pure-setup.exe` into that folder. Pure updates are manual. `--installer` is Windows-only and the script refuses it elsewhere.
 
 Not in the package, on purpose: `.assets`, `reference/` and any ppy font, texture or sound. The game extracts
 lazer's resources from the player's install or the public NuGet packages. The player's library stays read-only.
@@ -44,24 +42,24 @@ ROOT = Path(__file__).resolve().parent.parent
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
-BINARY_NAME = "osu-rs.exe" if IS_WINDOWS else "osu-rs"
-MACOS_APP_NAME = "osu-rs.app"
-MACOS_BUNDLE_ID = "org.nevihub.osu-rs"
+BINARY_NAME = "osu-pure.exe" if IS_WINDOWS else "osu-pure"
+MACOS_APP_NAME = "osu-pure.app"
+MACOS_BUNDLE_ID = "org.nevihub.osu-pure"
 
-README = """osu-rs
+README = """osu-pure
 
-An offline practice client for osu!standard. Your lazer maps and skins stay read-only.
-On the first launch, osu-rs reads resources from lazer or downloads the public resource
+Pure beta for offline osu!standard. Your lazer maps and skins stay read-only.
+On the first launch, osu-pure reads resources from lazer or downloads the public resource
 packages from NuGet if it cannot find an installation. No lazer files are bundled.
 Set OSU_RS_LAZER_DIR to the folder containing osu.Game.Resources.dll to use a custom install.
 
-This release checks GitHub for updates at startup. You can disable automatic checks
-in Settings > General > Updates. The LICENSE file and LICENSES folder accompany this file.
+Pure uses its own osu-rs-pure data folder and has automatic updates disabled.
+Check https://github.com/nevihub/osu-rs/releases for new builds. The LICENSE file and LICENSES folder accompany this file.
 """
 
 README_LINUX = README + """
-Extract the zip, then run ./osu-rs. Your data lives in ~/.local/share/osu-rs
-(or $XDG_DATA_HOME/osu-rs when configured).
+Extract the zip, then run ./osu-pure. Your data lives in ~/.local/share/osu-rs-pure
+(or $XDG_DATA_HOME/osu-rs-pure when configured).
 
 On Debian or Ubuntu, install the packages for your display and sound system:
 - Vulkan: libvulkan1 and mesa-vulkan-drivers or your GPU vendor's Vulkan driver
@@ -70,11 +68,11 @@ On Debian or Ubuntu, install the packages for your display and sound system:
 """
 
 README_MACOS = README + """
-Extract osu-rs.app on an Apple Silicon Mac and move it to a writable folder such as
-~/Applications before opening it. The updater replaces the whole bundle in this folder.
+Extract osu-pure.app on an Apple Silicon Mac and move it to a writable folder such as
+~/Applications before opening it.
 The app is ad-hoc signed, without an Apple Developer ID or notarization. If macOS blocks
 the first launch, review the application in System Settings > Privacy & Security.
-Your settings live in ~/Library/Application Support/osu-rs.
+Your settings live in ~/Library/Application Support/osu-rs-pure.
 """
 
 VERSION_RE = re.compile(r"^\d{4}\.\d{4}\.\d+(-[A-Za-z0-9]+)?$")
@@ -96,8 +94,8 @@ def build(target_dir: Path, cpu: str, version: str | None) -> Path:
     env["CARGO_TARGET_DIR"] = str(target_dir)
     if IS_WINDOWS and "RUSTC_WRAPPER" not in env and shutil.which("sccache"):
         env["RUSTC_WRAPPER"] = "sccache"
-    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "osu-app", "--bin", "osu-app"], cwd=ROOT, env=env, check=True)
-    exe = target_dir / "release" / ("osu-app.exe" if IS_WINDOWS else "osu-app")
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "osu-app", "--bin", "osu-pure"], cwd=ROOT, env=env, check=True)
+    exe = target_dir / "release" / ("osu-pure.exe" if IS_WINDOWS else "osu-pure")
     if not exe.is_file():
         sys.exit(f"error: {exe} was not built")
     return exe
@@ -132,11 +130,11 @@ def macos_info_plist(version: str | None) -> dict:
     short, build_number = macos_versions(version)
     return {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleExecutable": "osu-rs",
+        "CFBundleExecutable": "osu-pure",
         "CFBundleIdentifier": MACOS_BUNDLE_ID,
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "osu-rs",
-        "CFBundleIconFile": "osu-rs.icns",
+        "CFBundleName": "osu-pure",
+        "CFBundleIconFile": "osu-pure.icns",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": short,
         "CFBundleVersion": build_number,
@@ -157,7 +155,7 @@ def stage_flat(out: Path, exe: Path) -> Path:
 
 
 def build_macos_app(out: Path, exe: Path, version: str | None) -> Path:
-    """macOS layout: `out/osu-rs.app` (Info.plist, MacOS/osu-rs, licences + README in Resources), ad-hoc signed.
+    """macOS layout: `out/osu-pure.app` (Info.plist, MacOS/osu-pure, licences + README in Resources), ad-hoc signed.
 
     Refuse to overwrite an existing app. Sibling files stay outside the zip.
     """
@@ -170,14 +168,14 @@ def build_macos_app(out: Path, exe: Path, version: str | None) -> Path:
     resources = app / "Contents" / "Resources"
     macos_dir.mkdir(parents=True)
     resources.mkdir(parents=True)
-    binary = macos_dir / "osu-rs"
+    binary = macos_dir / "osu-pure"
     shutil.copyfile(exe, binary)
     binary.chmod(0o755)  # copyfile does not keep the mode; the zip (and the run) need it executable
     shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
     shutil.copytree(ROOT / "LICENSES", resources / "LICENSES", ignore=_ignore_stray)
     (resources / "README.txt").write_text(README_MACOS, encoding="utf-8")
     subprocess.run(["/usr/bin/sips", "-s", "format", "icns", str(ROOT / "docs/brand/logo.png"),
-                    "--out", str(resources / "osu-rs.icns")], check=True, stdout=subprocess.DEVNULL)
+                    "--out", str(resources / "osu-pure.icns")], check=True, stdout=subprocess.DEVNULL)
     with open(app / "Contents" / "Info.plist", "wb") as f:
         plistlib.dump(macos_info_plist(version), f, sort_keys=True)
     # Sign last: signing seals Info.plist and Resources, so nothing in the bundle may change after this.
@@ -187,7 +185,7 @@ def build_macos_app(out: Path, exe: Path, version: str | None) -> Path:
 
 
 def write_zip(zip_path: Path, staged: Path, base: Path) -> None:
-    """Zip everything under `staged`, named relative to `base` (for macOS that puts osu-rs.app at the top level
+    """Zip everything under `staged`, named relative to `base` (for macOS that puts osu-pure.app at the top level
     and keeps whatever else sits in the out folder out of the zip). File modes ride along in the zip entries."""
     if zip_path.resolve().is_relative_to(staged.resolve()):
         sys.exit("error: put the zip outside the staged package")
@@ -206,9 +204,9 @@ def main() -> None:
     ap.add_argument("--target-dir", default=str(default_target_dir()), help="Cargo build folder (uses CARGO_TARGET_DIR, Windows V: slot w6 when available, or target/)")
     ap.add_argument("--exe", help="pack this exe instead of building one")
     ap.add_argument("--version", help="the release tag, YYYY.MMDD.N[-beta]: stamped into the exe (OSU_RS_VERSION) and the installer")
-    zip_name = "osu-rs-macos.zip" if IS_MACOS else ("osu-rs-portable.zip" if IS_WINDOWS else "osu-rs-linux.zip")
+    zip_name = "osu-pure-macos.zip" if IS_MACOS else ("osu-pure-portable.zip" if IS_WINDOWS else "osu-pure-linux.zip")
     ap.add_argument("--zip", help=f"also write the portable zip here ({zip_name})")
-    ap.add_argument("--installer", help="also build osu-rs-setup.exe with Inno Setup into this folder (Windows only)")
+    ap.add_argument("--installer", help="also build osu-pure-setup.exe with Inno Setup into this folder (Windows only)")
     a = ap.parse_args()
     if a.version and not VERSION_RE.match(a.version):
         sys.exit(f"error: --version {a.version!r} is not YYYY.MMDD.N[-beta]")

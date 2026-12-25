@@ -2,7 +2,24 @@
 
 [Back to osu-rs](../../README.md) · [1,000 FPS](#1000-fps) · [macOS](#macos-gameplay)
 
+## Pure playtest
+
+On December 25, 2026, [Pure f10e239e](https://github.com/nevihub/osu-rs/commit/f10e239eb2) logged **21,017 frames in 21.030 seconds** across six short plays on Windows (RTX 2060, DX12 Immediate, 280 Hz monitor). That works out to **999.4 FPS** and **44.4% of one logical core** across active play. The highest sampled working set was **274.0 MiB**.
+
+| Play | Seconds | Frames | P99 interval (ms) | Peak working set (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 3.225 | 3,221 | 1.343 | 255.0 |
+| 2 | 5.827 | 5,825 | 1.151 | 272.1 |
+| 3 | 2.026 | 2,022 | 1.215 | 274.0 |
+| 4 | 1.267 | 1,266 | 1.279 | 262.5 |
+| 5 | 3.178 | 3,178 | 1.279 | 270.2 |
+| 6 | 5.506 | 5,505 | 1.279 | 272.2 |
+
+[Download the six samples](pure-20261225.json). Divide total frames and total CPU milliseconds by total wall milliseconds, then multiply by 1,000 for FPS or 100 for CPU percent. Intervals come from the game’s frame loop. This short session has no lazer control and cannot establish sustained performance or input latency.
+
 ## Windows
+
+For the closest comparison, start with the [matched 1,000 FPS runs](#matched-borderless-runs). The results below predate Pure.
 
 We played *Gaster Blaster* on autoplay at 1920×1080 on a 280 Hz display. The PC ran Windows 11 with a Ryzen 5 5600X and a GeForce RTX 2060.
 
@@ -96,3 +113,15 @@ The [earlier fullscreen runs](windows-exclusive-1000.json) used different presen
 ## macOS gameplay
 
 On an Apple M4 in a 960 × 540 window, two 30-second muted plays at the 1,000 FPS cap averaged 949 and 973 frame starts per second. These are in-app timings from a 60 Hz desktop. See the [Mac timer comparison and remaining stalls](../../tools/bench/macos/README.md#gameplay-timer-on-apple-m4) and the [Linux benchmark instructions](../../tools/bench/linux/README.md).
+
+## Linux laptop stress test
+
+On December 25, 2026, osu-rs `f10e239e` ran the `long_hard` fixture on an i5-8350U with Intel UHD 620 graphics (Ubuntu, Vulkan, 1080p fullscreen). The test used `--mute --auto`, a 1,000 FPS cap and a 60-second start offset.
+
+| Scenario | FPS | P99 frame interval |
+| --- | ---: | ---: |
+| No mods, two 40-second runs | 253 | 14.3–14.8 ms |
+| HR + DT, two 40-second runs | 289 | 8.7 ms |
+| HR + DT, four minutes | 305 | 7.7 ms |
+
+The Argon spinner fell to about **45 FPS for two seconds**. The display was asleep, the test used substitute audio and a generated background, and there was no paired lazer run. These are stress-test results for the standard build, separate from the Pure playtest.

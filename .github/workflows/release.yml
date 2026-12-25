@@ -37,6 +37,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Require SignPath for tagged releases
+        if: github.event_name == 'push' && env.SIGN != 'true'
+        run: throw "Configure SignPath before releasing Pure."
+
       - name: Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal
@@ -59,7 +63,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-exe
-          path: out/exe/osu-rs.exe
+          path: out/exe/osu-pure.exe
 
       - name: Sign the exe
         if: env.SIGN == 'true'
@@ -76,8 +80,8 @@ jobs:
       - name: Pack the zip and the installer
         shell: pwsh
         run: |
-          $exe = if ($env:SIGN -eq 'true') { 'out/signed-exe/osu-rs.exe' } else { 'out/exe/osu-rs.exe' }
-          python tools/make-pack.py out/pack --exe $exe --version "$env:VERSION" --zip out/rel/osu-rs-portable.zip --installer out/rel
+          $exe = if ($env:SIGN -eq 'true') { 'out/signed-exe/osu-pure.exe' } else { 'out/exe/osu-pure.exe' }
+          python tools/make-pack.py out/pack --exe $exe --version "$env:VERSION" --zip out/rel/osu-pure-portable.zip --installer out/rel
 
       - name: Upload the unsigned installer
         if: env.SIGN == 'true'
@@ -85,7 +89,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-setup
-          path: out/rel/osu-rs-setup.exe
+          path: out/rel/osu-pure-setup.exe
 
       - name: Sign the installer
         if: env.SIGN == 'true'
@@ -102,15 +106,20 @@ jobs:
       - name: Collect the release files
         shell: pwsh
         run: |
-          if ($env:SIGN -eq 'true') { Copy-Item out/signed-setup/osu-rs-setup.exe out/rel/osu-rs-setup.exe -Force }
+          if ($env:SIGN -eq 'true') { Copy-Item out/signed-setup/osu-pure-setup.exe out/rel/osu-pure-setup.exe -Force }
+          if ($env:SIGN -eq 'true') {
+            foreach ($file in 'out/signed-exe/osu-pure.exe', 'out/rel/osu-pure-setup.exe') {
+              if ((Get-AuthenticodeSignature $file).Status -ne 'Valid') { throw "Invalid signature on $file" }
+            }
+          }
           Get-FileHash out/rel/* -Algorithm SHA256 | ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: osu-rs-${{ env.VERSION }}
+          name: osu-pure-${{ env.VERSION }}
           path: |
-            out/rel/osu-rs-setup.exe
-            out/rel/osu-rs-portable.zip
+            out/rel/osu-pure-setup.exe
+            out/rel/osu-pure-portable.zip
 
   build-linux:
     runs-on: ubuntu-latest
@@ -132,15 +141,15 @@ jobs:
           sudo apt-get install -y libasound2-dev libwayland-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
 
       - name: Build and pack the zip
-        run: python3 tools/make-pack.py out/pack-linux --target-dir "${{ env.CARGO_TARGET_DIR }}" --version "${{ env.VERSION }}" --zip out/rel/osu-rs-linux.zip
+        run: python3 tools/make-pack.py out/pack-linux --target-dir "${{ env.CARGO_TARGET_DIR }}" --version "${{ env.VERSION }}" --zip out/rel/osu-pure-linux.zip
 
       - name: Hash the zip
-        run: sha256sum out/rel/osu-rs-linux.zip
+        run: sha256sum out/rel/osu-pure-linux.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: osu-rs-linux-${{ env.VERSION }}
-          path: out/rel/osu-rs-linux.zip
+          name: osu-pure-linux-${{ env.VERSION }}
+          path: out/rel/osu-pure-linux.zip
 
   build-macos:
     runs-on: macos-15
@@ -158,22 +167,22 @@ jobs:
       - name: Test the packager and build the ad-hoc signed app
         run: |
           python3 -I tools/test_make_pack.py
-          python3 tools/make-pack.py out/pack-macos --target-dir "${{ env.CARGO_TARGET_DIR }}" --version "$VERSION" --zip out/rel/osu-rs-macos.zip
+          python3 tools/make-pack.py out/pack-macos --target-dir "${{ env.CARGO_TARGET_DIR }}" --version "$VERSION" --zip out/rel/osu-pure-macos.zip
 
       - name: Verify the extracted app
         run: |
-          ditto -x -k out/rel/osu-rs-macos.zip out/check
-          app=out/check/osu-rs.app
-          test -x "$app/Contents/MacOS/osu-rs"
-          lipo "$app/Contents/MacOS/osu-rs" -verify_arch arm64
+          ditto -x -k out/rel/osu-pure-macos.zip out/check
+          app=out/check/osu-pure.app
+          test -x "$app/Contents/MacOS/osu-pure"
+          lipo "$app/Contents/MacOS/osu-pure" -verify_arch arm64
           plutil -lint "$app/Contents/Info.plist"
           codesign --verify --deep --strict "$app"
-          shasum -a 256 out/rel/osu-rs-macos.zip
+          shasum -a 256 out/rel/osu-pure-macos.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: osu-rs-macos-${{ env.VERSION }}
-          path: out/rel/osu-rs-macos.zip
+          name: osu-pure-macos-${{ env.VERSION }}
+          path: out/rel/osu-pure-macos.zip
           if-no-files-found: error
 
   publish:
@@ -185,22 +194,22 @@ jobs:
       - name: Download the Windows files
         uses: actions/download-artifact@v4
         with:
-          name: osu-rs-${{ env.VERSION }}
+          name: osu-pure-${{ env.VERSION }}
           path: out/rel/win
 
       - name: Download the Linux zip
         uses: actions/download-artifact@v4
         with:
-          name: osu-rs-linux-${{ env.VERSION }}
+          name: osu-pure-linux-${{ env.VERSION }}
           path: out/rel/linux
 
       - name: Download the macOS zip
         uses: actions/download-artifact@v4
         with:
-          name: osu-rs-macos-${{ env.VERSION }}
+          name: osu-pure-macos-${{ env.VERSION }}
           path: out/rel/macos
 
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ env.VERSION }}" out/rel/win/osu-rs-setup.exe out/rel/win/osu-rs-portable.zip out/rel/linux/osu-rs-linux.zip out/rel/macos/osu-rs-macos.zip --repo "${{ github.repository }}" --draft --title "${{ env.VERSION }}" --generate-notes
+        run: gh release create "${{ env.VERSION }}" out/rel/win/osu-pure-setup.exe out/rel/win/osu-pure-portable.zip out/rel/linux/osu-pure-linux.zip out/rel/macos/osu-pure-macos.zip --repo "${{ github.repository }}" --draft --title "${{ env.VERSION }}" --generate-notes
