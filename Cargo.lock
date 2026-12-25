@@ -1799,6 +1799,7 @@ dependencies = [
  "rtrb",
  "serde_json",
  "symphonia",
+ "tempfile",
  "thiserror 2.0.21",
  "windows",
  "windows-core",

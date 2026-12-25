@@ -1968,6 +1968,7 @@ impl App {
     pub(crate) fn detach(&mut self, kit: &mut Kit, outgoing: Option<&crate::frame::OutgoingPlayer>) -> Option<(Arc<Window>, Renderer)> {
         // first, so that no way out of a play (a failed attach too) leaves the fonts resting
         osu_render::restore_font_pages();
+        self.audio.close_music_file(); // the song goes on in the menu, where its folder may be deleted
         kit.assets = Some(std::mem::take(&mut self.assets));
         if let Some(mut h) = self.lazer_hud.take() {
             h.end_play();

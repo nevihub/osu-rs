@@ -79,8 +79,9 @@ pub struct Assets {
     large: HashMap<String, Option<Texture>>,
 }
 
-/// Intro logo pixels decoded ahead of the menu build, keyed by (assets folder, texture name) and taken once by `oversized`.
-type IntroLogoCache = Mutex<HashMap<(std::path::PathBuf, String), (Vec<u8>, u32, u32)>>;
+/// Intro logo pixels decoded ahead of the menu build, keyed by (assets folder, texture name) and taken once by `oversized`; `None` from
+/// then on, so a decode that comes too late is dropped.
+type IntroLogoCache = Mutex<HashMap<(std::path::PathBuf, String), Option<(Vec<u8>, u32, u32)>>>;
 
 static INTRO_LOGO_PIXELS: OnceLock<IntroLogoCache> = OnceLock::new();
 static INTRO_LOGO_WARMING: AtomicBool = AtomicBool::new(false);
@@ -125,7 +126,7 @@ impl Assets {
             .spawn(move || {
                 for name in ["Intro/Triangles/logo-highlight", "Intro/Triangles/logo-background"] {
                     if let Some(px) = decode_png_rgba(&dir, name) {
-                        intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).insert((dir.clone(), name.to_string()), px);
+                        intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).entry((dir.clone(), name.to_string())).or_insert(Some(px));
                     }
                 }
             })
@@ -143,7 +144,7 @@ impl Assets {
     /// The pixels of a picture the UI atlas cannot hold (more than 976 pixels on a side), decoded by the warm-up thread
     /// when it finished in time (taken once) or inline otherwise: `None` for a smaller picture.
     fn oversized_rgba(&self, name: &str) -> Option<(Vec<u8>, u32, u32)> {
-        let warmed = intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&(self.dir.clone(), name.to_string()));
+        let warmed = intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).insert((self.dir.clone(), name.to_string()), None).flatten();
         let (rgba, w, h) = warmed.or_else(|| decode_png_rgba(&self.dir, name))?;
         (w > 976 || h > 976).then_some((rgba, w, h))
     }
@@ -240,6 +241,26 @@ mod tests {
         let inlined = again.large_texture("Intro/Triangles/logo-highlight").expect("inline-decoded logo-highlight");
         assert_eq!((warmed.width(), warmed.height()), (inlined.width(), inlined.height()), "warmed and inline pictures agree");
         assert!(warmed.width() > 976 && warmed.height() > 976, "a standalone-sized picture: {}x{}", warmed.width(), warmed.height());
+    }
+
+    /// A picture the menu decoded itself, before the thread was done with it, is not kept a second time.
+    #[test]
+    fn a_warmed_intro_logo_that_comes_too_late_is_dropped() {
+        let dir = crate::manifest_dir().join("../../.assets/lazer");
+        if !dir.join("Textures.Intro.Triangles.logo-highlight.png").exists() || !dir.join("Textures.Intro.Triangles.logo-background.png").exists() {
+            return;
+        }
+        assert!(Assets::load(&dir).large_texture("Intro/Triangles/logo-highlight").is_some());
+        Assets::warm_intro_logos(&dir);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !Assets::intro_logos_ready(&dir) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let kept = |name: &str| intro_logo_cache().lock().unwrap().get(&(dir.clone(), name.to_string())).expect("the thread is done").is_some();
+        assert!(!kept("Intro/Triangles/logo-highlight"), "the thread's copy is dropped");
+        assert!(kept("Intro/Triangles/logo-background"), "the other picture still waits for its taker");
+        assert!(Assets::load(&dir).large_texture("Intro/Triangles/logo-background").is_some());
+        assert!(!kept("Intro/Triangles/logo-background"));
     }
 
     /// `LargeTextureStore.Get` caches by name: a second `Get` of one name on one store returns the same texture (one

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// The audio of a play: the map's own file, or silence of the map's length when it has none.
 #[derive(Debug)]
 pub enum LoadedAudio {
-    File(Vec<u8>),
+    File(osu_audio::Bytes),
     /// A virtual track's length in ms (see [`virtual_track_length_ms`]).
     Virtual(f64),
 }
@@ -473,7 +473,9 @@ pub fn load_difficulty_with_osu<L: std::ops::Deref<Target = Library> + 'static>(
         if audio_file_is_virtual(&d.audio_file) {
             Some(LoadedAudio::Virtual(virtual_length))
         } else {
-            match lib.read_file(set_id, &d.audio_file) {
+            // streamed, as lazer's TrackBass is; `App::detach` lets go of the file
+            let song = lib.open_file(set_id, &d.audio_file).map_err(|e| e.to_string());
+            match song.and_then(|(file, path)| osu_audio::Bytes::stream(file).map_err(|e| format!("{}: {e}", path.display()))) {
                 Ok(bytes) if bytes.is_empty() => {
                     crate::say!("audio: {:?} is empty; playing on a silent track", d.audio_file);
                     Some(LoadedAudio::Virtual(virtual_length))

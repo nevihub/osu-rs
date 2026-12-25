@@ -21,10 +21,10 @@ impl AudioEngine {
     /// [`music_progress`](Self::music_progress) tells when it is exact. The worker ends when the music is replaced.
     ///
     /// Only a window of the decoded music is kept in memory: 10 s behind the playhead and 8 s ahead of it, the place
-    /// the load started at and the last few jumps. The compressed file stays in memory; a seek out of the window
+    /// the load started at and the last few jumps. The compressed file is in memory or read as needed ([`Bytes`]); a seek out of the window
     /// decodes from there (a few ms: [`seek`](Self::seek) waits for it), and the samples are the same as a full
     /// decode's. Like osu!lazer's `TrackBass`, which streams from the file and holds no decoded music.
-    pub fn load_music_streaming(&self, bytes: Vec<u8>, start_ms: f64) -> Result<MusicInfo, AudioError> {
+    pub fn load_music_streaming(&self, bytes: impl Into<Bytes>, start_ms: f64) -> Result<MusicInfo, AudioError> {
         let music = Self::decode_music_streaming(bytes, self.cfg.gapless, start_ms)?;
         self.install_music(music)
     }
@@ -37,10 +37,11 @@ impl AudioEngine {
     /// Needs no engine, so any thread can call it.
     // lazer: PlayerLoader.prepareNewPlayer loads the Player (its track decoded) while the preview track keeps
     // playing under the loader's filters; the player's track takes over when the loader suspends.
-    pub fn decode_music_streaming(bytes: Vec<u8>, gapless: bool, start_ms: f64) -> Result<DecodedMusic, AudioError> {
+    pub fn decode_music_streaming(bytes: impl Into<Bytes>, gapless: bool, start_ms: f64) -> Result<DecodedMusic, AudioError> {
+        let bytes = bytes.into();
         let bytes_len = bytes.len();
         let plan = Plan { gapless, start_ms: Some(start_ms.max(0.0)), max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
-        let loaded = load_streaming(&Bytes::new(bytes), plan, false, STREAM_HEAD_MS, &|| false)?;
+        let loaded = load_streaming(&bytes, plan, false, STREAM_HEAD_MS, &|| false)?;
         Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: None, bytes_len })
     }
 
@@ -62,6 +63,14 @@ impl AudioEngine {
         let plan = Plan { gapless, start_ms: Some(start_ms.max(0.0)), max_ms: Some(max_ms), shift: PREVIEW_CHUNK_SHIFT, window: Some(WindowCfg::PLAY) };
         let loaded = load_streaming(&Bytes::new(bytes), plan, true, head_ms, cancel)?;
         Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: Some(max_ms), bytes_len })
+    }
+
+    /// Lets go of the file the current music is streamed from ([`Bytes::stream`]): its worker reads the rest into memory soon after. An
+    /// open file keeps other programs, and the game's own map deletion, from moving the song's folder.
+    pub fn close_music_file(&self) {
+        if let Some(m) = &self.lock().music {
+            m.close_file();
+        }
     }
 
     /// How far the background decode of the current music is (`None` with no music loaded).

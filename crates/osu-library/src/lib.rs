@@ -610,6 +610,14 @@ impl Library {
     /// A file of the set (audio, background, hit sounds). `name` is matched without case and
     /// `\` equals `/`.
     pub fn read_file(&self, set: SetId, name: &str) -> Result<Vec<u8>, LibraryError> {
+        let (mut file, path) = self.open_file(set, name)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| LibraryError::io(&path, e))?;
+        Ok(bytes)
+    }
+
+    /// Like [`read_file`](Self::read_file), but only opens the file, read-only, and says where it is.
+    pub fn open_file(&self, set: SetId, name: &str) -> Result<(std::fs::File, PathBuf), LibraryError> {
         let s = self.set_by_id(set).ok_or(LibraryError::BadId)?;
         let want = norm_name(name);
         let missing = || LibraryError::FileNotFound { name: name.to_string() };
@@ -621,12 +629,12 @@ impl Library {
                     .or_else(|| map.iter().find(|(k, _)| norm_name(k) == want))
                     .map(|(_, v)| v)
                     .ok_or_else(missing)?;
-                self.read_lazer_hash(&hash)
+                open_path(lazer::hash_path(self.lazer_root.as_ref().ok_or(LibraryError::BadId)?, &hash)?)
             }
-            SetFiles::Folder { root, name: folder } => read_in_folder(&self.stable_dir(*root, folder)?, name),
+            SetFiles::Folder { root, name: folder } => open_in_folder(&self.stable_dir(*root, folder)?, name),
             SetFiles::Dir(d) => {
                 let rel = d.names.iter().find(|n| norm_name(n) == want).ok_or_else(missing)?;
-                read_path(&d.dir.join(rel))
+                open_path(d.dir.join(rel))
             }
         }
     }
@@ -657,20 +665,22 @@ impl Library {
             }
         })
     }
-
-    fn read_lazer_hash(&self, hash: &str) -> Result<Vec<u8>, LibraryError> {
-        let root = self.lazer_root.as_ref().ok_or(LibraryError::BadId)?;
-        read_path(&lazer::hash_path(root, hash)?)
-    }
 }
 
 fn read_path(p: &Path) -> Result<Vec<u8>, LibraryError> {
     std::fs::read(p).map_err(|e| LibraryError::io(p, e))
 }
 
+fn open_path(p: PathBuf) -> Result<(std::fs::File, PathBuf), LibraryError> {
+    match std::fs::File::open(&p) {
+        Ok(f) => Ok((f, p)),
+        Err(e) => Err(LibraryError::io(&p, e)),
+    }
+}
+
 /// A file of a stable set folder by name (`\` or `/` separated, any case): tried as given first, then by a
 /// case-insensitive walk. A name that would leave the folder is not found.
-fn read_in_folder(dir: &Path, name: &str) -> Result<Vec<u8>, LibraryError> {
+fn open_in_folder(dir: &Path, name: &str) -> Result<(std::fs::File, PathBuf), LibraryError> {
     let missing = || LibraryError::FileNotFound { name: name.to_string() };
     // The shared strict check: a `.. ` or `...`, a device name or a trailing dot would
     // be normalised by Windows into a different file, possibly outside `dir`.
@@ -680,8 +690,8 @@ fn read_in_folder(dir: &Path, name: &str) -> Result<Vec<u8>, LibraryError> {
     }
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let direct = parts.iter().fold(dir.to_path_buf(), |p, part| p.join(part));
-    if let Ok(b) = std::fs::read(&direct) {
-        return Ok(b);
+    if let Ok(f) = std::fs::File::open(&direct) {
+        return Ok((f, direct));
     }
     let mut cur = dir.to_path_buf();
     for part in parts {
@@ -701,5 +711,5 @@ fn read_in_folder(dir: &Path, name: &str) -> Result<Vec<u8>, LibraryError> {
             .ok_or_else(missing)?;
         cur = found.path();
     }
-    read_path(&cur)
+    open_path(cur)
 }

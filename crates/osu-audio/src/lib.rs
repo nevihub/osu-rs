@@ -45,6 +45,7 @@ use thiserror::Error;
 
 pub use crate::backend::{list_output_device_entries, FakeAudioDevice, FakeDeviceConfig, OutputDevice};
 pub use crate::clock::{CallbackDuration, Clock};
+pub use crate::decode::Bytes;
 pub use crate::filter::{FILTER_Q, FILTER_SLOTS, MAX_LOWPASS_CUTOFF, MIN_HIGHPASS_CUTOFF};
 pub use crate::levels::{FFT_SIZE, FREQUENCY_BINS, MusicLevels};
 pub use crate::mixer::MAX_SAMPLES;
@@ -66,7 +67,7 @@ pub const SAMPLE_CONCURRENCY: usize = 6;
 
 use crate::backend::{OpenedDeviceInfo, OutputBackend, StreamErrorSlot, open_real_device};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
-use crate::decode::{Bytes, ProbeInfo, decode_sample_bytes, resample_stereo_offline};
+use crate::decode::{ProbeInfo, decode_sample_bytes, resample_stereo_offline};
 use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, WINDOW_SHIFT, WindowCfg, load_streaming, load_virtual, load_whole};
 use crate::mixer::{
     CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, Mixer, SAMPLE_SLOTS,

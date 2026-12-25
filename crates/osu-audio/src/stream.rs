@@ -12,7 +12,7 @@
 //! A buffer made by [`load_streaming`] is *windowed*: it keeps decoded chunks only around the playhead (the frame
 //! the sound thread last reported, [`WindowCfg`]: some seconds behind it and some ahead), plus a few pinned places
 //! (where the load started and the last jumps) so that a restart or a loop is instant. The file's compressed bytes
-//! stay in memory. One worker thread per buffer
+//! are in memory or read from the file ([`Bytes`]). One worker thread per buffer
 //!
 //! 1. decodes the track once from where the load starts, keeping only the chunks the window wants: to the end of
 //!    the track, or — when the probe already proves the exact kept length ([`ProbeInfo::exact_frames`]) — only to
@@ -151,6 +151,15 @@ impl StreamState {
         }
     }
 
+    fn record_error(&self, err: String) {
+        let mut slot = self.error.lock().unwrap_or_else(|x| x.into_inner());
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+        drop(slot);
+        self.ping();
+    }
+
     fn ping(&self) {
         let _g = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.wake.notify_all();
@@ -279,6 +288,8 @@ pub(crate) struct MusicBuffer {
     missing_bound: std::sync::OnceLock<Arc<AtomicU64>>,
     /// A virtual track holds no chunks by design: its reads are silence on purpose, never missing frames.
     silent_by_design: AtomicBool,
+    /// The worker is to let go of the song's file ([`Bytes::close_file`]).
+    close_file: AtomicBool,
 }
 
 impl Drop for MusicBuffer {
@@ -333,7 +344,13 @@ impl MusicBuffer {
             missing_reads: AtomicU64::new(0),
             missing_bound: std::sync::OnceLock::new(),
             silent_by_design: AtomicBool::new(false),
+            close_file: AtomicBool::new(false),
         })
+    }
+
+    pub fn close_file(&self) {
+        self.close_file.store(true, Ordering::Release);
+        self.state.ping();
     }
 
     #[inline]
@@ -900,7 +917,7 @@ fn exact_buffer_total(buf: &MusicBuffer, exact_total: usize, max_ms: Option<f64>
 /// The worker of a windowed buffer: one decode from the load's start (to the end of the track, or only to the
 /// window's end when the probe proved the length, which then ends the load with that length), then it follows the
 /// playhead until nobody else holds the buffer.
-fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
+fn window_worker(buf: Arc<MusicBuffer>, mut bytes: Bytes, first: FirstRun) {
     let nobody_else = || Arc::strong_count(&buf) <= 1;
 
     let mut w = ChunkWriter::new(&buf, if first.origin_unknown { None } else { Some(0) });
@@ -942,6 +959,12 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
         if nobody_else() {
             return;
         }
+        if buf.close_file.swap(false, Ordering::Acquire)
+            && let Err(e) = bytes.close_file()
+            && !nobody_else()
+        {
+            buf.state.record_error(e.to_string());
+        }
         buf.service(&mut retired);
         let Some((m, _)) = buf.next_missing() else {
             buf.state.nap(10);
@@ -959,7 +982,7 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
             w.write(at, frames);
             loop {
                 let nxt = w.next_chunk();
-                if nobody_else() {
+                if nobody_else() || buf.close_file.load(Ordering::Acquire) {
                     stopped = true;
                     return false;
                 }
@@ -1012,12 +1035,7 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
                 let failed_chunk = w.next_chunk().max(m);
                 drop(w);
                 if !nobody_else() {
-                    let mut slot = buf.state.error.lock().unwrap_or_else(|x| x.into_inner());
-                    if slot.is_none() {
-                        *slot = Some(e.to_string());
-                    }
-                    drop(slot);
-                    buf.state.ping();
+                    buf.state.record_error(e.to_string());
                 }
                 buf.mark_failed(failed_chunk, gen_at_start);
                 continue;
@@ -1221,16 +1239,145 @@ mod tests {
         }
     }
 
+    /// A song streamed from its file plays the same samples as from memory (the load, seeks past the window, after a delete and after
+    /// `close_file`); no other program is kept from deleting the file, and `close_file` frees its folder.
+    #[test]
+    fn a_song_streamed_from_its_file_is_the_song_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        for (n, (name, bytes)) in files().into_iter().enumerate() {
+            let folder = dir.path().join(format!("set {n}"));
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join("song");
+            std::fs::write(&path, &bytes).unwrap();
+            let (a, b) = (Bytes::new(bytes), Bytes::stream(std::fs::File::open(&path).unwrap()).unwrap());
+            assert_eq!(a.len(), b.len());
+            for start in [None, Some(300.0), Some(1100.0)] {
+                let decode = |b: &Bytes| {
+                    let mut out = Vec::new();
+                    let r = decode_into(b, true, start, None, &|| false, &mut |at, s| {
+                        out.extend(s.iter().map(|s| (at, s.to_bits())));
+                        true
+                    });
+                    (out, r.map(|m| (m.first_frame, m.frames)).map_err(|e| e.to_string()))
+                };
+                assert_eq!(decode(&a), decode(&b), "{name} from {start:?}");
+            }
+            let rate = probe_info(&a).unwrap().rate;
+            let load = |b: &Bytes| load_streaming(b, window_plan(true, None, rate), false, 50.0, &|| false).unwrap().buffer;
+            let (x, y) = (load(&a), load(&b));
+            let file = b.open_file();
+            drop((a, b));
+            let same = |ms: f64| {
+                let at = (ms * f64::from(rate) / 1000.0) as isize;
+                for buf in [&x, &y] {
+                    buf.set_playhead_ms(ms);
+                    buf.prepare_seek(ms);
+                }
+                if (at as usize) < y.end_frame() {
+                    assert!(y.has_chunk(at as usize >> SHIFT), "{name} at {ms} ms is not decoded");
+                }
+                let (_gx, _gy) = (x.read_guard(), y.read_guard());
+                for i in at..at + 512 {
+                    assert_eq!(x.frame(i), y.frame(i), "{name} at {ms} ms, frame {i}");
+                }
+            };
+            for ms in [0.0, 900.0, 200.0] {
+                same(ms);
+            }
+            if n % 2 == 0 {
+                std::fs::remove_file(&path).unwrap();
+                same(950.0);
+            }
+            assert!(file.upgrade().is_some(), "{name} is streamed");
+            y.close_file();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while file.upgrade().is_some() {
+                assert!(Instant::now() < deadline, "{name}: the song's file is still open");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            std::fs::rename(&folder, dir.path().join(format!("moved {n}"))).unwrap();
+            for ms in [100.0, 1000.0, 0.0] {
+                same(ms);
+            }
+        }
+    }
+
+    /// A decode that has made what the window wants waits with the file open: `close_file` reaches it there too.
+    #[test]
+    fn a_waiting_decode_lets_go_of_the_songs_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), wav_claiming(20 * 44_100, 20 * 44_100)).unwrap();
+        let song = Bytes::stream(std::fs::File::open(file.path()).unwrap()).unwrap();
+        let plan = Plan { gapless: true, start_ms: None, max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
+        let buf = load_streaming(&song, plan, false, 50.0, &|| false).unwrap().buffer;
+        let open = song.open_file();
+        drop(song);
+        buf.set_playhead_ms(5000.0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !buf.settled() {
+            assert!(Instant::now() < deadline, "the window never filled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        buf.close_file();
+        while open.upgrade().is_some() {
+            assert!(Instant::now() < deadline, "the song's file is still open");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        buf.prepare_seek(18_000.0);
+        assert!(buf.has_chunk((18 * 44_100) >> WINDOW_SHIFT), "it goes on from memory");
+    }
+
+    /// A file cut short while it plays is an error, never an early end of the song.
+    #[test]
+    fn a_file_that_gets_shorter_does_not_shorten_the_song() {
+        let (_, bytes) = files().into_iter().max_by_key(|f| f.1.len()).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), &bytes).unwrap();
+        let song = Bytes::stream(std::fs::File::open(file.path()).unwrap()).unwrap();
+        std::fs::OpenOptions::new().write(true).open(file.path()).unwrap().set_len(bytes.len() as u64 / 2).unwrap();
+        let r = decode_into(&song, true, None, None, &|| false, &mut |_, _| true);
+        assert!(r.unwrap_err().to_string().contains("got shorter"));
+        let mut copy = song.clone();
+        assert!(copy.close_file().is_err());
+        assert!(copy.open_file().upgrade().is_none(), "close_file releases the handle even on error");
+    }
+
+    /// Even if a streamed song is truncated before menu handoff, the worker closes the file handle and reports the error.
+    #[test]
+    fn worker_close_file_releases_handle_and_reports_error_after_truncation() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let wav = wav_claiming(20 * 44_100, 20 * 44_100);
+        std::fs::write(file.path(), &wav).unwrap();
+        let song = Bytes::stream(std::fs::File::open(file.path()).unwrap()).unwrap();
+        let plan = Plan { gapless: true, start_ms: None, max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
+        let buf = load_streaming(&song, plan, false, 50.0, &|| false).unwrap().buffer;
+        let open = song.open_file();
+        drop(song);
+        buf.set_playhead_ms(5000.0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !buf.settled() {
+            assert!(Instant::now() < deadline, "the window never filled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::fs::OpenOptions::new().write(true).open(file.path()).unwrap().set_len(wav.len() as u64 / 2).unwrap();
+        buf.close_file();
+        while open.upgrade().is_some() {
+            assert!(Instant::now() < deadline, "the song's file is still open after truncation");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(buf.state.error().as_deref().is_some_and(|e| e.contains("got shorter")));
+    }
+
     #[test]
     fn probe_exact_frames_match_the_gapless_decode_where_claimed() {
         // The window stop trusts this count: wherever the probe claims an exact length, a full gapless decode must
         // keep exactly that many frames. (An MP3 without a LAME tag claims nothing: its count misses the decoder
         // delay and the trailing padding.)
         for (name, bytes) in files() {
-            let b = Bytes::new(bytes);
+            let b = Bytes::new(bytes.clone());
             let p = probe_info(&b).unwrap();
             if let Some(exact) = p.exact_frames {
-                let full = decode_audio_bytes(b.as_ref().to_vec(), true).unwrap();
+                let full = decode_audio_bytes(bytes, true).unwrap();
                 assert_eq!(exact as usize, full.frames, "{name}: the probe's exact count is the gapless decode's");
             }
         }
@@ -1710,7 +1857,7 @@ mod tests {
     fn measure_first_decode_window_stop() {
         let path = std::env::var("OSU_MEASURE_TRACK").expect("OSU_MEASURE_TRACK");
         let raw = std::fs::read(&path).unwrap();
-        let bytes = Bytes::new(raw);
+        let bytes = Bytes::new(raw.clone());
         let rate = probe_info(&bytes).unwrap().rate;
         let plan = Plan { gapless: true, start_ms: None, max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
         let t = Instant::now();
@@ -1725,7 +1872,7 @@ mod tests {
         let total = buf.state.total_frames().unwrap();
         println!("MEASURE {path}: rate={rate} head={head:?} first_decode_done={done:?} total_frames={total} ({:.1} s) resident_chunks={} chunk_frames={}", total as f64 / f64::from(rate), buf.resident_chunks(), buf.chunk_frames());
         // A far seek after the shorter first decode: the target must arrive, bit for bit.
-        let full = full_bits(bytes.as_ref(), true);
+        let full = full_bits(&raw, true);
         assert_eq!(total, full.len() / 2);
         let far = total * 3 / 4;
         seek_to(buf, far);

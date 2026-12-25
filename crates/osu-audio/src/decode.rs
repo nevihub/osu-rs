@@ -16,7 +16,8 @@
 //! missing frames itself so that frame 0 is the same sample in both. Positions in [`decode_audio_range`] follow
 //! the same coordinates (frame 0 = BASS position 0).
 
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use symphonia::core::codecs::audio::well_known::CODEC_ID_MP3;
@@ -25,7 +26,7 @@ use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, TrackType};
 use symphonia::core::units::Time;
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 use crate::AudioError;
@@ -53,19 +54,130 @@ pub(crate) struct DecodedAudio {
     pub encoder_delay_frames: Option<u32>,
 }
 
-/// Shared, immutable file bytes: one copy serves the head decode and the worker decode of a streamed load.
-#[derive(Clone)]
-pub(crate) struct Bytes(Arc<Vec<u8>>);
+/// A song's compressed bytes, for any number of decodes: in memory, or read from the song's file as they go.
+#[derive(Clone, Debug)]
+pub struct Bytes(Source);
 
-impl Bytes {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        Self(Arc::new(bytes))
+#[derive(Clone, Debug)]
+enum Source {
+    Memory(Arc<Vec<u8>>),
+    File(Arc<File>, u64),
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
     }
 }
 
-impl AsRef<[u8]> for Bytes {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
+impl Bytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Source::Memory(Arc::new(bytes)))
+    }
+
+    /// Streams from `file`, opened read-only by the caller. Reads it through once, keeping nothing: a file that cannot be read fails
+    /// here, and a later seek finds it in the system's cache, not on a slow disk.
+    pub fn stream(file: File) -> io::Result<Self> {
+        let len = io::copy(&mut io::BufReader::with_capacity(256 * 1024, &file), &mut io::sink())?;
+        Ok(Self(Source::File(Arc::new(file), len)))
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            Source::Memory(b) => b.len(),
+            Source::File(_, len) => *len as usize,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Reads a streamed song into memory and lets its file go. Even on an error the file handle is released.
+    pub(crate) fn close_file(&mut self) -> io::Result<()> {
+        if let Source::File(..) = self.0 {
+            let mut bytes = Vec::with_capacity(self.len());
+            let res = self.reader().read_to_end(&mut bytes);
+            *self = Self::new(if res.is_ok() { bytes } else { Vec::new() });
+            res?;
+        }
+        Ok(())
+    }
+
+    /// Whether the song's file is open is whether this upgrades.
+    #[cfg(test)]
+    pub(crate) fn open_file(&self) -> std::sync::Weak<File> {
+        match &self.0 {
+            Source::File(file, _) => Arc::downgrade(file),
+            Source::Memory(_) => std::sync::Weak::new(),
+        }
+    }
+
+    fn reader(&self) -> Box<dyn MediaSource> {
+        struct Shared(Arc<Vec<u8>>);
+        impl AsRef<[u8]> for Shared {
+            fn as_ref(&self) -> &[u8] {
+                &self.0
+            }
+        }
+        match &self.0 {
+            Source::Memory(b) => Box::new(Cursor::new(Shared(Arc::clone(b)))),
+            Source::File(file, len) => Box::new(FileReader { file: Arc::clone(file), len: *len, at: 0 }),
+        }
+    }
+}
+
+/// One decode's place in a shared file: every read names its own offset, so decodes do not move each other.
+struct FileReader {
+    file: Arc<File>,
+    len: u64,
+    at: u64,
+}
+
+impl Read for FileReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let want = (self.len.saturating_sub(self.at)).min(buf.len() as u64) as usize;
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = loop {
+            #[cfg(windows)]
+            let read = std::os::windows::fs::FileExt::seek_read(&*self.file, &mut buf[..want], self.at);
+            #[cfg(unix)]
+            let read = std::os::unix::fs::FileExt::read_at(&*self.file, &mut buf[..want], self.at);
+            match read {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                r => break r?,
+            }
+        };
+        if n == 0 {
+            // cut short by another program: not the end of the song, whose length must stay
+            return Err(io::Error::other("the song's file got shorter while it was played"));
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for FileReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(by) => self.len.checked_add_signed(by),
+        };
+        self.at = at.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.at)
+    }
+}
+
+impl MediaSource for FileReader {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
     }
 }
 
@@ -103,7 +215,7 @@ pub(crate) struct ProbeInfo {
 
 /// Opens `bytes` and reads the track's parameters; no packet is decoded.
 pub(crate) fn probe_info(bytes: &Bytes) -> Result<ProbeInfo, AudioError> {
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), MediaSourceStreamOptions::default());
+    let mss = MediaSourceStream::new(bytes.reader(), MediaSourceStreamOptions::default());
     let format = symphonia::default::get_probe()
         .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
         .map_err(|e| AudioError::Decode(format!("failed to probe audio format: {e}")))?;
@@ -182,11 +294,11 @@ pub(crate) fn decode_into(
     cancel: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(usize, &[f32]) -> bool,
 ) -> Result<DecodeMeta, AudioError> {
-    if bytes.as_ref().is_empty() {
+    if bytes.is_empty() {
         return Err(AudioError::Decode("empty audio buffer".into()));
     }
 
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), MediaSourceStreamOptions::default());
+    let mss = MediaSourceStream::new(bytes.reader(), MediaSourceStreamOptions::default());
 
     let mut format = symphonia::default::get_probe()
         .probe(
