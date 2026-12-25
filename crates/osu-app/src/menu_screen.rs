@@ -756,7 +756,12 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     /// The loader's share of loading the play behind it (`play`: once it is prepared), a little per frame.
+    ///
+    /// It waits while the play before still fades out (250 ms after a menu Retry): that play has lazer's HUD and playfield, and a kit
+    /// without them would read both again, whose pictures stay for the run. The loader is not told the play is loaded either, so it
+    /// cannot push it before they are back.
     pub(crate) fn load_behind_loader(&mut self, kit: &mut Kit, play: Option<&mut crate::app::App>) {
+        if self.outgoing_player.is_some() { return }
         if (self.flow.loader.is_some() || self.stable_loader.is_some()) && let Some(host) = self.renderer.as_mut() {
             let until = Instant::now() + Duration::from_millis(2);
             kit.prewarm_loader_atlas(host);
@@ -953,14 +958,16 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     pub(crate) fn take_finished_player(&mut self) -> Option<crate::frame::OutgoingPlayer> {
-        if self.outgoing_player.as_ref().is_some_and(crate::frame::OutgoingPlayer::finished) {
-            if let Some(host) = &mut self.renderer {
-                host.clear_slider_meshes();
-            }
-            self.outgoing_player.take()
-        } else {
-            None
+        if self.outgoing_player.as_ref().is_some_and(crate::frame::OutgoingPlayer::finished) { self.reclaim_player() } else { None }
+    }
+
+    /// The play that fades out, faded or not: a new play wants its drawables, or nothing shows it.
+    pub(crate) fn reclaim_player(&mut self) -> Option<crate::frame::OutgoingPlayer> {
+        let player = self.outgoing_player.take()?;
+        if let Some(host) = &mut self.renderer {
+            host.clear_slider_meshes();
         }
+        Some(player)
     }
 
     /// One frame of the loader or the results screen, and what it asks for.
@@ -1791,10 +1798,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.stop_applause();
         self.comparisons = None;
         self.preview.suspend();
-        // A new player can supersede an unfinished fade on a fast retry.
-        if self.outgoing_player.take().is_some() && let Some(host) = &mut self.renderer {
-            host.clear_slider_meshes();
-        }
+        debug_assert!(self.outgoing_player.is_none(), "the window's owner reclaims the play that fades out first");
         Some((self.window.take()?, self.renderer.take()?))
     }
 
@@ -2162,7 +2166,7 @@ fn lap(what: &str, t: &mut Instant) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 #[path = "../tests/it/search_index_release_tests.rs"]
 mod search_index_release_tests;

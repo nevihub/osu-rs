@@ -459,3 +459,105 @@ fn the_loader_is_freed_over_several_frames() {
     }
     assert!((3..12).contains(&frames), "{frames} frames");
 }
+
+/// Retry on the pause overlay, over and over: the HUD and playfield that fade out over the loader serve the next play, so nothing is read
+/// again (lazer's own pictures would stay for the run) and no page of the UI atlas is added. The loader left, and a play started without
+/// one, in the middle of the fade give them back too.
+#[test]
+fn retries_from_the_pause_overlay_add_no_picture() {
+    use crate::menu_screen::tests as menus;
+    let Ok(case) = std::env::var(CASE) else {
+        for how in ["fades", "fast"] {
+            println!("{how}: {}", run_alone("retries_from_the_pause_overlay_add_no_picture", how).lines().filter(|l| l.starts_with("after ")).collect::<Vec<_>>().join("\n"));
+        }
+        return;
+    };
+    let skin = asset("test-skins/old-spinner");
+    // Ends the play on its pause overlay as `Game::settle` does (`App::detach` needs a window).
+    let end = |app: &mut App, kit: &mut Kit| {
+        assert!(app.lazer_overlays(), "the pause overlay is built");
+        (app.screen, app.end) = (PlayPhase::Pause, PlayEnd::Retry);
+        assert!(app.exits_with_overlay());
+        let outgoing = app.take_outgoing_player();
+        assert!(outgoing.hud.is_some() && outgoing.field.is_some(), "both fade out with the play");
+        osu_render::restore_font_pages();
+        kit.assets = Some(std::mem::take(&mut app.assets));
+        kit.skin = Some(app.legacy.take());
+        (app.renderer.take().unwrap(), outgoing)
+    };
+    menus::with_play_on_screen(|menu| {
+        look(Presentation::Lazer);
+        crate::settings::update_live(|s| s.fast_mode = case == "fast");
+        let mut r = menu.renderer.take().unwrap();
+        let mut kit = kit(&mut r);
+        kit.audio = Some(Rc::new(AudioEngine::new_fake(Default::default(), Default::default()).0));
+        // The loader's frames until the play is ready to be pushed; whether one passed while the play before still faded.
+        let frames = |menu: &mut crate::menu_screen::MenuApp, kit: &mut Kit, next: &mut App| {
+            let (started, mut faded) = (Instant::now(), false);
+            while next.warmed_for.is_none() {
+                assert!(started.elapsed() < Duration::from_secs(60), "the play never loads");
+                if let Some(player) = menu.take_finished_player() { kit.reuse_player(player) }
+                menu.load_behind_loader(kit, Some(next));
+                if menu.outgoing_player.is_some() {
+                    faded = true;
+                    assert!(kit.lazer_hud_parts.is_none() && kit.lazer_field_parts.is_none(), "nothing is read while the play fades out");
+                    assert!(next.warmed_for.is_none() && kit.lazer_hud.is_none(), "the play waits for its drawables");
+                }
+                menu.renderer.as_mut().unwrap().release_dropped_ui_images();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            faded
+        };
+        let count = |r: &mut Renderer, what: &str| {
+            r.release_dropped_ui_images();
+            let now = (osu_render::ui_places_taken(), r.ui_atlas_counts());
+            println!("after {what}: {} atlas places taken, {} pages, {} own textures, {:.1} MB", now.0, now.1.0, now.1.1, osu_render::gpu_memory().ui_pages as f64 / 1048576.0);
+            now
+        };
+        let mut play = app(&skin);
+        load(&mut play, &mut kit, &mut r, WHOLE);
+        play.attach(None, r, &mut kit).unwrap();
+        count(play.renderer.as_mut().unwrap(), "the first play");
+        let mut first = None;
+        let mut counts = Vec::new();
+        for retry in 1..=5 {
+            let (r, outgoing) = end(&mut play, &mut kit);
+            menus::retry_from_overlay(menu, r, &mut kit, outgoing);
+            let mut next = app(&skin);
+            next.start_skin_ahead(&mut kit);
+            assert_eq!(frames(menu, &mut kit, &mut next), case == "fades", "fast mode has no fade");
+            menus::loader_ends(menu, &mut kit, true);
+            next.attach(None, menu.renderer.take().unwrap(), &mut kit).unwrap();
+            play = next;
+            let now = count(play.renderer.as_mut().unwrap(), &format!("retry {retry}"));
+            first.get_or_insert(now);
+            counts.push(now);
+        }
+        let first = first.unwrap();
+        assert!(counts.iter().all(|c| *c == first), "every retry keeps the pictures of the first: {counts:?}");
+
+        // Back on the loader in the middle of the fade, and the map picked again before the fade is over.
+        let (r, outgoing) = end(&mut play, &mut kit);
+        menus::retry_from_overlay(menu, r, &mut kit, outgoing);
+        let mut dropped = app(&skin);
+        dropped.start_skin_ahead(&mut kit);
+        menu.load_behind_loader(&mut kit, Some(&mut dropped));
+        menus::loader_ends(menu, &mut kit, false);
+        assert!(menu.outgoing_player.is_some(), "the play goes on fading over song select");
+        menus::pick_again(menu);
+        let mut next = app(&skin);
+        next.start_skin_ahead(&mut kit);
+        frames(menu, &mut kit, &mut next);
+        menus::loader_ends(menu, &mut kit, true);
+        next.attach(None, menu.renderer.take().unwrap(), &mut kit).unwrap();
+        assert_eq!(count(next.renderer.as_mut().unwrap(), "a loader left in the fade"), first);
+
+        // A play that starts at once (no loader could be built) while the one before it fades.
+        let (r, outgoing) = end(&mut next, &mut kit);
+        menus::retry_from_overlay(menu, r, &mut kit, outgoing);
+        kit.reuse_player(menu.reclaim_player().expect("the fade is not over"));
+        let mut last = app(&skin);
+        last.attach(None, menu.renderer.take().unwrap(), &mut kit).unwrap();
+        assert_eq!(count(last.renderer.as_mut().unwrap(), "a play started in the fade"), first);
+    });
+}

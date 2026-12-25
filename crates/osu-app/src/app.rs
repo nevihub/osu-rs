@@ -638,6 +638,18 @@ impl Kit {
         Ok(opened)
     }
 
+    /// Takes back lazer's HUD and playfield of a play that has faded out, with the skin they hold.
+    pub(crate) fn reuse_player(&mut self, outgoing: crate::frame::OutgoingPlayer) {
+        if let Some(mut field) = outgoing.field {
+            field.end_play();
+            self.lazer_field.get_or_insert(field);
+        }
+        if let Some(mut hud) = outgoing.hud {
+            hud.end_play();
+            self.lazer_hud.get_or_insert(hud);
+        }
+    }
+
     /// The selected skin changed: the cached skin goes to the to-free list.
     pub(crate) fn discard_skin(&mut self) {
         self.drop_skin_ahead();

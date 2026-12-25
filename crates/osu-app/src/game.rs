@@ -1456,17 +1456,6 @@ impl Game<'_, '_> {
         false
     }
 
-    fn reuse_player_drawables(&mut self, outgoing: crate::frame::OutgoingPlayer) {
-        if let Some(mut field) = outgoing.field {
-            field.end_play();
-            self.kit.lazer_field.get_or_insert(field);
-        }
-        if let Some(mut hud) = outgoing.hud {
-            hud.end_play();
-            self.kit.lazer_hud.get_or_insert(hud);
-        }
-    }
-
     /// Acts on what the screen that just handled an event decided: a play ended, or the menu chose.
     /// The Windows-key block and the cursor confinement for the state the game is in now: re-derived every settle
     /// (after every window event and frame), so a pause, a break, the results, the settings panel, a focus loss or
@@ -1563,11 +1552,11 @@ impl Game<'_, '_> {
             self.toggle_listing();
         }
         if let Some(outgoing) = self.menu.as_mut().and_then(MenuApp::take_finished_player) {
-            self.reuse_player_drawables(outgoing);
+            self.kit.reuse_player(outgoing);
         }
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
             let pointer = self.play.as_deref().and_then(App::overlay_pointer);
-            let outgoing = self.play.as_deref_mut()
+            let mut outgoing = self.play.as_deref_mut()
                 .filter(|p| end == PlayEnd::Results || p.exits_with_overlay())
                 .map(App::take_outgoing_player);
             let mut play = self.play.take().expect("a play that just ended");
@@ -1606,7 +1595,7 @@ impl Game<'_, '_> {
                     if by_back {
                         menu.resume_play_track(track);
                         menu.play_left_by_back();
-                        menu.start_overlay_exit(outgoing);
+                        menu.start_overlay_exit(outgoing.take());
                     }
                 }
                 // Retry on lazer's pause or fail overlay: the same map again through the loader (the menu is attached first)
@@ -1614,7 +1603,7 @@ impl Game<'_, '_> {
                     let since = Instant::now();
                     let dim = play.background_level_at(since);
                     menu.attach(gfx.0, gfx.1, &mut self.kit);
-                    menu.start_overlay_exit(outgoing);
+                    menu.start_overlay_exit(outgoing.take());
                     self.pick(el, loading);
                     if let Some(menu) = self.menu.as_mut() {
                         menu.inherit_retry_background(dim, since);
@@ -1627,7 +1616,7 @@ impl Game<'_, '_> {
                     if let Some(h) = handoff {
                         let t = Instant::now();
                         if menu.show_results(h, launch) {
-                            if let Some(player) = outgoing {
+                            if let Some(player) = outgoing.take() {
                                 menu.start_results_transition(player);
                             }
                             crate::say!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
@@ -1640,6 +1629,11 @@ impl Game<'_, '_> {
                     crate::diag_warn!("osu-app: a play that ended asked for {other:?}");
                     menu.attach(gfx.0, gfx.1, &mut self.kit);
                 }
+            }
+            // no screen fades it out: its HUD and playfield go straight back
+            if let Some(player) = outgoing && let Some(menu) = self.menu.as_mut() {
+                menu.start_overlay_exit(Some(player));
+                if let Some(player) = menu.reclaim_player() { self.kit.reuse_player(player) }
             }
             return;
         }
@@ -1714,6 +1708,7 @@ impl Game<'_, '_> {
                 play.retain_loader(loader, menu.screens.retries());
                 let t = Instant::now();
                 menu.rest_for_play();
+                if let Some(player) = menu.reclaim_player() { self.kit.reuse_player(player) }
                 let Some(gfx) = menu.detach() else { return };
                 if let Some(picked) = self.loader_pick.take() {
                     crate::say!("timing: player loader pushed the play {:.0} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
@@ -1765,6 +1760,8 @@ impl Game<'_, '_> {
         };
         let Some(menu) = self.menu.as_mut() else { return };
         menu.rest_for_play();
+        // without a loader the play can start while the one before it still fades out
+        if let Some(player) = menu.reclaim_player() { self.kit.reuse_player(player) }
         let Some(gfx) = menu.detach() else { return };
         crate::say!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
         diag::load_stage("prepared_ms", picked.elapsed().as_secs_f64() * 1000.0);

@@ -63,7 +63,7 @@ fn rig() -> Rig {
         menu: Some(menu), lib: Some(lib), play: None, first_play: None, kit, args: args.clone(),
         proxy: el.create_proxy(), window: None, started: false, failed: None,
         applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
-        mods: ModifiersState::empty(),
+        mods: ModifiersState::empty(), cursor_taps: Default::default(),
         solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
         scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None, loading: None,
         loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,

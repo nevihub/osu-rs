@@ -456,6 +456,44 @@ fn frames(menu: &mut MenuApp, n: usize) {
     }
 }
 
+/// `run` with a menu whose play is on the screen (for the tests of `app` that need the loader around a play).
+pub(crate) fn with_play_on_screen(run: impl FnOnce(&mut MenuApp)) {
+    let fx = fixture();
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    start_play(&mut menu, &fx, false);
+    run(&mut menu);
+    crate::scores::import_lazer(Vec::new());
+}
+
+/// Retry on the pause or fail overlay, as `Game::settle` acts on it: the loader comes up while `outgoing` fades out.
+pub(crate) fn retry_from_overlay(menu: &mut MenuApp, r: Renderer, kit: &mut Kit, outgoing: crate::frame::OutgoingPlayer) {
+    let ended = crate::screen_flow::PlayEnded { end: crate::app::PlayEnd::Retry, results: false, failure: None };
+    let Ok(Build::Loader(loading)) = menu.screens.play_ended(ended) else { panic!("retry needs a loader") };
+    menu.attach_headless(r, kit);
+    menu.start_overlay_exit(Some(outgoing));
+    assert!(menu.begin_loader(loading).is_ok(), "the loader builds");
+}
+
+/// The loader pushes the play (`Build::Start`), or is left by Back.
+pub(crate) fn loader_ends(menu: &mut MenuApp, kit: &mut Kit, push: bool) {
+    let ticket = menu.loader.take().expect("the loader is up");
+    if push {
+        assert!(matches!(menu.screens.loader_ready(ticket), Ok(Build::Start)));
+        menu.loader_started();
+    } else {
+        assert!(matches!(menu.screens.loader_back(ticket), Ok(Build::Cancel)));
+        menu.loader_cancelled(kit);
+    }
+}
+
+/// Song select picks the map again: its loader is up.
+pub(crate) fn pick_again(menu: &mut MenuApp) {
+    let request = osu_menu::PlayRequest { difficulty: osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 }, options: *menu.list.menu.options() };
+    let Ok(Build::Loader(loading)) = menu.screens.play(&request) else { panic!("a pick asks for the loader") };
+    assert!(menu.begin_loader(loading).is_ok(), "the loader builds");
+}
+
 #[test]
 fn retry_loader_keeps_the_preview_silent_until_back() {
     let fx = fixture();
