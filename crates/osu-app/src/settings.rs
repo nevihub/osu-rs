@@ -33,8 +33,16 @@ impl FrameLimit {
     pub const CHOICES: [Self; 9] = [Self::Unlimited, Self::Fps(240), Self::Fps(480), Self::Fps(1000), Self::VSync,
         Self::Limit2x, Self::Limit4x, Self::Limit8x, Self::VSyncVRR];
 
+    /// lazer: FrameSync.cs, in its order.
+    const LAZER_CHOICES: [Self; 6] = [Self::VSync, Self::VSyncVRR, Self::Limit2x, Self::Limit4x, Self::Limit8x, Self::Unlimited];
+
+    /// What this edition's dropdown and hotkey offer.
+    pub fn choices() -> &'static [Self] {
+        if crate::edition::pure() { &Self::LAZER_CHOICES } else { &Self::CHOICES }
+    }
+
     pub(crate) fn choices_with_current(self) -> Vec<Self> {
-        let mut choices = Self::CHOICES.to_vec();
+        let mut choices = Self::choices().to_vec();
         if !choices.contains(&self) {
             choices.push(self);
         }
@@ -43,12 +51,17 @@ impl FrameLimit {
 
     pub(crate) fn labels(choices: &[Self], editing: Option<&FpsEntry>) -> Vec<String> {
         let mut labels: Vec<_> = choices.iter().map(|f| f.label()).collect();
-        labels.push(editing.map_or_else(|| "Custom FPS...".into(), FpsEntry::label));
+        if !crate::edition::pure() {
+            labels.push(editing.map_or_else(|| "Custom FPS...".into(), FpsEntry::label));
+        }
         labels
     }
 
     pub fn label(self) -> String {
         match self {
+            // lazer: FrameSync.cs descriptions
+            Self::Unlimited if crate::edition::pure() => "Basically unlimited".into(),
+            Self::VSyncVRR if crate::edition::pure() => "VSync (VRR low latency)".into(),
             Self::Unlimited => "Unlimited".into(),
             Self::Fps(n) => format!("{n} fps"),
             Self::VSync => "VSync".into(),
@@ -64,6 +77,7 @@ impl FrameLimit {
     pub fn cap_at(self, hz: f64) -> Option<f64> {
         let hz = if hz > 0.0 { hz } else { 60.0 };
         let target = match self {
+            Self::Unlimited if crate::edition::pure() => 1000.0,
             Self::Unlimited => return None,
             Self::Fps(n) => return Some(f64::from(n)),
             Self::VSync => 1000.0,
@@ -82,9 +96,10 @@ impl FrameLimit {
     }
 
     // lazer: FrameSync.cs. "Basically unlimited" uses the framework's 1000 Hz ceiling.
-    // Our existing JSON "unlimited" remains a fully uncapped play.
+    // The extended edition's own "unlimited" is a fully uncapped play; Pure's has the framework's ceiling.
     pub fn from_lazer(name: &str) -> Option<Self> {
         match name {
+            "Unlimited" if crate::edition::pure() => Some(Self::Unlimited),
             "Unlimited" => Some(Self::Fps(1000)),
             _ => Self::PRESETS.iter().find(|(_, s)| *s == name).map(|p| p.0),
         }

@@ -76,6 +76,9 @@ impl MissPicker {
     }
 
     pub(crate) fn click(&mut self, size: (u32, u32), pos: [f32; 2], view: View) -> Option<Click> {
+        if crate::edition::pure() {
+            return None;
+        }
         let layout = self.layout(size, view);
         let slot = layout.slot(pos)?;
         let n = layout.n;
@@ -90,7 +93,7 @@ impl MissPicker {
         Some(Click::Page)
     }
     pub(crate) fn paint(&self, scene: &mut Scene, size: (u32, u32), pointer: [f32; 2], view: View) {
-        if self.targets.is_empty() {
+        if self.targets.is_empty() || crate::edition::pure() {
             return;
         }
         use crate::practice_ui::*;

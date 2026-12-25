@@ -76,7 +76,8 @@ impl App {
         // and 100s), F6 leaves the replay and practises the nearest mistake's section. No
         // analysis (an Autopilot replay, say) or no mistake (autoplay's perfect play): the
         // keys do nothing.
-        if self.replay.is_some() && (code == crate::replay_stats::PREV_MISTAKE_KEY || code == crate::replay_stats::NEXT_MISTAKE_KEY) {
+        let mistake_keys = self.replay.is_some() && !crate::edition::pure();
+        if mistake_keys && (code == crate::replay_stats::PREV_MISTAKE_KEY || code == crate::replay_stats::NEXT_MISTAKE_KEY) {
             if !repeat
                 && live
                 && let t = self.map_time()
@@ -86,7 +87,7 @@ impl App {
             }
             return;
         }
-        if self.replay.is_some() && code == crate::replay_stats::PRACTICE_THIS_KEY {
+        if mistake_keys && code == crate::replay_stats::PRACTICE_THIS_KEY {
             if !repeat && live {
                 self.practice_this_mistake();
             }
@@ -152,7 +153,8 @@ impl App {
             }
             return;
         }
-        if code == keys.frame_limiter {
+        // lazer cycles it with Ctrl+F7 on every screen (`play_keys::cycles_frame_sync`).
+        if code == keys.frame_limiter && !crate::edition::pure() {
             if !repeat {
                 let next = crate::play_keys::next_frame_limit(crate::settings::frame_limit());
                 crate::settings::update(|s| s.frame_limit = next);
@@ -175,6 +177,7 @@ impl App {
         // shortcut: stable's keyScreenshot (F12) has nothing to act on here (no screenshot);
         // keyVolumeIncrease / keyVolumeDecrease (Up, Down) stay the practice AR keys below.
         match code {
+            _ if (code == keys.increase_offset || code == keys.decrease_offset) && !self.critical_settings_allowed() => {}
             _ if code == keys.increase_offset => self.nudge_beatmap_offset(offsets::key_step_ms(self.alt)),
             _ if code == keys.decrease_offset => self.nudge_beatmap_offset(-offsets::key_step_ms(self.alt)),
             // Keep the bound offset keys and replay transport above, skip practice shortcuts.
@@ -330,6 +333,15 @@ impl App {
     pub(super) fn in_break(&mut self) -> bool {
         let t = self.map_time();
         self.pf.break_for_score(t, self.judge.score_completed())
+    }
+
+    /// Whether the beatmap offset may change now. The extended edition always allows it.
+    // lazer: SubmittingPlayer.cs SubmittingPlayer.AllowCriticalSettingsAdjustment (replays and autoplay use Player's, always true)
+    pub(super) fn critical_settings_allowed(&mut self) -> bool {
+        if !crate::edition::pure() || self.replay.is_some() || self.args.auto {
+            return true;
+        }
+        !self.paused && (self.in_break() || self.map_time() - self.pf.gameplay_start_ms() <= 10_000.0)
     }
 
     /// Whether a pause now would fall inside the cooldown after the last pause.

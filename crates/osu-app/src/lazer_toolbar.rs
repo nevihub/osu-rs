@@ -88,6 +88,7 @@ impl LazerToolbar {
                 prefer_24_hour: s.prefer_24_hour,
                 display_mode: ClockDisplayMode::from_name(&s.clock_mode).unwrap_or(ClockDisplayMode::Full),
                 show_hotkeys: true,
+                own_pages: !crate::edition::pure(),
             },
             &badges,
         );

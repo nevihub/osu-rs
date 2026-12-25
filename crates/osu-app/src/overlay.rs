@@ -350,7 +350,7 @@ impl StatsOverlay {
         let aim = crate::fps_view::aim_hz(limit);
         let rows: Vec<(String, String)> = if v.hovers(pointer) {
             // The counter uses a finite colour target even when there is no draw limit.
-            let maximum = if limit == crate::settings::FrameLimit::Unlimited { "/   ∞".into() } else { format!("/{aim:>4.0}") };
+            let maximum = if limit.cap_at(60.0).is_none() { "/   ∞".into() } else { format!("/{aim:>4.0}") };
             let row = format!("{fps:.0}{maximum} fps ({latest:.2} ms)");
             vec![("Draw".into(), row.clone()), ("Update".into(), row)]
         } else {

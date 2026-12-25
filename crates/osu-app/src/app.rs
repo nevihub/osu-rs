@@ -2303,6 +2303,9 @@ mod resume_tests;
 #[path = "../tests/it/skin_ahead_tests.rs"]
 mod skin_ahead_tests;
 #[cfg(test)]
+#[path = "../tests/it/pure_tests.rs"]
+mod pure_tests;
+#[cfg(test)]
 mod input_timing_tests;
 #[cfg(test)]
 mod retry_sync_tests;

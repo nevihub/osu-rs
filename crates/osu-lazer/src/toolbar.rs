@@ -151,6 +151,8 @@ pub struct ToolbarOptions {
     pub display_mode: ClockDisplayMode,
     /// The tooltip's hotkey text of each button (see the shortcut note above).
     pub show_hotkeys: bool,
+    /// With `grey_offline`: the changelog and user buttons open osu-rs's own pages. Otherwise they are grey as well.
+    pub own_pages: bool,
 }
 
 struct ButtonSpec {
@@ -330,6 +332,7 @@ impl Toolbar {
             volume_pending: true,
         };
         let grey = opts.grey_offline;
+        let own_pages = grey && opts.own_pages;
         let playback = opts.playback.clone();
         // left buttons: `Depth = float.MinValue`
         tree.set_type_name(left, "Container");
@@ -432,9 +435,9 @@ impl Toolbar {
         tree.set_auto_size_axes(right_flow, Axes::X);
         me.add_button(tree, input, right_flow, spec("ToolbarNewsButton", g.news.clone(), "news", "get up-to-date on community happenings", None, true, 1.0, true, true), &playback, grey, false);
         // osu-rs: in the grey-offline (app) toolbar this button is ours — osu-rs's own releases, undimmed and clickable (the last
-        // argument is `offline_works`, passed `grey` so the oracle path keeps lazer's text and silence)
-        let changelog_desc = if grey { "track recent osu-rs updates" } else { "track recent dev updates in the osu! ecosystem" };
-        me.add_button(tree, input, right_flow, spec("ToolbarChangelogButton", g.changelog.clone(), "changelog", changelog_desc, None, true, 1.0, true, true), &playback, grey, grey);
+        // argument is `offline_works`, passed `own_pages` so the oracle path keeps lazer's text and silence)
+        let changelog_desc = if own_pages { "track recent osu-rs updates" } else { "track recent dev updates in the osu! ecosystem" };
+        me.add_button(tree, input, right_flow, spec("ToolbarChangelogButton", g.changelog.clone(), "changelog", changelog_desc, None, true, 1.0, true, true), &playback, grey, own_pages);
         me.add_button(tree, input, right_flow, spec("ToolbarWikiButton", g.wiki.clone(), "wiki", "knowledge base", None, true, 1.0, true, true), &playback, grey, false);
         me.add_button(tree, input, right_flow, spec("ToolbarRankingsButton", g.ranking.clone(), "rankings", "find out who's the best right now", None, true, 1.0, true, true), &playback, grey, false);
         me.add_button(tree, input, right_flow, spec("ToolbarBeatmapListingButton", g.beatmap.clone(), "beatmap listing", "browse for new beatmaps", h("CTRL-B"), true, 1.0, true, true), &playback, grey, false);
@@ -442,7 +445,7 @@ impl Toolbar {
         me.add_button(tree, input, right_flow, spec("ToolbarSocialButton", g.global.clone(), "home", "view your friends and spectate other players", h("F9"), true, 1.0, true, true), &playback, grey, false);
         let music = me.add_button(tree, input, right_flow, spec("ToolbarMusicButton", g.music.clone(), "now playing", "manage the currently playing track", h("F6"), true, 1.0, true, true), &playback, grey, false);
         me.add_music_volume(tree, music);
-        me.add_user_button(tree, input, right_flow, &g, &playback, grey);
+        me.add_user_button(tree, input, right_flow, &g, &playback, (grey, own_pages));
         me.add_clock(tree, input, right_flow, &playback);
         let mut notif = spec("ToolbarNotificationButton", g.notification.clone(), "notifications", "waiting for 'ya", h("CTRL-N"), true, 1.0, true, true);
         notif.online = true;
@@ -669,9 +672,9 @@ impl Toolbar {
     }
 
     /// lazer: ToolbarUserButton.load (offline: lazer's GuestUser with the guest avatar)
-    fn add_user_button(&mut self, tree: &mut Tree, input: &mut InputManager, parent: NodeId, g: &ToolbarGlyphs, playback: &LastHoverPlayback, grey: bool) {
+    fn add_user_button(&mut self, tree: &mut Tree, input: &mut InputManager, parent: NodeId, g: &ToolbarGlyphs, playback: &LastHoverPlayback, (grey, own_pages): (bool, bool)) {
         let spec = ButtonSpec { type_name: "ToolbarUserButton", icon: None, title: "", description: "", hotkey: None, tooltip_right: false, width_factor: 1.0, toggle: true, online: true };
-        let content = self.add_button(tree, input, parent, spec, playback, grey, grey);
+        let content = self.add_button(tree, input, parent, spec, playback, grey, own_pages);
         tree.set_auto_size_axes(content, Axes::X);
         let flow = *tree.node(content).children.last().expect("flow");
         // the icon container the button made stays hidden (no overlay icon)
@@ -1127,6 +1130,7 @@ mod tests {
             prefer_24_hour: false,
             display_mode: ClockDisplayMode::Full,
             show_hotkeys: true,
+            own_pages: true,
         });
         tree.update();
         bar.show(&mut tree);

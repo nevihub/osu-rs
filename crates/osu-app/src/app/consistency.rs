@@ -93,7 +93,7 @@ impl App {
     }
 
     pub(super) fn init_consistency(&mut self) {
-        if self.args.exit_after.is_some() {
+        if self.args.exit_after.is_some() || crate::edition::pure() {
             return;
         }
         if let Some(path) = crate::settings::file_path() {
@@ -117,7 +117,7 @@ impl App {
     }
 
     pub(super) fn consistency_key(&mut self, code: KeyCode, repeat: bool) -> bool {
-        if !self.ctrl || !self.manual_play() {
+        if !self.ctrl || !self.manual_play() || crate::edition::pure() {
             return false;
         }
         if code == KeyCode::KeyJ {
@@ -214,6 +214,9 @@ impl App {
     }
 
     pub(super) fn record_attempt(&mut self, s: SectionStats, valid: bool) -> Option<String> {
+        if crate::edition::pure() {
+            return None;
+        }
         // A practice loop always has a session comparison. Persistence and full maps
         // require a saved reference, and the explicit tracking pause wins over both.
         let range = self.section.range();

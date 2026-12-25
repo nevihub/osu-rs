@@ -92,7 +92,7 @@ fn publish(collections: Vec<StableCollection>) {
 /// not an error shown to the player: the collections that could be read are used. The file is only ever opened
 /// for reading.
 pub fn start(args: &crate::args::Args) {
-    if crate::settings::built_for_tests() || args.index.is_some() {
+    if crate::settings::built_for_tests() || args.index.is_some() || crate::edition::pure() {
         return;
     }
     static ONCE: Once = Once::new();

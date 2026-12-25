@@ -282,7 +282,7 @@ fn choices(f: Field, set: &Settings, skins: &[String]) -> (Vec<String>, usize) {
 fn choose(f: Field, i: usize, skins: &[String]) {
     match f {
         Field::FrameLimit => {
-            if let Some(c) = FrameLimit::CHOICES.get(i) {
+            if let Some(c) = FrameLimit::choices().get(i) {
                 settings::update(|s| s.frame_limit = *c);
             }
         }

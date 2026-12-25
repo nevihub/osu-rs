@@ -14,6 +14,19 @@ use std::time::Instant;
 /// The display's refresh in millihertz (VSync aims at it).
 static MONITOR_MILLIHERTZ: AtomicU32 = AtomicU32::new(60_000);
 
+static WINDOW_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn set_window_active(active: bool) {
+    WINDOW_ACTIVE.store(active, Ordering::Relaxed);
+}
+
+/// The cap `limit` puts on the next frame. Pure drops to 60 Hz while its window is inactive.
+/// lazer: GameThread.updateMaximumHz (`DEFAULT_INACTIVE_HZ`)
+pub(crate) fn cap_hz(limit: FrameLimit) -> Option<f64> {
+    if crate::edition::pure() && !WINDOW_ACTIVE.load(Ordering::Relaxed) { return Some(60.0); }
+    limit.cap_at(monitor_hz())
+}
+
 /// The window moved to a display refreshing at `hz`.
 pub fn set_monitor_hz(hz: f64) {
     let rate = if hz > 0.0 { (hz * 1000.0).round() as u32 } else { 60_000 };
@@ -32,8 +45,8 @@ pub(crate) fn refresh_monitor(w: &winit::window::Window) {
 
 /// The rate lazer's frame limiter aims at (`ThrottledFrameClock.MaximumUpdateHz`; unlimited is the 1000 Hz input thread's).
 pub fn aim_hz(limit: FrameLimit) -> f64 {
-    let refresh = monitor_hz();
-    if limit == FrameLimit::VSync { refresh } else { limit.cap_at(refresh).unwrap_or(1000.0) }
+    // lazer's VSync leaves the draw clock at 1000 Hz, and the counter aims at that. The extended edition aims at the refresh rate.
+    if limit == FrameLimit::VSync && !crate::edition::pure() { monitor_hz() } else { cap_hz(limit).unwrap_or(1000.0) }
 }
 
 /// What the overlay measured over its window, for one frame of the counter.

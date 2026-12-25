@@ -84,7 +84,7 @@ pub fn replay_dir_of(install: &Path) -> PathBuf {
 /// fakes) read nothing. The run calls this once, after its library has opened; later library swaps call
 /// [`relist`] with the new library.
 pub fn start(lib: std::sync::Arc<Library>, named_index: bool) {
-    if crate::settings::built_for_tests() || named_index {
+    if crate::settings::built_for_tests() || named_index || crate::edition::pure() {
         return;
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -99,7 +99,7 @@ pub fn start(lib: std::sync::Arc<Library>, named_index: bool) {
 /// [`crate::replays::register_stable`]. Test builds and named-index runs list nothing; tests call
 /// [`load_for_library`] with paths passed in, as they call [`load`].
 pub fn relist(lib: std::sync::Arc<Library>, named_index: bool) {
-    if crate::settings::built_for_tests() || named_index {
+    if crate::settings::built_for_tests() || named_index || crate::edition::pure() {
         return;
     }
     kick(lib);

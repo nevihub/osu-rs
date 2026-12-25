@@ -1152,9 +1152,22 @@ fn a_click_on_a_lazer_results_miss_uses_the_active_difficulty_and_returns_to_liv
     mods.rate = 1.2;
     menu.result_misses.1.setup = Some((mods, launch.extras));
     menu.cursor = [100., 102.];
-    menu.window_event(WindowEvent::MouseInput {
+    let click = || WindowEvent::MouseInput {
         device_id: winit::event::DeviceId::dummy(), state: ElementState::Pressed, button: MouseButton::Left
-    });
+    };
+    let painted = |menu: &MenuApp| {
+        let mut scene = osu_render::Scene::new();
+        menu.result_misses.1.paint(&mut scene, (1280, 720), [0.0; 2], crate::miss_picker::View::Lazer);
+        scene.len()
+    };
+    {
+        let _pure = crate::edition::TestPure::start();
+        assert_eq!(painted(&menu), 0, "Pure has lazer's results screen, with no miss list");
+        menu.window_event(click());
+        assert!(menu.exit.is_none() && menu.screens.practise_miss((0.0, 1000.0), None).is_err());
+    }
+    assert!(painted(&menu) > 0);
+    menu.window_event(click());
     let Some(Build::Loader(loading)) = menu.exit else {panic!("expected live practice loader")};
     let play = loading.launch();
     assert_eq!(play.difficulty, launch.difficulty);

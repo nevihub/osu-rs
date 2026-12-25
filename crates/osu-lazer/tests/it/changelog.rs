@@ -150,6 +150,10 @@ struct ToolbarRig {
 }
 
 fn toolbar_rig(assets: &std::path::Path, grey_offline: bool) -> ToolbarRig {
+    toolbar_rig_with(assets, grey_offline, true)
+}
+
+fn toolbar_rig_with(assets: &std::path::Path, grey_offline: bool, own_pages: bool) -> ToolbarRig {
     let mut tree = Tree::new();
     tree.set_fonts(load_fonts(assets));
     let root = tree.root();
@@ -166,6 +170,7 @@ fn toolbar_rig(assets: &std::path::Path, grey_offline: bool) -> ToolbarRig {
             prefer_24_hour: true,
             display_mode: ClockDisplayMode::Full,
             show_hotkeys: true,
+            own_pages,
         },
     );
     ToolbarRig { tree, input, toolbar, t: 0.0 }
@@ -254,6 +259,20 @@ fn the_grey_offline_changelog_button_is_osu_rs_and_clickable() {
     assert!(!texts.iter().any(|t| t == "track recent dev updates in the osu! ecosystem"), "{texts:?}");
     r.click_button("ToolbarChangelogButton");
     assert_eq!(r.toolbar.take_events(), vec![ToolbarEvent::ToggleChangelog]);
+}
+
+/// The Pure edition: both buttons are greyed like the other online ones and do nothing.
+#[test]
+fn without_own_pages_the_changelog_and_user_buttons_are_grey_and_silent() {
+    let Some(assets) = assets() else { return };
+    let mut r = toolbar_rig_with(&assets, true, false);
+    r.toolbar.show(&mut r.tree);
+    r.settle(700.0);
+    let texts = r.all_texts();
+    assert!(!texts.iter().any(|t| t == "track recent osu-rs updates"), "{texts:?}");
+    r.click_button("ToolbarChangelogButton");
+    r.click_button("ToolbarUserButton");
+    assert_eq!(r.toolbar.take_events(), vec![]);
 }
 
 #[test]

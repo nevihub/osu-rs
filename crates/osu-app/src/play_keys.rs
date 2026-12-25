@@ -3,7 +3,7 @@
 
 use crate::settings::FrameLimit;
 use osu_menu::PlayOptions;
-use winit::keyboard::KeyCode;
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 // ---- hold to retry ----------------------------------------------------------------------------------------------
 
@@ -173,11 +173,19 @@ pub fn restart_start_time(first: Option<(f64, f64)>, lead_in: f64, quick_restart
 
 // ---- frame limiter ----------------------------------------------------------------------------------------------
 
-/// The frame limit after `cur` in the options panel's list (wrapping), as stable's F7 cycles its limiter.
+/// The frame limit after `cur` in the options panel's list (wrapping), as stable's F7 cycles its limiter
+/// and lazer's Ctrl+F7 does.
+/// lazer: Game.OnPressed (`FrameworkAction.CycleFrameSync`)
 pub fn next_frame_limit(cur: FrameLimit) -> FrameLimit {
-    let c = FrameLimit::CHOICES;
+    let c = FrameLimit::choices();
     let i = c.iter().position(|x| *x == cur).map_or(0, |i| i + 1);
     c[i % c.len()]
+}
+
+/// Ctrl+F7 exactly: Ctrl+Alt+F7 is lazer's threading mode, which is not ported. A key binding row takes the key first.
+/// lazer: FrameworkActionContainer.cs DefaultKeyBindings
+pub fn cycles_frame_sync(key: PhysicalKey, mods: ModifiersState, listening: bool) -> bool {
+    key == PhysicalKey::Code(KeyCode::F7) && mods == ModifiersState::CONTROL && !listening
 }
 
 // ---- mod select hotkeys -----------------------------------------------------------------------------------------

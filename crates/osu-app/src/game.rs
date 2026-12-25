@@ -553,7 +553,8 @@ pub fn run(args: Args) -> Result<(), String> {
     crate::stable_scores::start(Arc::clone(&lib), args.index.is_some());
     crate::profile::start(Arc::clone(&lib), args.index.is_some());
     loader::refresh_stable_in_background(&args);
-    if let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
+    // lazer imports from stable only when the player asks for it. Pure still lists the Songs folder, read only.
+    if !crate::edition::pure() && let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
         // listing the top of a big Songs folder is a disk read the window does not wait for: after the first menu frame, on a thread
         let args = args.clone();
         let _ = std::thread::Builder::new().name("stable-osz".into()).spawn(move || {
@@ -743,6 +744,7 @@ impl Game<'_, '_> {
                     crate::track_fx::active_changed(*focused, settings::current().inactive_volume);
                 }
                 self.focused = *focused;
+                crate::fps_view::set_window_active(*focused);
                 crate::pacing::set_game_priority(*focused);
                 self.cursor_confiner.invalidate();
                 if !focused {
@@ -865,6 +867,16 @@ impl Game<'_, '_> {
         {
             if take {
                 crate::screenshot::request();
+            }
+            return true;
+        }
+        // Before the overlays too: the framework's bindings work on every screen.
+        if let WindowEvent::KeyboardInput { event: ke, .. } = event
+            && crate::edition::pure()
+            && crate::play_keys::cycles_frame_sync(ke.physical_key, self.mods, crate::lazer_settings::is_listening_for_key())
+        {
+            if ke.state == ElementState::Pressed && !ke.repeat {
+                settings::update(|s| s.frame_limit = crate::play_keys::next_frame_limit(s.frame_limit));
             }
             return true;
         }
@@ -1314,6 +1326,8 @@ impl Game<'_, '_> {
             match a {
                 crate::lazer_toolbar::ToolbarAction::ToggleSettings => self.toggle_options(),
                 crate::lazer_toolbar::ToolbarAction::ToggleBeatmapListing => self.toggle_listing(),
+                // Pure has neither page: lazer's are online.
+                crate::lazer_toolbar::ToolbarAction::ToggleProfile | crate::lazer_toolbar::ToolbarAction::ToggleChangelog if crate::edition::pure() => {}
                 // osu-rs's local profile page (lazer opens its login popover there): not over a play
                 crate::lazer_toolbar::ToolbarAction::ToggleProfile if self.play.is_none() && !self.preparing() => {
                     let _ = crate::lazer_profile::toggle(self.window_size(), self.lib.clone());
@@ -1853,7 +1867,7 @@ impl Game<'_, '_> {
         a.replay = launch.replay.clone();
         // lazer: PlayerLoader.prepareNewPlayer sets `AutomaticallySkipIntro` on a quick restart's new player.
         a.quick_restart = launch.quick_restart;
-        if let Some(range) = launch.practice {
+        if let Some(range) = launch.practice.filter(|_| !crate::edition::pure()) {
             a.auto = false;
             a.replay = None;
             a.start_at = None;
@@ -1930,7 +1944,7 @@ impl ApplicationHandler for Game<'_, '_> {
         }
         crate::say!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
         // Hidden until the first frame is on it: a new window is white until something is presented.
-        let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);
+        let attrs = Window::default_attributes().with_title(crate::edition::title()).with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);
         // On macOS request exclusive fullscreen directly. Otherwise winit queues a second
         // display switch after AppKit's transition, stalling the main thread during play.
         // DXGI refuses to create a swap chain for a window already in exclusive fullscreen

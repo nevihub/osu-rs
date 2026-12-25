@@ -79,7 +79,7 @@ impl ToolbarSlice {
             &mut tree,
             &mut input,
             content,
-            ToolbarOptions { glyphs: ToolbarGlyphs::load(&cfg.assets), playback: LastHoverPlayback::default(), grey_offline: cfg.grey_offline, prefer_24_hour: cfg.prefer_24_hour, display_mode: ClockDisplayMode::Full, show_hotkeys: true },
+            ToolbarOptions { glyphs: ToolbarGlyphs::load(&cfg.assets), playback: LastHoverPlayback::default(), grey_offline: cfg.grey_offline, prefer_24_hour: cfg.prefer_24_hour, display_mode: ClockDisplayMode::Full, show_hotkeys: true, own_pages: true },
         );
         ToolbarSlice {
             tree,

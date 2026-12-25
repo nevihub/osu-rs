@@ -156,12 +156,12 @@ impl Args {
     /// Re-evaluate refresh-relative presets when the window moves, including mid-play.
     pub fn active_cap(&self) -> Option<f64> {
         let limit = crate::settings::frame_limit();
-        self.cap_after_settings(limit.cap_at(crate::fps_view::monitor_hz())).filter(|&cap| cap > 0.0)
+        self.cap_after_settings(crate::fps_view::cap_hz(limit)).filter(|&cap| cap > 0.0)
     }
 
     pub fn present_for(&self, limit: crate::settings::FrameLimit) -> osu_render::PresentPreference {
         use osu_render::PresentPreference::{LowestLatency, Uncapped};
-        let uncapped = if self.fps_cap_cli { self.fps_cap == Some(0.0) } else { limit == crate::settings::FrameLimit::Unlimited };
+        let uncapped = if self.fps_cap_cli { self.fps_cap == Some(0.0) } else { limit.cap_at(60.0).is_none() };
         if uncapped {
             // One executable can compare both queue depths without changing the frame limit.
             if std::env::var_os("OSU_RS_SHORT_QUEUE").is_some() { LowestLatency } else { Uncapped }

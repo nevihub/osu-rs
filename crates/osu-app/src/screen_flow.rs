@@ -321,6 +321,9 @@ impl ScreenFlow {
 
     /// A miss on the played score starts a live section with its exact difficulty and mods.
     pub fn practise_miss(&mut self, range: (f64, f64), setup: Option<(Mods, crate::mod_extras::ModExtras)>) -> Result<Build, Refused> {
+        if crate::edition::pure() {
+            return Err(self.refuse("practise_miss"));
+        }
         let State::Results(launch) = &self.state else { return Err(self.refuse("practise_miss")) };
         let mut launch = launch.clone();
         launch.auto = false;

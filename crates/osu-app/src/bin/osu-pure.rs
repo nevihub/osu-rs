@@ -137,6 +137,9 @@ mod tests {
             s.check_updates = true;
             s.slider_dev = true;
             s.replay_timeline_marks = true;
+            s.replay_hit_error_readout = true;
+            s.full_stats = true;
+            s.frame_limit = FrameLimit::Fps(1440);
             s.watch_replays = Some("extended".into());
             s.display = DisplayMode::Borderless;
         };
@@ -147,7 +150,15 @@ mod tests {
             assert!(!s.stable_rules && !s.online_downloads && !s.check_updates);
             assert!(!s.slider_dev && !s.replay_timeline_marks && s.watch_replays.is_none());
             assert_eq!(s.display, DisplayMode::Borderless);
+            assert!(!s.replay_hit_error_readout && !s.full_stats);
+            assert_eq!(s.frame_limit, FrameLimit::Unlimited);
         }
+        // "Basically unlimited" is the framework's 1000 Hz, through the real cap and present mode of a play.
+        assert_eq!(settings::frame_limit(), FrameLimit::Unlimited);
+        let play = args::parse(["--auto".to_owned()].into_iter()).unwrap();
+        assert_eq!(play.active_cap(), Some(1000.0));
+        assert_eq!(play.present_for(FrameLimit::Unlimited), FrameLimit::Limit8x.present());
+        assert_eq!(settings::update_live(|s| s.frame_limit = FrameLimit::Fps(240)).frame_limit, FrameLimit::Limit2x);
         use winit::keyboard::KeyCode;
         assert!(osu_app::menu_screen::map_key(KeyCode::F1).is_some());
         for key in [KeyCode::F4, KeyCode::F8, KeyCode::F12] {

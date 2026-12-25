@@ -412,7 +412,7 @@ impl ApplicationHandler for Screen {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(PhysicalSize::new(1280, 720)).with_visible(false);
+        let attrs = Window::default_attributes().with_title(crate::edition::title()).with_window_icon(crate::icon::window_icon()).with_inner_size(PhysicalSize::new(1280, 720)).with_visible(false);
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
