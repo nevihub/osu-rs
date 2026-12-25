@@ -77,11 +77,18 @@ pub fn set_current(index: usize) {
     CURRENT.store(index, Ordering::Relaxed);
 }
 
-/// For the start of a play: [`osu_render::rest_font_pages`], unless the language is written with those fonts (its pause menu
-/// and notifications would decode their pages mid-play).
+/// For the start of a play: [`osu_render::rest_font_pages`] for the fonts the language is not written with (its pause menu and
+/// notifications would decode their pages mid-play). Torus and Venera draw the play and its overlays; Inter and Noto stand in for
+/// the characters Torus lacks.
 pub fn rest_font_pages() {
-    if !["ja", "ko", "zh"].iter().any(|l| culture(current()).starts_with(l)) {
-        osu_render::rest_font_pages();
+    osu_render::rest_font_pages(resting(culture(current())));
+}
+
+fn resting(culture: &str) -> fn(&str) -> bool {
+    match culture {
+        "ja" | "ko" | "zh" | "zh-tw" => |_| false,
+        "be" | "bg" | "el" | "pt" | "ru" | "sr" | "th" | "uk" | "vi" => |f| f.starts_with("Fonts.Noto.Noto-CJK") || f.ends_with("Hangul"),
+        _ => |f| f.starts_with("Fonts.Inter.") || f.starts_with("Fonts.Noto."),
     }
 }
 
@@ -103,4 +110,30 @@ pub fn tr(lang: usize, english: &str) -> &str {
 /// [`tr`] in the current language.
 pub fn tr_current(english: &str) -> &str {
     tr(current(), english)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No text of any language needs a page that rests while a play runs.
+    #[test]
+    fn every_language_is_written_with_fonts_that_stay() {
+        let dir = crate::manifest_dir().join("../../.assets/lazer");
+        if !dir.join("Fonts.Torus.Torus-Regular.bin").exists() {
+            return;
+        }
+        let fonts = crate::main_menu::events::try_load_fonts(&dir).unwrap();
+        // (in the order the text falls back)
+        let order = ["Torus.Torus-Regular", "Inter.Inter-Regular", "Noto.Noto-Basic", "Noto.Noto-Bopomofo", "Noto.Noto-CJK-Basic", "Noto.Noto-CJK-Compatibility", "Noto.Noto-Hangul", "Noto.Noto-Thai"];
+        for (i, language) in languages().iter().enumerate() {
+            let rests = resting(language.culture);
+            for c in crate::lang_data::ENTRIES.iter().flat_map(|(english, texts)| english.chars().chain(texts[i].chars())).filter(|c| *c != '\n') {
+                let font = order.iter().find(|f| fonts.has_glyph(f.split_once('.').unwrap().1, c));
+                assert!(font.is_none_or(|f| !rests(&format!("Fonts.{f}"))), "{}: {c:?} is in {font:?}, which rests", language.culture);
+            }
+        }
+        assert!(["Inter.Inter-Bold", "Noto.Noto-Basic", "Noto.Noto-Hangul"].iter().all(|f| resting("en")(&format!("Fonts.{f}"))));
+        assert!(!resting("ru")("Fonts.Inter.Inter-Bold") && resting("ru")("Fonts.Noto.Noto-CJK-Basic"));
+    }
 }

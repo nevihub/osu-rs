@@ -129,18 +129,20 @@ struct SharedPage {
     image: Mutex<Option<Arc<PageImage>>>,
 }
 
-/// While a play runs: the pages it does without, for [`restore_font_pages`] to decode again.
-static RESTING: Mutex<Option<Vec<Weak<SharedPage>>>> = Mutex::new(None);
+/// While a play runs: which fonts rest, and their pages for [`restore_font_pages`] to decode again.
+type Resting = (fn(&str) -> bool, Vec<Weak<SharedPage>>);
+static RESTING: Mutex<Option<Resting>> = Mutex::new(None);
 /// The fonts of files that a store still uses.
 static SOURCES: Mutex<BTreeMap<(std::path::PathBuf, String), Weak<FontSource>>> = Mutex::new(BTreeMap::new());
 
-/// A play starts: the big East Asian fonts (Noto CJK and Hangul, 31 pages and more) let their decoded pages go. Glyphs already
-/// cut stay, and every other font (four pages at most) keeps its pages, so Latin text and symbols never decode one mid-play.
-pub fn rest_font_pages() {
+/// A play starts: the fonts of files that `rests` picks by prefix (`Fonts.Inter.Inter-Bold`) let their decoded pages go. Glyphs already
+/// uploaded stay; one that is new or not uploaded yet decodes its page (7 to 9 ms), so a font the play draws with must keep its own.
+pub fn rest_font_pages(rests: fn(&str) -> bool) {
     let mut resting = RESTING.lock().unwrap_or_else(|e| e.into_inner());
-    let list = resting.get_or_insert_default();
-    for source in SOURCES.lock().unwrap_or_else(|e| e.into_inner()).values().filter_map(Weak::upgrade) {
-        for page in source.loaded.get().filter(|l| l.big()).iter().flat_map(|l| l.pages()) {
+    let (now, list) = resting.get_or_insert_with(|| (rests, Vec::new()));
+    *now = rests;
+    for source in SOURCES.lock().unwrap_or_else(|e| e.into_inner()).values().filter_map(Weak::upgrade).filter(|s| s.rests(rests)) {
+        for page in source.loaded.get().iter().flat_map(|l| l.pages()) {
             if page.image.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
                 list.push(Arc::downgrade(page));
             }
@@ -150,7 +152,7 @@ pub fn rest_font_pages() {
 
 /// The play is over: the pages [`rest_font_pages`] let go are decoded again on a thread of their own.
 pub fn restore_font_pages() {
-    let pages = RESTING.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let pages = RESTING.lock().unwrap_or_else(|e| e.into_inner()).take().map(|r| r.1).unwrap_or_default();
     if !pages.is_empty() {
         // no thread could be made: a page is decoded when a glyph is next cut from it
         let _ = std::thread::Builder::new().name("font-warm".into()).spawn(move || pages.iter().filter_map(Weak::upgrade).for_each(|p| p.warm(true)));
@@ -165,9 +167,9 @@ enum PageSource {
 }
 
 impl SharedPage {
-    /// Decodes the page ahead of its first glyph; a page of a `big` font waits for the end of a running play.
-    fn warm(self: &Arc<Self>, big: bool) {
-        if big && let Some(list) = RESTING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    /// Decodes the page ahead of its first glyph; one of a font that `rests` waits for the end of a running play.
+    fn warm(self: &Arc<Self>, rests: bool) {
+        if rests && let Some((_, list)) = RESTING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             return list.push(Arc::downgrade(self));
         }
         self.image();
@@ -305,7 +307,7 @@ struct Loaded {
 }
 
 impl Loaded {
-    /// See [`rest_font_pages`]; an icon font (its pages come as bytes) never rests, whatever its size.
+    /// The East Asian fonts of files (Noto CJK and Hangul, 31 pages and more): a glyph is cut from its page at once.
     fn big(&self) -> bool {
         self.pages().len() > 8 && matches!(self.pages()[0].png, PageSource::File(_))
     }
@@ -373,6 +375,11 @@ struct FontSource {
 }
 
 impl FontSource {
+    /// An icon font (its pages come as bytes) never rests.
+    fn rests(&self, which: fn(&str) -> bool) -> bool {
+        self.files.as_ref().is_some_and(|(_, prefix)| which(prefix))
+    }
+
     fn get(&self) -> &Loaded {
         self.loaded.get_or_init(|| {
             let (dir, prefix) = self.files.as_ref().expect("a font with no files is loaded when it is added");
@@ -422,7 +429,8 @@ impl FontSource {
         for (page, w) in pages.iter().zip(warm) {
             if w {
                 let _slot = SLOTS[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SLOTS.len()].lock().unwrap_or_else(|e| e.into_inner());
-                page.warm(loaded.big());
+                let rests = RESTING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| self.rests(r.0));
+                page.warm(rests);
             }
         }
     }
@@ -839,9 +847,9 @@ impl FontStore {
 }
 
 /// A glyph's rectangle of its decoded page, for the registry to cut when a renderer uploads it. Most glyphs a game registers are
-/// never drawn (every icon a screen may show), and the font keeps its pages anyway.
+/// never drawn (every icon a screen may show). It holds the page, not its pixels, so the page can rest ([`rest_font_pages`]).
 pub(crate) struct GlyphCut {
-    page: Arc<PageImage>,
+    page: Arc<SharedPage>,
     x: u16,
     y: u16,
     /// Only the page's alpha counts.
@@ -851,7 +859,7 @@ pub(crate) struct GlyphCut {
 impl GlyphCut {
     /// framework: GlyphStore.LoadCharacter: the character's rectangle of its page; pixels past the page's edge are transparent white.
     pub(crate) fn pixels(&self, w: u32, h: u32) -> Arc<[u8]> {
-        let (page, x0, y0) = (&*self.page, self.x as usize, self.y as usize);
+        let (page, x0, y0) = (self.page.image(), self.x as usize, self.y as usize);
         let (w, h) = (w as usize, h as usize);
         let readable_h = (h as i64).min(page.h as i64 - y0 as i64);
         let readable_w = (w as i64).min(page.w as i64 - x0 as i64);
@@ -896,8 +904,9 @@ fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name:
         }
     };
     let Some(page) = pages.get(c.page as usize) else { return (None, None) };
-    // Decoded here, never by the upload. A big font's page rests during a play, so its glyph is cut now and does not keep the page.
-    let glyph = GlyphCut { page: page.image(), x: c.x, y: c.y, white: texture_name.is_none() };
+    // Decoded here, not by the upload (unless the page rested in between).
+    page.image();
+    let glyph = GlyphCut { page: Arc::clone(page), x: c.x, y: c.y, white: texture_name.is_none() };
     // framework: FontStore.Get(fontName, character): the texture is `Get("{store.FontName}/{character}")`, in the font store's atlas
     let (store, name) = match texture_name {
         Some((store, namer)) => (store, namer(character)),
@@ -995,10 +1004,10 @@ mod tests {
         }
     }
 
-    /// During a play a big font's pages are gone and stay gone, small fonts keep theirs, glyphs already cut need no page and a new one
-    /// still draws; afterwards the pages come back.
+    /// During a play the pages of the fonts that rest are gone and stay gone, whatever glyphs were cut from them; the others keep theirs. A
+    /// glyph not uploaded yet draws the same as before, and a new one still draws; afterwards the pages come back.
     #[test]
-    fn a_play_rests_only_the_big_fonts_pages_and_they_come_back() {
+    fn a_play_rests_the_chosen_fonts_pages_and_they_come_back() {
         let dir = std::env::temp_dir().join(format!("osu-render-rest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let write = |prefix: &str, chars: &[char]| {
@@ -1021,26 +1030,34 @@ mod tests {
         let bin = write("Fonts.Test.Rest-Big", &big);
         let png = std::fs::read(dir.join(page_file_name("Fonts.Test.Rest-Big", 1, 9))).unwrap();
         write("Fonts.Test.Rest-Small", &['a']);
+        write("Fonts.Test.Kept-Small", &['a']);
         let mut store = FontStore::new(100.0);
         store.add_font_files(&dir, "Fonts.Test.Rest-Big").unwrap();
         store.add_font_files(&dir, "Fonts.Test.Rest-Small").unwrap();
+        store.add_font_files(&dir, "Fonts.Test.Kept-Small").unwrap();
         let decoded = |store: &FontStore| -> Vec<Vec<bool>> {
             store.fonts().iter().map(|f| f.source.get().pages().iter().map(|p| p.image.lock().unwrap().is_some()).collect()).collect()
         };
         store.warm();
-        let warmed = vec![vec![true, false, true, false, false, false, false, false, false], vec![true]];
+        let warmed = vec![vec![true, false, true, false, false, false, false, false, false], vec![true], vec![true]];
         assert_eq!(decoded(&store), warmed, "page 0 and the symbols; jamo and ideographs wait for a glyph");
         let cut = store.get("Rest-Big", big[0]).unwrap().texture.unwrap();
         let entry = |img: UiImage| crate::registry::ui_image_entry(img.0).unwrap();
-        assert!(entry(cut).glyph.is_none() && entry(cut).rgba.len() == 64, "a glyph of a page that will rest is cut at once");
-        rest_font_pages();
+        assert!(entry(cut).glyph.is_none() && entry(cut).rgba.len() == 64, "a big font's glyph is cut at once");
+        let waiting = store.get("Rest-Small", 'a').unwrap().texture.unwrap();
+        let before = pixels(waiting);
+        let memory = Arc::downgrade(&store.fonts()[1].source.get().pages()[0].image());
+        rest_font_pages(|font| font.starts_with("Fonts.Test.Rest"));
+        assert!(memory.upgrade().is_none(), "a waiting glyph does not hold its decoded page");
         store.add_font("Fonts/Rest-Icons", &bin, &[&png[..]; 9]).unwrap();
         store.warm();
-        let resting = [vec![false; 9], vec![true], vec![true; 9]];
-        assert_eq!(decoded(&store), resting, "an icon font never waits for the play's end");
+        let resting = [vec![false; 9], vec![false], vec![true], vec![true; 9]];
+        assert_eq!(decoded(&store), resting, "the chosen fonts rest, an icon font never");
+        assert_eq!(pixels(waiting), before, "it is cut from the page read again");
+        rest_font_pages(|font| font.starts_with("Fonts.Test.Rest"));
         let mut other = store.downgrade().upgrade().unwrap();
         assert_eq!(other.get("Rest-Big", big[0]).unwrap().texture, Some(cut));
-        let small = other.get("Rest-Small", 'a').unwrap().texture.unwrap();
+        let small = other.get("Kept-Small", 'a').unwrap().texture.unwrap();
         for _ in 0..2 {
             assert!(entry(small).glyph.is_some() && entry(small).rgba.is_empty(), "a small font's glyph keeps no pixels, before and after a use");
             assert_eq!(pixels(small), [255, 255, 255, 10].repeat(16));
@@ -1050,7 +1067,7 @@ mod tests {
         assert!(store.get("Rest-Big", big[3]).is_some_and(|g| g.texture.is_some()), "a new glyph decodes its page");
         restore_font_pages();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !(decoded(&store)[0][0] && decoded(&store)[0][2]) {
+        while !(decoded(&store)[0][0] && decoded(&store)[0][2] && decoded(&store)[1][0]) {
             assert!(std::time::Instant::now() < deadline, "the pages never came back");
             std::thread::yield_now();
         }
