@@ -569,7 +569,7 @@ impl FrameBuilder {
     /// pass its content is drawn in. Everything drawn until `end_region` goes into the frame buffer.
     fn begin_region(&mut self, scene: &Scene, scene_index: u32) {
         let b = &scene.buffered[scene_index as usize];
-        let size = b.buffer_size();
+        let size = crate::frame_buffer_size([b.rect[2], b.rect[3]], b.frame_buffer_scale);
         let region = self.regions.len() as u32;
         // `PushOrtho(screenSpaceDrawRectangle)` over a viewport of the buffer's size
         let slot = self.passes.len() as u32;

@@ -409,7 +409,7 @@ pub(crate) struct App {
     result_played: String,
     creator: String,
     background_bytes: Option<Vec<u8>>,
-    /// The map's picture being decoded on a thread (started at attach), taken when it is done.
+    /// The map's picture being decoded on a thread (started behind the loader, or at attach), taken when it is done.
     background_rx: Option<std::sync::mpsc::Receiver<Option<Vec<u8>>>>,
     /// The slot the background is uploaded into once the dim shows it.
     background_slot: Option<osu_menu::Img>,
@@ -455,6 +455,8 @@ pub struct Kit {
     skin_ahead: Option<skin_ahead::SkinAhead>,
     /// Loads of it that were dropped halfway; freed like `skin_stale`.
     loads_stale: Vec<crate::legacy::LegacyLoad>,
+    /// The picture of a play that never started, freed like `skin_stale`.
+    background_stale: Option<crate::lazer_select::PlayBackground>,
     pub(crate) play_bg: Option<osu_menu::Img>,
     /// The sound engine, opened once: the menu's preview and every play use it, so a play start never opens a device.
     pub(crate) audio: Option<Rc<AudioEngine>>,
@@ -1064,6 +1066,7 @@ impl App {
             && let Some(mut r) = self.renderer.take()
         {
             self.upload_background(&mut r);
+            self.begin_background(&mut r);
             self.renderer = Some(r);
         }
         self.poll_prewarm();
@@ -1143,6 +1146,7 @@ impl App {
         let started = Instant::now();
         compose_with_loader(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut(), loader, player, Some(elapsed));
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
+        if let Some(background) = self.pf.background.as_mut() { background.end_reserve(host) }
         // Keep horizontal replay readings just above the meter. Vertical HUDs own their counters.
         let lazer_counters = self.lazer_hud.as_ref().is_some_and(|h| h.skin() != osu_lazer::hud::HudSkin::Legacy);
         if self.replay.is_some() && self.screen == PlayPhase::Play && !lazer_counters {
@@ -1470,11 +1474,7 @@ impl App {
         self.background_rx = None;
         if let Some(px) = px {
             if crate::lazer_select::wanted() {
-                let initial = self.outgoing_loader.as_ref().map_or_else(
-                    || osu_lazer::song_select::background::blur_target(0.0, crate::settings::blur(), self.pf.cinema),
-                    |(loader, _)| loader.blur(),
-                );
-                self.pf.background = crate::lazer_select::PlayBackground::upload(host, &px, [1280, 720], initial);
+                self.pf.background = crate::lazer_select::PlayBackground::upload(host, &px, [1280, 720], 0.0);
             }
             self.background = self.background_slot.filter(|s| host.update_image(s.id, &px, 1280, 720));
             crate::hub::set_background(self.background);
@@ -1614,6 +1614,7 @@ impl App {
 
     /// A prepared play that never started (the loader was left by Back): its sounds and input thread go back to the kit.
     pub(crate) fn abandon(&mut self, kit: &mut Kit) {
+        kit.background_stale = self.pf.background.take();
         if let Some(p) = self.sounds.as_mut() {
             p.stop_all(&self.audio);
         }
@@ -1628,8 +1629,10 @@ impl App {
     }
 
     /// [`App::abandon`] for a play replaced by one prepared after it (the loader's toggles changed): the map samples
-    /// stay loaded, because the replacement's were loaded after them and `end_play` unloads everything past the skin's.
-    pub(crate) fn abandon_keeping_samples(&mut self, kit: &mut Kit) {
+    /// stay loaded, because the replacement's were loaded after them and `end_play` unloads everything past the skin's. The map's picture
+    /// goes on to the replacement.
+    pub(crate) fn abandon_keeping_samples(&mut self, kit: &mut Kit, replacement: &mut App) {
+        (replacement.pf.background, replacement.background_rx) = (self.pf.background.take(), self.background_rx.take());
         if let Some(p) = self.sounds.as_mut() {
             p.stop_all(&self.audio);
         }
@@ -1704,26 +1707,15 @@ impl App {
             // Entering gameplay: the menu's decoded skin-art pixels are uploaded (or unused under lazer) and
             // go now; a later screen re-decodes lazily. (`LazerHud::begin_play` does the same on its path.)
             crate::ui_assets::clear_skin_art_cache();
-            let lazer_background = crate::lazer_select::wanted();
-            if self.background_bytes.is_some() || lazer_background {
-                // Only the stable play or results painter needs an atlas sprite.
-                if !self.lazer_results() {
-                    if kit.play_bg.is_none() {
-                        kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
-                    }
-                    self.background_slot = kit.play_bg;
+            self.decode_background();
+            // Only the stable play or results painter needs an atlas sprite.
+            if self.background_rx.is_some() && !self.lazer_results() {
+                if kit.play_bg.is_none() {
+                    kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
                 }
-                // The lead-in and breaks can reveal the picture even at 100% dim.
-                let bytes = self.background_bytes.take();
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.background_rx = Some(rx);
-                let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
-                    let _ = tx.send(crate::menu_images::play_background(bytes.as_deref(), lazer_background, crate::menu_images::default_play_background));
-                });
-                if spawned.is_err() {
-                    self.background_rx = None;
-                }
+                self.background_slot = kit.play_bg;
             }
+            self.begin_background(r);
             // A map with its own skin gets its own chain (the map's pictures before the user's, `BeatmapSkinProvidingContainer`): the pictures
             // are loaded for that map and dropped with the next play. Only the parts the legacy painter draws in this play are uploaded.
             let scope = crate::legacy::LoadScope::for_play(crate::settings::presentation(), self.args.skin.as_deref(), true);

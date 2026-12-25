@@ -8,6 +8,9 @@
 //! music beat for the carousel's pulsing ([`BeatTracker`]), the picture behind the screen ([`Background`]) and the UI samples
 //! ([`SampleBank`]).
 
+mod play_background;
+pub(crate) use play_background::PlayBackground;
+
 use osu_audio::{AudioEngine, SampleId};
 use osu_library::{DifficultyRef, Library, SetId};
 use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
@@ -583,56 +586,6 @@ impl Picture {
         } else {
             scene.ui_quad(&q);
         }
-    }
-}
-
-/// lazer: `OsuScreenStack.setParallax` under `Player`
-const PLAY_PARALLAX: f32 = background::DEFAULT_PARALLAX_AMOUNT * background::PLAYER_PARALLAX;
-
-/// The player uses the same GPU filter as song select. Its picture survives
-/// practice restarts and is returned to the renderer when the play detaches.
-pub(crate) struct PlayBackground {
-    picture: Picture,
-    blur: BlurAnimation,
-    last: std::time::Instant,
-    stack: background::BackgroundStack,
-}
-
-impl PlayBackground {
-    pub(crate) fn upload(host: &mut Renderer, bytes: &[u8], size: [u32; 2], initial: f32) -> Option<Self> {
-        let id = host.create_picture(bytes, size[0], size[1])?;
-        let mut blur = BlurAnimation::default();
-        blur.set_target(initial);
-        Some(Self { picture: Picture { id, size }, blur, last: std::time::Instant::now(), stack: background::BackgroundStack::settled(PLAY_PARALLAX) })
-    }
-
-    // lazer: BackgroundScreenBeatmap.cs DimmableBackground.UpdateVisuals
-    pub(crate) fn current_blur(&self) -> f32 {
-        let mut blur = self.blur;
-        blur.advance(self.last.elapsed().as_secs_f64() * 1000.0);
-        blur.value()
-    }
-
-    pub(crate) fn release(self, host: &mut Renderer) {
-        host.remove_picture(self.picture.id);
-    }
-
-    // lazer: BackgroundScreenBeatmap.DimmableBackground.UpdateVisuals
-    // The background is on the screen clock. Pausing, seeking or changing the
-    // track rate must not stop, restart or accelerate a settings transition.
-    pub(crate) fn draw(&mut self, scene: &mut Scene, window: [f32; 2], bright: f32, user_blur: f32, cinema: bool) {
-        const PLAY_BUFFER_ID: u64 = 0x4247_504c_4159_0000;
-        let now = std::time::Instant::now();
-        let elapsed = (now - self.last).as_secs_f64() * 1000.0;
-        self.blur.advance(elapsed);
-        if crate::settings::presentation() == crate::settings::Presentation::Lazer {
-            let pointer = crate::hub::pointer();
-            self.stack.update(PLAY_PARALLAX, (pointer != [-1.0; 2]).then_some(pointer), window, elapsed);
-        }
-        self.last = now;
-        self.blur.set_target(background::blur_target(0.0, user_blur, cinema));
-        let sigma = if cinema { 0.0 } else { self.blur.value() };
-        self.picture.draw(scene, window, [bright, bright, bright, 1.0], sigma, PLAY_BUFFER_ID, Some(&self.stack));
     }
 }
 
@@ -2185,7 +2138,7 @@ pub(crate) mod tests {
 
         // The player and song select share the same filter. At 80% user blur
         // the picture must match song select, including cropping and dim (both in the player's place in the screen stack).
-        let stack = background::BackgroundStack::settled(PLAY_PARALLAX);
+        let stack = background::BackgroundStack::settled(play_background::PLAY_PARALLAX);
         let blurred = render_in(&bg, &mut r, Some(&stack));
         bg.set_blur(0.0);
         bg.blur.advance(background::BLUR_FADE_MS);

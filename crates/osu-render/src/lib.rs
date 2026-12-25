@@ -63,7 +63,7 @@ mod ui_place;
 mod upload;
 
 pub use bmfont::{BmFont, BmFontData, BmMetrics};
-pub use buffered::BufferedBegin;
+pub use buffered::{frame_buffer_size, BufferedBegin};
 pub use config::{BackendPreference, FramePhases, FrameStats, PassKind, PASS_KINDS, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use gpu_mem::{gpu_memory, GpuMemory};

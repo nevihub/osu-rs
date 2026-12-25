@@ -4,7 +4,7 @@ use super::*;
 use crate::lazer_hud::{FileSkin, LazerHud};
 use crate::legacy::{LegacyLoad, LoadScope, OpenedSkin};
 use osu_render::UiImage;
-use osu_lazer::{hud::legacy::LegacyHudSkin, legacy::LegacyFieldSkin};
+use osu_lazer::{hud::legacy::LegacyHudSkin, legacy::LegacyFieldSkin, song_select::background};
 
 /// A skin on its way into the [`Kit`]. It goes in under the keys [`App::attach`] checks (`Kit::skin_for`, the HUD's and playfield's
 /// `load_key`), so a play that wants another skin after all does not find it and loads its own, as without a loader.
@@ -74,6 +74,7 @@ impl Kit {
     pub(crate) fn free_stale_skins(&mut self, r: &mut Renderer) {
         self.skin_stale.drain(..).for_each(|l| l.free(r));
         self.loads_stale.drain(..).for_each(|l| l.cancel(r));
+        if let Some(background) = self.background_stale.take() { background.release(r) }
     }
 
     /// lazer's own HUD and playfield pictures are read and on the renderer.
@@ -162,9 +163,38 @@ impl Kit {
 }
 
 impl App {
-    /// The loader has this play: its skin starts loading.
-    pub(crate) fn start_skin_ahead(&self, kit: &mut Kit) {
+    /// The loader has this play: its skin and picture start loading.
+    pub(crate) fn start_skin_ahead(&mut self, kit: &mut Kit) {
+        self.decode_background();
         kit.start_skin_ahead(self.args.skin.as_deref(), self.map_skin.as_ref());
+    }
+
+    /// Decodes the map's picture on a thread, unless that was started or done before. It is wanted at any dim: the lead-in and breaks can
+    /// reveal it even at 100%.
+    pub(crate) fn decode_background(&mut self) {
+        let lazer = crate::lazer_select::wanted();
+        if self.background_rx.is_some() || self.pf.background.is_some() || (self.background_bytes.is_none() && !lazer) {
+            return;
+        }
+        let bytes = self.background_bytes.take();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
+            let _ = tx.send(crate::menu_images::play_background(bytes.as_deref(), lazer, crate::menu_images::default_play_background));
+        });
+        self.background_rx = spawned.is_ok().then_some(rx);
+    }
+
+    /// Whether the loader may push the play: its picture is on the renderer, so no frame of the play is without it. A map without one, or
+    /// with one that cannot be read, has lazer's own; and if that is missing too the decoder's end is enough.
+    pub(crate) fn loaded_behind_loader(&self) -> bool {
+        self.background_rx.is_none() || !crate::lazer_select::wanted()
+    }
+
+    /// The picture on the renderer, if it is there yet, starts from the blur the loader leaves it with.
+    pub(crate) fn begin_background(&mut self, r: &mut Renderer) {
+        let (user, cinema) = (crate::settings::blur(), self.pf.cinema);
+        let initial = self.outgoing_loader.as_ref().map_or_else(|| background::blur_target(0.0, user, cinema), |(loader, _)| loader.blur());
+        if let Some(b) = self.pf.background.as_mut() { b.begin(r, initial, user, cinema) }
     }
 
     /// The play's own share of a loader frame, after the kit's: the decoded hit sounds go into the engine, then, once everything is
@@ -172,6 +202,13 @@ impl App {
     /// attaches builds its own, and so does this one when a setting or the window changed since.
     pub(crate) fn warm_first_frame(&mut self, kit: &mut Kit, r: &mut Renderer) {
         self.install_sounds(kit, false);
+        if crate::lazer_select::wanted() {
+            self.upload_background(r);
+            let user = crate::settings::blur();
+            if let Some(b) = self.pf.background.as_mut().filter(|b| b.reserved != Some(r.size())) {
+                b.begin(r, background::blur_target(background::LOADER_BLUR, user, false), user, self.pf.cinema);
+            }
+        }
         let Some(start) = self.pending_music.as_ref().map(|m| self.offsets.map_time(m.audio_first, m.rate)) else { return };
         let lazer = crate::settings::presentation() == crate::settings::Presentation::Lazer;
         if !lazer || self.warmed_for.is_some() || self.sounds_ahead.is_some() || kit.skin_ahead.is_some() || kit.skin.is_none() || kit.text_upload.is_some() || !kit.uploaded() {

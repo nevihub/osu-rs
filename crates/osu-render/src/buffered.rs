@@ -28,7 +28,7 @@ use crate::builder::{EffectKind, EffectParams, Region};
 use crate::renderer::GrowBuf;
 use crate::scene::{Blend, Cmd, Color, Scene};
 use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
-use std::{collections::HashMap, sync::{Arc, LazyLock}};
+use std::{collections::{HashMap, VecDeque}, sync::{Arc, LazyLock}};
 
 /// What `BufferedContainerDrawNode.ApplyState` takes from the container. See [`Scene::buffered_begin`].
 #[derive(Clone, Copy, Debug)]
@@ -83,13 +83,6 @@ pub(crate) struct EffectPass {
 }
 
 impl BufferedBegin {
-    /// `frameBufferSize`: the buffers' size in pixels.
-    pub(crate) fn buffer_size(&self) -> [u32; 2] {
-        let w = (self.rect[2] * self.frame_buffer_scale[0]).ceil().max(1.0);
-        let h = (self.rect[3] * self.frame_buffer_scale[1]).ceil().max(1.0);
-        [w as u32, h as u32]
-    }
-
     /// The effect passes in the framework's order (`PopulateContents`).
     pub(crate) fn passes(&self) -> impl Iterator<Item = EffectPass> + use<> {
         let b = *self;
@@ -109,6 +102,11 @@ impl BufferedBegin {
             n => 1 + ((n - 1) % 2) as u8,
         }
     }
+}
+
+/// framework: BufferedDrawNode.Draw's `frameBufferSize`: the buffers of a container `drawn` pixels big at `FrameBufferScale` `scale`.
+pub fn frame_buffer_size(drawn: [f32; 2], scale: [f32; 2]) -> [u32; 2] {
+    std::array::from_fn(|i| (drawn[i] * scale[i]).ceil().max(1.0) as u32)
 }
 
 impl Scene {
@@ -183,6 +181,40 @@ pub(crate) struct FbTex {
     _mem: crate::gpu_mem::Tracked,
 }
 
+fn bytes([w, h]: [u32; 2]) -> u64 {
+    crate::gpu_mem::texture_bytes(w, h, 4, 1)
+}
+
+impl FbTex {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, src_bgl: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, size: [u32; 2], ui_group: &dyn Fn(&wgpu::TextureView) -> wgpu::BindGroup) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("osu-render frame buffer"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let src_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("osu-render effect source"),
+            layout: src_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        let ui_group = ui_group(&view);
+        FbTex { view, ui_group, src_group, _texture: texture, _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::FrameBuffers, bytes(size)) }
+    }
+
+    fn bytes(&self) -> u64 {
+        bytes([self._texture.width(), self._texture.height()])
+    }
+}
+
 /// The frame buffers of one container (`BufferedDrawNodeSharedData`): the main buffer and the two effect buffers.
 #[derive(Default)]
 pub(crate) struct FbEntry {
@@ -201,6 +233,12 @@ pub(crate) type Effects = Arc<LazyLock<[wgpu::RenderPipeline; 2], Box<dyn FnOnce
 
 pub(crate) struct BufferGpu {
     pub entries: HashMap<u64, FbEntry>,
+    /// The container buffers are made ahead for ([`BufferGpu::reserve`]), those made and the sizes of those still to make.
+    owner: u64,
+    spares: Vec<([u32; 2], FbTex)>,
+    ahead: Vec<[u32; 2]>,
+    /// Buffers no container needs any more, on their way out (see [`BufferGpu::step`]).
+    retired: VecDeque<FbTex>,
     format: wgpu::TextureFormat,
     pub effects: Effects,
     params_bgl: wgpu::BindGroupLayout,
@@ -218,6 +256,11 @@ const KEEP_FRAMES: u64 = 4;
 /// Frames without a change after which a container keeps only the buffers its blits read. The blurred background of a play is
 /// drawn once: its main buffer and the first blur pass's would otherwise stay for the whole play, a screenful of pixels each.
 const SETTLED_FRAMES: u64 = 240;
+/// The most the buffers made ahead ever hold together. A size waits until it fits; one whose three buffers never do is not made ahead.
+const RESERVE_BYTES: u64 = 64 << 20;
+/// Past this many bytes of retired buffers more than one a frame goes: a container resized every frame (a dragged window edge) retires
+/// three a frame, which would fill the memory.
+const RETIRED_BYTES: u64 = 256 << 20;
 
 impl BufferGpu {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -277,6 +320,10 @@ impl BufferGpu {
         });
         BufferGpu {
             entries: HashMap::new(),
+            owner: 0,
+            spares: Vec::new(),
+            ahead: Vec::new(),
+            retired: VecDeque::new(),
             format,
             effects,
             params_bgl,
@@ -316,53 +363,58 @@ impl BufferGpu {
     pub fn ensure(&mut self, device: &wgpu::Device, r: &Region, frame: u64, ui_group: &dyn Fn(&wgpu::TextureView) -> wgpu::BindGroup) {
         let max = device.limits().max_texture_dimension_2d;
         let size = r.size.map(|v| v.min(max));
+        let own = r.id == self.owner;
         let e = self.entries.entry(r.id).or_default();
         e.last_frame = frame;
         if e.size != size {
             e.size = size;
-            e.tex = [None, None, None];
+            self.retired.extend(e.tex.iter_mut().filter_map(Option::take));
             e.drawn = None;
         }
         if e.drawn == Some(r.version) && (0..3).all(|k| !r.shown[k] || e.tex[k].is_some()) {
             if frame.saturating_sub(e.redrawn) > SETTLED_FRAMES {
-                for (tex, _) in e.tex.iter_mut().zip(r.shown).filter(|(_, shown)| !shown) {
-                    *tex = None;
-                }
+                self.retired.extend(e.tex.iter_mut().zip(r.shown).filter_map(|(tex, shown)| if shown { None } else { tex.take() }));
             }
             return;
         }
         e.redrawn = frame;
         for (k, need) in r.needs.into_iter().enumerate() {
             if need && e.tex[k].is_none() {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("osu-render frame buffer"),
-                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let src_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("osu-render effect source"),
-                    layout: &self.src_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    ],
-                });
-                let ui_group = ui_group(&view);
-                e.tex[k] = Some(FbTex { view, ui_group, src_group, _texture: texture, _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::FrameBuffers, crate::gpu_mem::texture_bytes(size[0], size[1], 4, 1)) });
+                let ahead = self.spares.iter().position(|(owned, _)| own && *owned == size).map(|i| self.spares.swap_remove(i).1);
+                e.tex[k] = Some(ahead.unwrap_or_else(|| FbTex::new(device, self.format, &self.src_bgl, &self.sampler, size, ui_group)));
                 // a fresh texture has nothing in it
                 e.drawn = None;
+                self.ahead.retain(|s| !own || *s != size);
             }
         }
     }
 
-    /// Frees the buffers of containers that were not drawn for a while.
+    /// Retires the buffers of containers that were not drawn for a while.
     pub fn evict(&mut self, frame: u64) {
-        self.entries.retain(|_, e| frame.saturating_sub(e.last_frame) <= KEEP_FRAMES);
+        let gone = self.entries.extract_if(|_, e| frame.saturating_sub(e.last_frame) > KEEP_FRAMES);
+        self.retired.extend(gone.flat_map(|(_, e)| e.tex.into_iter().flatten()));
+    }
+
+    /// See [`Renderer::reserve_frame_buffers`](crate::Renderer::reserve_frame_buffers). Buffers already made for one of `sizes` stay.
+    pub fn reserve(&mut self, max: u32, id: u64, sizes: &[[u32; 2]]) {
+        self.owner = id;
+        self.ahead = sizes.iter().map(|s| s.map(|v| v.min(max))).filter(|s| 3 * bytes(*s) <= RESERVE_BYTES).flat_map(|s| [s; 3]).collect();
+        let ahead = &mut self.ahead;
+        let unused = self.spares.extract_if(.., |(size, _)| ahead.iter().position(|s| s == size).map(|i| ahead.remove(i)).is_none());
+        self.retired.extend(unused.map(|(_, tex)| tex));
+    }
+
+    /// Once per frame: makes one buffer ahead and frees one retired one, as several in one frame cost it up to 2 ms.
+    pub fn step(&mut self, device: &wgpu::Device, ui_group: &dyn Fn(&wgpu::TextureView) -> wgpu::BindGroup) {
+        let mut waiting: u64 = self.retired.iter().map(FbTex::bytes).sum();
+        while let Some(tex) = self.retired.pop_front() {
+            waiting -= tex.bytes();
+            if waiting <= RETIRED_BYTES { break }
+        }
+        let Some(&size) = self.ahead.first() else { return };
+        if self.spares.iter().map(|(_, tex)| tex.bytes()).sum::<u64>() + bytes(size) <= RESERVE_BYTES {
+            self.ahead.remove(0);
+            self.spares.push((size, FbTex::new(device, self.format, &self.src_bgl, &self.sampler, size, ui_group)));
+        }
     }
 }

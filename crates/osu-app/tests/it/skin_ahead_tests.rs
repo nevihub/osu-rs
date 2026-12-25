@@ -333,3 +333,93 @@ fn hit_sounds_decoded_ahead_load_the_same() {
     assert!(plain[0].0 > 0 && plain[1].2 > 0 && !plain[0].4.is_empty(), "{plain:?}");
     assert_eq!(run(true), plain);
 }
+
+/// The map's picture and the frame buffers of its fade are on the renderer before the play attaches: no frame of the play makes any. They
+/// go when the loader is left, and to the play that replaces this one.
+#[test]
+fn the_background_is_ready_before_the_play_and_goes_with_it() {
+    if std::env::var_os(CASE).is_none() {
+        run_alone("the_background_is_ready_before_the_play_and_goes_with_it", "alone");
+        return;
+    }
+    look(Presentation::Lazer);
+    crate::settings::update_live(|s| (s.dim, s.blur) = (0.5, 0.0));
+    let held = |r: &mut Renderer| {
+        for _ in 0..16 { r.render(&Scene::new()).unwrap(); }
+        osu_render::gpu_memory()
+    };
+    let mut r = renderer();
+    let mut kit = kit(&mut r);
+    let none = held(&mut r);
+    let behind = |kit: &mut Kit, r: &mut Renderer| {
+        let mut app = app("argon");
+        load(&mut app, kit, r, WHOLE);
+        while app.background_rx.is_some() { app.warm_first_frame(kit, r) }
+        let now = held(r);
+        assert!(app.pf.background.is_some() && now.pictures > none.pictures && now.frame_buffers > none.frame_buffers);
+        app
+    };
+    behind(&mut kit, &mut r).abandon(&mut kit);
+    kit.loader_left(&mut r);
+    let left = held(&mut r);
+    assert_eq!((left.pictures, left.frame_buffers), (none.pictures, none.frame_buffers), "nothing stays when the loader is left");
+
+    let (mut old, mut play) = (behind(&mut kit, &mut r), app("argon"));
+    old.abandon_keeping_samples(&mut kit, &mut play);
+    play.attach(None, r, &mut kit).unwrap();
+    // (the loader's blur, without a loader)
+    let (background, r) = (play.pf.background.as_mut().expect("no second decode"), play.renderer.as_mut().unwrap());
+    background.begin(r, 15.0, 0.0, false);
+    let (mut last, started) = (held(r), Instant::now());
+    while started.elapsed() < Duration::from_millis(1200) {
+        play.frame();
+        let now = osu_render::gpu_memory();
+        assert!(now.pictures == last.pictures && now.frame_buffers <= last.frame_buffers, "{:?}: a frame made {now:?} from {last:?}", started.elapsed());
+        last = now;
+    }
+    assert_eq!(last.frame_buffers, none.frame_buffers, "the fade is over");
+    // a window resized in the fade: what was made ahead for its old size goes
+    let begin = |play: &mut App| play.pf.background.as_mut().unwrap().begin(play.renderer.as_mut().unwrap(), 15.0, 0.0, false);
+    begin(&mut play);
+    play.frame();
+    let reserved = |play: &App| play.pf.background.as_ref().unwrap().reserved;
+    assert_eq!(reserved(&play), Some((640, 360)));
+    play.renderer.as_mut().unwrap().resize(800, 450);
+    play.frame();
+    assert_eq!(reserved(&play), None);
+}
+
+/// The loader does not push a play whose picture is still being decoded, in fast mode either, and does once it is up or is known to be
+/// missing or broken.
+#[test]
+fn the_loader_waits_for_the_background_and_not_for_a_broken_one() {
+    if std::env::var_os(CASE).is_none() {
+        run_alone("the_loader_waits_for_the_background_and_not_for_a_broken_one", "alone");
+        return;
+    }
+    look(Presentation::Lazer);
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Arc::new(osu_library::Library::open(None, dir.path()).unwrap());
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = crate::screen_flow::StableMenu::new(Arc::clone(&lib));
+    let mut menu = crate::menu_screen::MenuApp::new(&lib, &mut list, args.mods, &args, None, None, None);
+    let mut kit = Kit::default();
+    menu.renderer = Some(renderer());
+    for (sent, shown) in [(Some(Some(vec![255; 1280 * 720 * 4])), true), (Some(None), false), (None, false)] {
+        let mut play = app("argon");
+        let (tx, rx) = std::sync::mpsc::channel();
+        play.background_rx = Some(rx);
+        // (both loaders are told by the same call; this one says whether it was)
+        menu.stable_loader = Some(crate::stable_main::StableLoader::new(Instant::now(), String::new(), true));
+        let mut ready = |play: &mut App| {
+            menu.load_behind_loader(&mut kit, Some(play));
+            menu.stable_loader.as_ref().unwrap().ready(Instant::now(), true)
+        };
+        for _ in 0..5 { assert!(!ready(&mut play), "still decoding") }
+        // `None`: the decoder ends without an answer
+        if let Some(px) = sent { tx.send(px).unwrap() }
+        drop(tx);
+        assert!(ready(&mut play), "the frame that has the answer");
+        assert_eq!(play.pf.background.is_some(), shown);
+    }
+}

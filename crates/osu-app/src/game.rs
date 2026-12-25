@@ -1681,11 +1681,11 @@ impl Game<'_, '_> {
                     if let Some(launch) = launch {
                         let picked = self.loader_pick.unwrap_or_else(Instant::now);
                         match self.prepare_play(launch, picked, true) {
-                            Ok(fresh) => {
+                            Ok(mut fresh) => {
                                 crate::say!("timing: play remade at the loader's push for its beatmap toggles");
                                 // the fresh play's map samples were loaded after the old one's: unloading the old play's
                                 // would unload them too, so the old play only stops (its samples go with the fresh play's)
-                                play.abandon_keeping_samples(&mut self.kit);
+                                play.abandon_keeping_samples(&mut self.kit, &mut fresh);
                                 play = fresh;
                             }
                             Err(e) => crate::diag_warn!("osu-app: the play could not be remade for the loader's beatmap toggles, keeping the prepared play: {e}"),
@@ -1817,10 +1817,7 @@ impl Game<'_, '_> {
                     p.apply_settings(&settings::current());
                 }
                 p.start_skin_ahead(&mut self.kit);
-                self.pending = Some(p);
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.player_loaded();
-                }
+                self.pending = Some(p); // (`load_behind_loader` tells the loader once its picture is up too)
                 crate::say!("timing: play loaded {:.1} ms after the pick ({:.1} ms of it on the window thread)", picked.elapsed().as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
             }
             Err(e) => {

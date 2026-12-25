@@ -250,3 +250,100 @@ fn a_settled_container_frees_its_scratch_buffers_and_draws_every_change_right() 
     }
     assert_eq!(osu_render::gpu_memory().frame_buffers, before, "a container nobody draws any more keeps none");
 }
+
+fn blurred_box(size: [f32; 2]) -> Scene {
+    let mut s = Scene::new();
+    let mut b = begin(12, [30.0, 30.0, size[0], size[1]]);
+    b.cached = true;
+    b.blur_sigma = [3.0; 2];
+    b.blur_radius = [kernel_size(3.0); 2];
+    s.buffered_begin(&b);
+    white_box(&mut s, 50.0, 45.0, 20.0, 20.0, [1.0, 0.5, 0.2, 1.0]);
+    s.buffered_end();
+    s
+}
+
+/// Buffers made ahead are made one a frame, the container draws the same with them as without and makes none itself, and what it
+/// leaves behind goes one a frame.
+#[test]
+fn buffers_made_ahead_are_used_and_let_go_one_a_frame() {
+    let sizes = [[70, 60], [90, 80]];
+    let [first, second] = sizes.map(|[w, h]| u64::from(w * h * 4));
+    let scenes = sizes.map(|s| blurred_box(s.map(|v| v as f32)));
+    let mut r = renderer_sized(W, H);
+    let none = osu_render::gpu_memory().frame_buffers;
+    let check = |r: &mut Renderer, scene: &Scene, steps: &[(u64, u64)]| for (n, (a, b)) in steps.iter().enumerate() {
+        r.render(scene).unwrap();
+        assert_eq!(osu_render::gpu_memory().frame_buffers - none, a * first + b * second, "step {n} of {steps:?}");
+    };
+    r.reserve_frame_buffers(12, &sizes);
+    check(&mut r, &Scene::new(), &[(1, 0), (2, 0), (3, 0), (3, 1)]);
+    // the same request again keeps them
+    r.reserve_frame_buffers(12, &sizes);
+    check(&mut r, &Scene::new(), &[(3, 2), (3, 3), (3, 3)]);
+    for (scene, steps) in scenes.iter().zip([&[(3, 3), (3, 3)][..], &[(2, 3), (1, 3), (0, 3), (0, 3)]]) {
+        check(&mut r, scene, steps);
+        let got = r.read_pixels().unwrap();
+        let mut fresh = renderer_sized(W, H);
+        fresh.render(scene).unwrap();
+        assert!(got == fresh.read_pixels().unwrap());
+    }
+    // not used after all
+    r.reserve_frame_buffers(12, &sizes[..1]);
+    check(&mut r, &scenes[1], &[(1, 3), (2, 3), (3, 3)]);
+    r.reserve_frame_buffers(12, &[]);
+    check(&mut r, &scenes[1], &[(2, 3), (1, 3), (0, 3)]);
+    // nine at once, as when a play is left behind the loader
+    r.reserve_frame_buffers(12, &[[70, 60], [90, 80], [90, 80]]);
+    for _ in 0..12 { r.render(&Scene::new()).unwrap(); }
+    r.reserve_frame_buffers(12, &[]);
+    check(&mut r, &Scene::new(), &[(2, 6), (1, 6), (0, 6), (0, 5), (0, 4), (0, 3), (0, 2), (0, 1), (0, 0)]);
+}
+
+/// Two containers let go in the same frame: one buffer of the six goes a frame.
+#[test]
+fn several_containers_buffers_go_one_a_frame() {
+    let mut r = renderer_sized(W, H);
+    let none = osu_render::gpu_memory().frame_buffers;
+    let mut s = Scene::new();
+    for id in [21, 22] {
+        s.buffered_begin(&osu_render::BufferedBegin { blur_sigma: [3.0; 2], blur_radius: [kernel_size(3.0); 2], ..begin(id, [30.0, 30.0, 70.0, 60.0]) });
+        white_box(&mut s, 50.0, 45.0, 20.0, 20.0, [1.0; 4]);
+        s.buffered_end();
+    }
+    r.render(&s).unwrap();
+    let held: Vec<_> = (0..12).map(|_| {
+        r.render(&Scene::new()).unwrap();
+        (osu_render::gpu_memory().frame_buffers - none) / (70 * 60 * 4)
+    }).collect();
+    assert_eq!(held, [6, 6, 6, 6, 5, 4, 3, 2, 1, 0, 0, 0]);
+}
+
+/// The buffers made ahead never hold more than 64 MB: a size waits until the ones before it are in use, and one that is too big by
+/// itself (4K's) is made when it is drawn.
+#[test]
+fn buffers_made_ahead_stay_under_their_limit() {
+    let mut r = renderer_sized(W, H);
+    let none = osu_render::gpu_memory().frame_buffers;
+    let three = |side: u64| 3 * 4 * side * side;
+    assert!(three(2048) + 4 * 2100 * 2100 > 64 << 20 && three(2400) > 64 << 20);
+    r.reserve_frame_buffers(12, &[[2400, 2400], [2048, 2048], [2100, 2100]]);
+    let mut held = |scene: &Scene| (0..9).map(|_| {
+        r.render(scene).unwrap();
+        osu_render::gpu_memory().frame_buffers - none
+    }).max().unwrap();
+    assert_eq!(held(&Scene::new()), three(2048));
+    assert_eq!(held(&blurred_box([2048.0; 2])), three(2048) + three(2100));
+}
+
+/// A container that changes size every frame retires more than one a frame can free: the backlog stays bounded.
+#[test]
+fn a_container_resized_every_frame_does_not_fill_the_memory() {
+    let mut r = renderer_sized(W, H);
+    let none = osu_render::gpu_memory().frame_buffers;
+    for n in 0..40 {
+        r.render(&blurred_box([1400.0 + n as f32, 1400.0])).unwrap();
+        let held = osu_render::gpu_memory().frame_buffers - none;
+        assert!(held <= (256 << 20) + 3 * 4 * 1440 * 1400, "frame {n}: {held}");
+    }
+}

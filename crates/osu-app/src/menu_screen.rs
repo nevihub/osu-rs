@@ -126,10 +126,10 @@ pub(crate) struct MenuApp<'r, 's> {
     /// The ticket of the loader on show.
     loader: Option<Loading>,
     /// The stable look's loading screen, while it shows (Presentation=Stable; lazer's loader is the flow's).
-    stable_loader: Option<crate::stable_main::StableLoader>,
+    pub(crate) stable_loader: Option<crate::stable_main::StableLoader>,
     args: &'r Args,
     window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    pub(crate) renderer: Option<Renderer>,
     scene: Scene,
     last: Instant,
     start: Instant,
@@ -745,7 +745,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-    /// The prepared play is loaded: the loader may push it.
+    /// The prepared play is loaded: the loader may push it. (Again changes nothing.)
     pub(crate) fn player_loaded(&mut self) {
         if let Some(run) = self.flow.loader.as_mut() {
             run.player_loaded();
@@ -761,7 +761,10 @@ impl<'r, 's> MenuApp<'r, 's> {
             let until = Instant::now() + Duration::from_millis(2);
             kit.prewarm_loader_atlas(host);
             kit.step_skin_ahead(host, Some(until));
-            if let Some(play) = play { play.warm_first_frame(kit, host) }
+            if let Some(play) = play {
+                play.warm_first_frame(kit, host);
+                if play.loaded_behind_loader() { self.player_loaded() }
+            }
         }
     }
 

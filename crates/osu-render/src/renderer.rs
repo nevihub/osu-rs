@@ -808,6 +808,13 @@ impl Renderer {
         }
     }
 
+    /// Makes the frame buffers container `id` will need at `sizes` ahead of time, one a frame, in the order it will reach them. The last
+    /// call counts: buffers made for another size or container and not used are freed (`&[]`: all of them).
+    pub fn reserve_frame_buffers(&mut self, id: u64, sizes: &[[u32; 2]]) {
+        self.ensure_ui();
+        self.fbs.as_mut().expect("made with the UI state").reserve(self.device.limits().max_texture_dimension_2d, id, sizes);
+    }
+
     /// Makes a picture of `width` x `height` pixels that is not in the UI atlas (a beatmap's background, the size of the file),
     /// holding `rgba` (straight RGBA, `width * height * 4` bytes), for [`UiTexture::Picture`](crate::UiTexture::Picture). `None`
     /// for a wrong buffer size or a size the device cannot make a texture of.
@@ -1719,6 +1726,8 @@ impl Renderer {
         // also without one in the frame: a play's background is blurred only until its blur has eased out
         if let Some(fbs) = &mut self.fbs {
             fbs.evict(self.builder.frame);
+            let (ui, device) = (self.ui_gpu.as_ref().expect("made with the frame buffers"), &self.device);
+            fbs.step(device, &|v| ui.view_group(device, v));
         }
 
         self.ensure_sets();

@@ -91,6 +91,10 @@ impl BlurAnimation {
         self.elapsed = (self.elapsed + dt_ms).min(BLUR_FADE_MS);
     }
 
+    pub fn settled(&self) -> bool {
+        self.elapsed >= BLUR_FADE_MS
+    }
+
     /// The sigma now.
     pub fn value(&self) -> f32 {
         let t = (self.elapsed / BLUR_FADE_MS).clamp(0.0, 1.0);
