@@ -37,7 +37,7 @@ fn set(title: &str) -> BeatmapSet {
         info: info.into(),
         source: Source::Lazer,
         osu_files: ["hash-a", "a difficulty's file: \u{8a9e}"].iter().collect(),
-        files: SetFiles::Lazer(LazerFiles::from_blob("a.osu\0hash-a\0audio.mp3\0hash-b\0".to_string())),
+        files: SetFiles::Lazer(LazerFiles::from_blob("a.osu\0hash-a\0audio.mp3\0hash-b\0")),
     }
 }
 
@@ -91,7 +91,8 @@ fn md5s_keep_the_cache_format() {
     for md5 in [Some(lower), Some("0123456789ABCDEF0123456789ABCDEF"), Some("md5-a"), Some(""), None] {
         let d = Difficulty { md5: md5.map(Into::into), ..diff("Hard") };
         let mut o = Out(Vec::new());
-        encode_diffs(&mut o, std::slice::from_ref(&d), &["hash-a"].iter().collect(), true);
+        let set = SongSet { difficulties: vec![d.clone()].into(), ..Default::default() };
+        encode_diffs(&mut o, &set, &["hash-a"].iter().collect(), true);
         let mut before = Out(Vec::new());
         before.u32(1);
         before.strs(&["Hard", "audio.mp3", ""]);
@@ -105,7 +106,7 @@ fn md5s_keep_the_cache_format() {
         assert_eq!(o.0, before.0, "{md5:?}");
         let (rows, files) = decode_diffs(&mut In::new(&o.0), true).unwrap();
         assert_eq!(*rows, [d]);
-        assert!(files.iter().eq(["hash-a"]));
+        assert_eq!(files, ["hash-a"]);
     }
 }
 
@@ -124,4 +125,32 @@ fn repeated_texts_are_shared_and_the_cache_stays_the_same_bytes() {
     assert!(same(&a.title, &b.title) && same(&a.creator, &b.creator) && same(&a.artist_unicode, &b.artist_unicode));
     assert!(same(&a.difficulties[1].name, &b.difficulties[1].name) && same(&a.difficulties[0].audio_file, &b.difficulties[1].audio_file));
     assert!(!same(&a.title, &back.sets[1].title));
+}
+
+/// A hash or a file name comes back as the text it was: a sha256 in lower case from 32 bytes, a name osu! gives from the set, any other
+/// as it was. The usual names and the last ones after them take no room.
+#[test]
+fn files_come_back_as_they_were_and_take_less_room() {
+    let sha = "0123456789abcdef".repeat(4);
+    let odd = [sha.to_uppercase(), sha[1..].into(), format!("{sha}0"), "g".repeat(64), String::new(), "\u{e9}".repeat(32)];
+    let blob: String = odd.iter().chain([&sha]).map(|h| format!("a file \u{8a9e}\0{h}\0")).collect();
+    assert_eq!(LazerFiles::from_blob(&blob).blob(), blob);
+    assert_eq!(LazerFiles::from_blob("").blob(), "");
+
+    let mut info = SongSet { artist: "A/B".into(), title: "What? \u{8a9e}".into(), creator: "Me".into(), ..Default::default() };
+    info.difficulties = [diff("*Hard*"), diff("Easy"), diff("Easy"), diff("")].into();
+    let usual = ["AB - What \u{8a9e} (Me) [Hard].osu", "AB - What \u{8a9e} (Me) [Easy].osu", "AB - What \u{8a9e} (Me) [Easy].osu", "AB - What \u{8a9e} (Me) [].osu"];
+    let back = |names: [&str; 4]| {
+        let files = OsuFiles::of(&info, names);
+        assert_eq!([0, 1, 2, 3].map(|n| files.get(&info, n).unwrap()), names);
+        assert_eq!(files.get(&info, 4), None);
+        files
+    };
+    assert_eq!(back(usual).0.len(), 4, "a byte for each cut name");
+    assert_eq!(back([usual[0], "A/B - What? \u{8a9e} (Me) [Easy].osu", "A/B - What? \u{8a9e} (Me) [Easy].osu", "A/B - What? \u{8a9e} (Me) [].osu"]).0.len(), 1);
+    // nearly the usual name: what is cut off, in another case, longer, or with a character it cannot have (a Linux folder)
+    for odd in ["A/B - What? \u{8a9e} (Me) [*Hard*].osu", "ab - What \u{8a9e} (Me) [Hard].osu", "AB - What \u{8a9e} (Me) [Hard].osu.osu", "AB - What \u{8a9e} (Me) [Hard]", "", &sha] {
+        back([odd, usual[1], usual[2], usual[3]]);
+        back([usual[0], odd, usual[2], odd]);
+    }
 }

@@ -49,8 +49,9 @@ impl FolderRec {
         let refused: Vec<usize> = (0..rows.len()).filter(|&i| !keep(&rows[i])).collect();
         if !refused.is_empty() {
             let kept = |i: &usize| !refused.contains(i);
-            self.osu_files = self.osu_files.iter().enumerate().filter(|(i, _)| kept(i)).map(|(_, f)| f).collect();
+            let files: Vec<_> = (0..rows.len()).filter(kept).filter_map(|i| self.osu_files.get(&self.info, i)).collect();
             self.info.difficulties = rows.iter().enumerate().filter(|(i, _)| kept(i)).map(|(_, d)| d.clone()).collect();
+            self.osu_files = OsuFiles::of(&self.info, files);
         }
     }
 }
@@ -141,7 +142,7 @@ fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: Vec<OsuSta
         kept.push(&stamp.name);
     }
     rec.info.difficulties = rows.into();
-    rec.osu_files = kept.into_iter().collect();
+    rec.osu_files = OsuFiles::of(&rec.info, kept);
     rec.osu_stamps = files;
     rec
 }
@@ -318,7 +319,7 @@ pub(crate) fn to_set(root: u16, r: FolderRec) -> Option<BeatmapSet> {
 pub(crate) fn encode_info(o: &mut Out, s: &SongSet, files: &OsuFiles) {
     o.strs(&[&s.title, &s.title_unicode, &s.artist, &s.artist_unicode, &s.creator, &s.tags, &s.song_source]);
     o.opt(s.online_id, Out::u64);
-    encode_diffs(o, &s.difficulties, files, false);
+    encode_diffs(o, s, files, false);
 }
 
 fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
@@ -359,7 +360,7 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
             [title, Text::default(), artist, Text::default(), creator, tags, source]
         } else { i.strs()? };
         let online_id = i.opt(|i| i.u64())?;
-        let (difficulties, osu_files) = decode_diffs(i, false)?;
+        let (difficulties, files) = decode_diffs(i, false)?;
         // One loop for both paths: without stamps the name bytes are consumed without validating or allocating.
         let ns = i.count(20)?;
         let mut osu_stamps = Vec::with_capacity(if with_stamps { ns } else { 0 });
@@ -371,7 +372,8 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
                 osu_stamps.push(OsuStamp { name: std::str::from_utf8(name).ok()?.to_owned(), len, mtime_ns });
             }
         }
-        Some(FolderRec { name, mtime_ns, osu_stamps, info: SongSet { title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, difficulties, ..Default::default() }, osu_files })
+        let info = SongSet { title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, difficulties, ..Default::default() };
+        Some(FolderRec { name, mtime_ns, osu_stamps, osu_files: OsuFiles::of(&info, files), info })
     })?;
     (i.at == i.b.len()).then_some(recs)
 }

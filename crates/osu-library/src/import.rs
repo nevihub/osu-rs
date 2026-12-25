@@ -440,8 +440,9 @@ fn decode_imported(b: &[u8], songs_dir: &Path) -> Option<Vec<ImportedRec>> {
         let stamps = many(i, 20, |i| Some((i.str()?, i.u64()?, i.u64()?)))?;
         let [title, title_unicode, artist, artist_unicode, creator, tags, song_source] = i.strs()?;
         let online_id = i.opt(|i| i.u64())?;
-        let (difficulties, osu_files) = decode_diffs(i, false)?;
+        let (difficulties, files) = decode_diffs(i, false)?;
         let info = SongSet { title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, difficulties, ..Default::default() };
+        let osu_files = OsuFiles::of(&info, files);
         Some(ImportedRec { dir_name, names, stamps, info: info.into(), osu_files })
     })?;
     (i.at == i.b.len()).then_some(recs)
@@ -527,7 +528,7 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
         return Ok(None);
     }
     info.difficulties = rows.into();
-    let osu_files = kept.into_iter().collect();
+    let osu_files = OsuFiles::of(&info, kept);
     Ok(Some(BeatmapSet { info: info.into(), source: Source::Imported, files: SetFiles::Dir(Box::new(crate::DirFiles { dir: dir.to_path_buf(), names })), osu_files }))
 }
 

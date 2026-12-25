@@ -84,24 +84,59 @@ impl std::ops::Deref for BeatmapSet {
     }
 }
 
-/// The `.osu` file of each difficulty of a set in one allocation, as (u32 length, bytes): they are only looked at when a map is read.
-/// Lazer: the sha256 of the file. Imported and stable: its name inside the set folder.
+/// The `.osu` file of each difficulty of a set in one allocation ([`cache::Out::file`]): they are only looked at when a map is read.
+/// Lazer: the sha256 of the file. Imported and stable: its name inside the set folder, as a `0` when it is the [`usual_name`] and as a
+/// [`CUT`] when it is that without what a Windows file name cannot have (95 % of a real library). Nothing is kept for the last `0`s.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct OsuFiles(Box<[u8]>);
 
+const CUT: u8 = 3;
+
 impl<S: AsRef<str>> FromIterator<S> for OsuFiles {
-    fn from_iter<I: IntoIterator<Item = S>>(names: I) -> Self {
+    fn from_iter<I: IntoIterator<Item = S>>(files: I) -> Self {
         let mut block = cache::Out(Vec::new());
-        names.into_iter().for_each(|n| block.str(n.as_ref()));
+        files.into_iter().for_each(|f| block.file(f.as_ref()));
         Self(block.0.into())
     }
 }
 
 impl OsuFiles {
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
-        let mut block = cache::In::new(&self.0);
-        std::iter::from_fn(move || block.text())
+    /// `names`: one for each difficulty of `set`.
+    pub(crate) fn of<S: AsRef<str>>(set: &SongSet, names: impl IntoIterator<Item = S>) -> Self {
+        fn made_of<'a>(name: &str, mut parts: impl Iterator<Item = &'a str>) -> bool {
+            parts.try_fold(name, |rest, part| rest.strip_prefix(part)) == Some("")
+        }
+        let (mut block, mut end) = (cache::Out(Vec::new()), 0);
+        for (d, name) in set.difficulties.iter().zip(names) {
+            let (parts, name) = (usual_name(set, d), name.as_ref());
+            if made_of(name, parts.into_iter()) {
+                block.u8(0);
+                continue;
+            }
+            if made_of(name, parts.iter().flat_map(|part| part.split(cut))) { block.u8(CUT) } else { block.file(name) }
+            end = block.0.len();
+        }
+        block.0.truncate(end);
+        Self(block.0.into())
     }
+
+    /// The file of difficulty `index` of `set`, the set these were made for.
+    pub(crate) fn get(&self, set: &SongSet, index: usize) -> Option<String> {
+        let (d, mut block) = (set.difficulties.get(index)?, cache::In::new(&self.0));
+        (0..index).for_each(|_| drop(block.file()));
+        let is_cut = self.0.get(block.at) == Some(&CUT);
+        Some(block.file().unwrap_or_else(|| usual_name(set, d).iter().flat_map(|part| part.split(|c| is_cut && cut(c))).collect()))
+    }
+}
+
+/// The parts of the file name osu! gives a map.
+fn usual_name<'a>(set: &'a SongSet, d: &'a Difficulty) -> [&'a str; 8] {
+    [&set.artist, " - ", &set.title, " (", &set.creator, ") [", &d.name, "].osu"]
+}
+
+/// What a Windows file name cannot have.
+fn cut(c: char) -> bool {
+    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
 }
 
 /// An original-language title/artist for storage on a set: empty when it is absent or the same text as the
@@ -127,23 +162,29 @@ pub(crate) enum SetFiles {
     Folder { root: u16, name: Box<str> },
 }
 
-/// The (file name, sha256) pairs of a lazer set in one allocation: `name\0hash\0name\0hash\0`. A set has a dozen
+/// The (file name, sha256) pairs of a lazer set in one allocation ([`cache::Out::str`], [`cache::Out::file`]). A set has a dozen
 /// files and they are only looked at when one is read, so they are not worth a string each.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct LazerFiles(Box<str>);
+pub(crate) struct LazerFiles(Box<[u8]>);
 
 impl LazerFiles {
-    pub(crate) fn from_blob(blob: String) -> Self {
-        Self(blob.into_boxed_str())
+    /// `blob`: `name\0hash\0name\0hash\0`, as the cache file has it.
+    pub(crate) fn from_blob(blob: &str) -> Self {
+        let (mut parts, mut block) = (blob.split_terminator('\0'), cache::Out(Vec::with_capacity(blob.len())));
+        while let (Some(name), Some(hash)) = (parts.next(), parts.next()) {
+            block.str(name);
+            block.file(hash);
+        }
+        Self(block.0.as_slice().into())
     }
 
-    pub(crate) fn blob(&self) -> &str {
-        &self.0
+    pub(crate) fn blob(&self) -> String {
+        self.iter().flat_map(|(name, hash)| [name, "\0", &hash, "\0"].map(str::to_owned)).collect()
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        let mut parts = self.0.split_terminator('\0');
-        std::iter::from_fn(move || Some((parts.next()?, parts.next()?)))
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, String)> {
+        let mut block = cache::In::new(&self.0);
+        std::iter::from_fn(move || Some((block.text()?, block.file()?)))
     }
 }
 
@@ -500,7 +541,7 @@ impl Library {
         set.difficulties.first()?;
         if let SetFiles::Lazer(map) = &set.files {
             let root = self.lazer_root.as_ref()?;
-            if !map.iter().all(|(_, h)| lazer::hash_path(root, h).is_ok_and(|p| p.is_file())) {
+            if !map.iter().all(|(_, h)| lazer::hash_path(root, &h).is_ok_and(|p| p.is_file())) {
                 return None;
             }
         }
@@ -554,20 +595,16 @@ impl Library {
     /// The backing file, for callers that also need to inspect its metadata.
     pub fn osu_path(&self, d: DifficultyRef) -> Result<PathBuf, LibraryError> {
         let (set, _) = self.difficulty(d).ok_or(LibraryError::BadId)?;
-        self.osu_file(set, set.osu_files.iter().nth(d.index).ok_or(LibraryError::BadId)?)
+        let file = set.osu_files.get(set, d.index).ok_or(LibraryError::BadId)?;
+        match &set.files {
+            SetFiles::Lazer(_) => lazer::hash_path(self.lazer_root.as_deref().ok_or(LibraryError::BadId)?, &file),
+            SetFiles::Dir(d) => Ok(d.dir.join(file)),
+            SetFiles::Folder { root, name } => Ok(self.stable_dir(*root, name)?.join(file)),
+        }
     }
 
     fn stable_dir(&self, root: u16, name: &str) -> Result<PathBuf, LibraryError> {
         Ok(self.stable_roots.get(usize::from(root)).ok_or(LibraryError::BadId)?.join(name))
-    }
-
-    /// Where `file`, one of the set's [`OsuFiles`], is.
-    pub(crate) fn osu_file(&self, set: &BeatmapSet, file: &str) -> Result<PathBuf, LibraryError> {
-        match &set.files {
-            SetFiles::Lazer(_) => lazer::hash_path(self.lazer_root.as_deref().ok_or(LibraryError::BadId)?, file),
-            SetFiles::Dir(d) => Ok(d.dir.join(file)),
-            SetFiles::Folder { root, name } => Ok(self.stable_dir(*root, name)?.join(file)),
-        }
     }
 
     /// A file of the set (audio, background, hit sounds). `name` is matched without case and
@@ -584,7 +621,7 @@ impl Library {
                     .or_else(|| map.iter().find(|(k, _)| norm_name(k) == want))
                     .map(|(_, v)| v)
                     .ok_or_else(missing)?;
-                self.read_lazer_hash(hash)
+                self.read_lazer_hash(&hash)
             }
             SetFiles::Folder { root, name: folder } => read_in_folder(&self.stable_dir(*root, folder)?, name),
             SetFiles::Dir(d) => {

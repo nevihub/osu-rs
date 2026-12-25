@@ -774,7 +774,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 user_tags,
                 difficulties: diffs.into(),
             };
-            let set = BeatmapSet { info: info.into(), source: Source::Lazer, files: SetFiles::Lazer(LazerFiles::from_blob(blob)), osu_files: hashes.iter().collect() };
+            let set = BeatmapSet { info: info.into(), source: Source::Lazer, files: SetFiles::Lazer(LazerFiles::from_blob(&blob)), osu_files: hashes.iter().collect() };
             // lazer: `usableBeatmapSets` is `!DeletePending && !Protected`: the intro's sets are kept apart, found by their hash
             let protected = match s_protected {
                 Some(c) => sets_t.cell(li, c)?.get(row)? != 0,

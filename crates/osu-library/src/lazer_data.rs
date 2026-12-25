@@ -880,11 +880,11 @@ mod tests {
         };
         let loaded = load(&data).expect("the Rust reader loads client.realm");
         let (mut checked, mut bad) = (0usize, Vec::new());
-        for (i, (d, file)) in loaded.sets.iter().flat_map(|s| s.difficulties.iter().zip(s.osu_files.iter())).enumerate() {
+        for (i, (d, file)) in loaded.sets.iter().flat_map(|s| s.difficulties.iter().enumerate().filter_map(|(n, d)| Some((d, s.osu_files.get(s, n)?)))).enumerate() {
             if i % 4 != 0 {
                 continue;
             }
-            let path = crate::lazer::hash_path(&loaded.root, file).expect("hash path");
+            let path = crate::lazer::hash_path(&loaded.root, &file).expect("hash path");
             let h = crate::osu_header::parse(&std::fs::read(&path).expect("the .osu file"));
             checked += 1;
             let (a, b) = ([h.approach_rate, h.circle_size, h.overall_difficulty, h.drain_rate], [d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate]);

@@ -198,7 +198,7 @@ impl Drop for StarWorker {
 fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
     let mut jobs = Vec::new();
     for (si, set) in lib.sets.iter().enumerate() {
-        for (di, (d, file)) in set.difficulties.iter().zip(set.osu_files.iter()).enumerate() {
+        for (di, d) in set.difficulties.iter().enumerate() {
             // lazer's own rating is final; any other rating came from the cache, maybe from an older calculator
             if d.star_rating.is_some() && matches!(set.files, SetFiles::Lazer(_)) {
                 continue;
@@ -208,8 +208,9 @@ fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
             if known.contains_key(&key) {
                 continue;
             }
-            let Ok(path) = lib.osu_file(set, file) else { continue };
-            jobs.push(Job { at: DifficultyRef { set: crate::SetId(si), index: di }, md5: md5.to_string(), key, path });
+            let at = DifficultyRef { set: crate::SetId(si), index: di };
+            let Ok(path) = lib.osu_path(at) else { continue };
+            jobs.push(Job { at, md5: md5.to_string(), key, path });
         }
     }
     jobs

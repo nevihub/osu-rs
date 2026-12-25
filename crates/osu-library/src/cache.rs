@@ -126,6 +126,17 @@ impl Out {
             write(self, value);
         }
     }
+    /// A file for memory, not for a cache file: 32 bytes for a sha256 in lower case, else the text.
+    pub(crate) fn file(&mut self, file: &str) {
+        if file.len() == 64 && file.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            let digit = |b: u8| (b & 15) + 9 * (b >> 6);
+            self.u8(1);
+            self.0.extend(file.as_bytes().as_chunks().0.iter().map(|&[h, l]| digit(h) << 4 | digit(l)));
+        } else {
+            self.u8(2);
+            self.str(file);
+        }
+    }
     /// Appends the checksum and end marker every cache file ends with.
     pub(crate) fn finish(self, end: u64) -> Vec<u8> {
         let mut o = self;
@@ -140,10 +151,10 @@ impl Out {
 /// The lazer cache (`full`) also keeps the
 /// star rating and last-played time; the stable and imported caches never have them, so they store neither and
 /// those read back as `None`. The field order is each cache's existing wire format: do not reorder.
-pub(crate) fn encode_diffs(o: &mut Out, rows: &[Difficulty], files: &OsuFiles, full: bool) {
-    o.u32(rows.len() as u32);
-    for (d, file) in rows.iter().zip(files.iter()) {
-        encode_diff(o, d, file, full);
+pub(crate) fn encode_diffs(o: &mut Out, set: &SongSet, files: &OsuFiles, full: bool) {
+    o.u32(set.difficulties.len() as u32);
+    for (n, d) in set.difficulties.iter().enumerate() {
+        encode_diff(o, d, &files.get(set, n).expect("a file for each difficulty"), full);
     }
 }
 
@@ -168,17 +179,16 @@ fn encode_diff(o: &mut Out, d: &Difficulty, file: &str, full: bool) {
     o.str(file);
 }
 
-/// What [`encode_diffs`] wrote. The difficulties mostly name one song and one background: those share their text.
-pub(crate) fn decode_diffs(i: &mut In<'_>, full: bool) -> Option<(Arc<[Difficulty]>, OsuFiles)> {
+/// What [`encode_diffs`] wrote, the files for [`OsuFiles::of`]. The difficulties mostly name one song and one background: those share their text.
+pub(crate) fn decode_diffs<'a>(i: &mut In<'a>, full: bool) -> Option<(Arc<[Difficulty]>, Vec<&'a str>)> {
     let (mut audio, mut background) = (Text::default(), Text::default());
-    // (room for most sets, then kept at its exact size: a big library decodes tens of thousands of these)
-    let mut files = Out(Vec::with_capacity(1024));
+    let mut files = Vec::with_capacity(16);
     let rows = many(i, 30, |i| {
         let row = decode_diff(i, full, &mut audio, &mut background)?;
-        files.str(i.text()?);
+        files.push(i.text()?);
         Some(row)
     })?;
-    Some((rows.into(), OsuFiles(files.0.as_slice().into())))
+    Some((rows.into(), files))
 }
 
 fn decode_diff(i: &mut In<'_>, full: bool, audio: &mut Text, background: &mut Text) -> Option<Difficulty> {
@@ -217,8 +227,8 @@ fn encode_set(o: &mut Out, s: &BeatmapSet) -> Option<()> {
         o.str(t);
     }
     let SetFiles::Lazer(files) = &s.files else { return None };
-    o.str(files.blob());
-    encode_diffs(o, &s.difficulties, &s.osu_files, true);
+    o.str(&files.blob());
+    encode_diffs(o, s, &s.osu_files, true);
     Some(())
 }
 
@@ -336,6 +346,14 @@ impl<'a> In<'a> {
         let n = self.u32()? as usize;
         Some(std::str::from_utf8(self.take(n)?).ok()?.to_owned())
     }
+    /// What [`Out::file`] wrote; `None` at the end and for any other byte, which is passed.
+    pub(crate) fn file(&mut self) -> Option<String> {
+        match self.u8()? {
+            1 => Some(self.take(32)?.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| char::from(b"0123456789abcdef"[usize::from(n)])).collect()),
+            2 => self.str(),
+            _ => None,
+        }
+    }
     pub(crate) fn text<T: From<&'a str>>(&mut self) -> Option<T> {
         let n = self.u32()? as usize;
         Some(std::str::from_utf8(self.take(n)?).ok()?.into())
@@ -388,7 +406,7 @@ impl<'a> In<'a> {
 }
 
 /// A counted run of items (each at least `min` bytes): the count, the reserve and the decode loop caches share.
-pub(crate) fn many<T>(i: &mut In<'_>, min: usize, mut f: impl FnMut(&mut In<'_>) -> Option<T>) -> Option<Vec<T>> {
+pub(crate) fn many<'a, T>(i: &mut In<'a>, min: usize, mut f: impl FnMut(&mut In<'a>) -> Option<T>) -> Option<Vec<T>> {
     let n = i.count(min)?;
     let mut v = Vec::with_capacity(n);
     for _ in 0..n {
@@ -403,13 +421,14 @@ fn decode_set(i: &mut In<'_>) -> Option<BeatmapSet> {
     let date_added_ms = i.opt(|i| i.i64())?;
     let [tags, song_source] = i.strs()?;
     let user_tags = many(i, 4, |i| i.str())?;
-    let blob = i.str()?;
+    let blob: &str = i.text()?;
     // `name\0hash\0` pairs: an even number of NULs, and the blob ends with one.
     if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
         return None;
     }
-    let (difficulties, osu_files) = decode_diffs(i, true)?;
+    let (difficulties, files) = decode_diffs(i, true)?;
     let info = SongSet { title, title_unicode, artist, artist_unicode, creator, online_id, date_added_ms, tags, song_source, user_tags, difficulties };
+    let osu_files = OsuFiles::of(&info, files);
     Some(BeatmapSet { info: info.into(), source: Source::Lazer, files: SetFiles::Lazer(LazerFiles::from_blob(blob)), osu_files })
 }
 

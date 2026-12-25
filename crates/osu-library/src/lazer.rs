@@ -101,7 +101,7 @@ fn pairs<'de, D: Deserializer<'de>>(d: D) -> Result<LazerFiles, D::Error> {
                 blob.push_str(&v);
                 blob.push('\0');
             }
-            Ok(LazerFiles::from_blob(blob))
+            Ok(LazerFiles::from_blob(&blob))
         }
     }
     d.deserialize_map(V)
