@@ -18,6 +18,6 @@ For playfield, HUD, renderer, fonts, audio or `osu-app` changes, use the merge c
 
 ## Orchestrator: bloat watch
 
-At every merge, inspect the `bash tools/check/bloat-budget.sh` result for exe size, dependencies (total, duplicated, unused through `cargo machete`), source files over 2,500 lines, our own non-ported lines per crate, and `shortcut:` notes, against `tools/check/bloat-budgets.json`. When a measure goes over, read the diff that caused it for what can be deleted, merged or moved without changing behaviour. A file past 2,500 lines also gets the `improve-codebase-architecture` review offered to the user. Raise a budget only with a reason in the commit message.
+At every merge, inspect the `bash tools/check/bloat-budget.sh` result for exe size, dependencies (total, duplicated, unused through `cargo machete`), source files over 2,500 lines, and `shortcut:` notes, against `tools/check/bloat-budgets.json`. Per-crate line counts (`own_lines.*`, `stable_lines.*`) are informational only (user decision 2026-12-25). A file past 2,500 lines also gets the `improve-codebase-architecture` review offered to the user. Raise a budget only with a reason in the commit message.
 
 For Stable-only drawing files, put `// stable: <captures it matches>` under the module doc. The bloat check then counts them in `stable_lines.<crate>`, not `own_lines`.

@@ -14,11 +14,8 @@ Measures (each exits 1 when over its budget):
                        is not the Windows target: budgeted only when a budget key is set for it, otherwise informational
   unused_deps          dependencies no code uses (cargo machete; skipped with a note when it is not installed)
   big_files            source files over 2,500 lines
-  own_lines.<crate>    our own lines per crate, counted per block (see classify_counts): lines from a `// lazer:` marker
-                       to the end of the item it marks are ported and not budgeted; every other line is own
-  stable_lines.<crate> lines of each crate's src files that carry a `// stable:` marker and no `// lazer:` one: the stable
-                       look, matched to the owner's captures because stable has no source to port; budgeted apart so
-                       the stable look's growth does not eat the budget of our own lazer-side code
+  own_lines.<crate>    informational only, never budgeted (user decision 2026-12-25): our own lines per crate
+  stable_lines.<crate> informational only, never budgeted (user decision 2026-12-25): stable-look lines per crate
   hidden_lazer_doc_lines.<crate>  informational only, never budgeted: lines of each crate's files whose module doc
                        starts with `//! lazer:` (counted wholly as ported by classify_counts) that no explicit
                        `// lazer:` marker's item covers -- how much our own code the whole-file rule hides
@@ -419,8 +416,8 @@ def main():
     bad = 0
     print(f"{'measure':28} {'now':>10} {'budget':>10}  verdict")
     for k in sorted(set(budgets) | set(vals)):
-        if k.startswith("hidden_lazer_doc_lines."):
-            continue  # informational only (see hidden_lazer_doc_lines): printed below, never budgeted
+        if k.startswith(("hidden_lazer_doc_lines.", "own_lines.", "stable_lines.")):
+            continue  # informational only, never budgeted
         v, b = vals.get(k), budgets.get(k)
         verdict, failed = measure_verdict(k, v, b, is_windows=os.name == "nt", is_windows_target_host=is_windows_target_host)
         bad += failed
