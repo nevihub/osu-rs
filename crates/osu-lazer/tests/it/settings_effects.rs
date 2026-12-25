@@ -260,26 +260,46 @@ fn animated_ripple_starts_on_the_click_even_after_a_long_idle() {
     }
 }
 
+/// lazer: FollowPointConnection.scheduleRefresh sets `AnimationStartTime` to each point's own fade-in time. Ten 100 ms frames; the points of
+/// a connection fade in at 250, 283.3, 316.7 and 350 ms (+200 for the second connection, +3000 for the third).
 #[test]
-fn animated_follow_points_keep_their_frame_while_pooled() {
+fn animated_follow_points_start_at_their_own_fade_in() {
     use osu_lazer::{legacy::Frames, playfield::follow_points::FollowPointRenderer};
     use osu_ui::{Texture, Tree};
-    let map = osu_core::load_playable(b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,600,4,2,0,100,1,0\n[HitObjects]\n100,100,1000,1,0\n196,100,1200,1,0\n100,100,4000,5,0\n196,100,4200,1,0\n", &osu_core::Mods::none()).unwrap();
+    let map = osu_core::load_playable(b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,600,4,2,0,100,1,0\n[HitObjects]\n100,100,1000,1,0\n292,100,1200,1,0\n292,292,1400,1,0\n100,100,4000,5,0\n292,100,4200,1,0\n", &osu_core::Mods::none()).unwrap();
     let mut tree = Tree::new();
     let root = tree.root();
-    let frames: Vec<_> = (1..=2).map(|w| Texture::from_rgba("follow", "test", vec![255; 4 * w as usize], w, 1, 1.0).unwrap()).collect();
-    let mut points = FollowPointRenderer::new(&mut tree, root, &map.objects, frames[0].clone(), false, Some(Frames { frames, frame_length_ms: 50.0 }));
-    let width = |tree: &Tree| {
-        let conn = *tree.node(root).children.last().unwrap();
-        let point = tree.node(conn).children[0];
-        let skin = tree.node(point).children[0];
-        tree.node(tree.node(skin).children[0]).size.x
-    };
-    points.update(&mut tree, &map.objects, 500.0);
-    assert_eq!(width(&tree), 1.0);
-    points.update(&mut tree, &map.objects, 550.0);
-    assert_eq!(width(&tree), 2.0);
-    points.update(&mut tree, &map.objects, 2000.0);
-    points.update(&mut tree, &map.objects, 3500.0);
-    assert_eq!(width(&tree), 2.0);
+    // frame `i` is `i + 1` px wide, so the animation's width tells which frame is shown
+    let frames: Vec<_> = (1..=10).map(|w| Texture::from_rgba("follow", "test", vec![255; 4 * w as usize], w, 1, 1.0).unwrap()).collect();
+    let mut points = FollowPointRenderer::new(&mut tree, root, &map.objects, frames[0].clone(), false, Some(Frames { frames, frame_length_ms: 100.0 }));
+    let steps: [(f64, &[[usize; 4]]); 11] = [
+        (250.0, &[[0, 0, 0, 0]]),
+        // the last point has not faded in yet: a negative position stays on the first frame, it does not wrap to the end of the loop
+        (340.0, &[[0, 0, 0, 0]]),
+        (360.0, &[[1, 0, 0, 0]]),
+        (400.0, &[[1, 1, 0, 0]]),
+        // the second connection appears late, 210 ms after its first fade-in
+        (660.0, &[[4, 3, 3, 3], [2, 1, 1, 1]]),
+        (1240.0, &[[9, 9, 9, 8], [7, 7, 7, 6]]),
+        // the first point loops
+        (1260.0, &[[0, 9, 9, 9], [8, 7, 7, 7]]),
+        // every point has gone back to the pool; the next connection does not carry on from where they stopped
+        (2000.0, &[]),
+        (3250.0, &[[0, 0, 0, 0]]),
+        (3660.0, &[[4, 3, 3, 3]]),
+        // a seek back shows what the first pass did
+        (660.0, &[[4, 3, 3, 3], [2, 1, 1, 1]]),
+    ];
+    for (t, want) in steps {
+        points.update(&mut tree, &map.objects, t);
+        // the first two children are the pools
+        let shown: Vec<Vec<usize>> = tree.node(root).children[2..]
+            .iter()
+            .map(|&conn| {
+                let points = &tree.node(conn).children;
+                points.iter().map(|&p| tree.node(tree.node(tree.node(p).children[0]).children[0]).size.x as usize - 1).collect()
+            })
+            .collect();
+        assert_eq!(shown, want, "frames at {t} ms");
+    }
 }

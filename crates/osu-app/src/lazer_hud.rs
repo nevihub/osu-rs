@@ -186,7 +186,7 @@ impl StackSource {
         } else {
             match self.stack.layer(layer).config().animation_framerate().filter(|r| *r > 0) {
                 Some(rate) => (1000.0f32 / rate as f32) as f64,
-                None => 1000.0 / frames.len() as f64,
+                None => (1000.0f32 / frames.len() as f32) as f64,
             }
         };
         Some(SkinAnimation { frames, frame_length_ms })
@@ -1403,7 +1403,7 @@ mod tests {
         assert!(src.animated_in(0, "followpoint", "-"));
         let frames = src.frames_in(0, "followpoint", "-").expect("frames");
         assert_eq!(frames.frames.len(), 3);
-        assert_eq!(frames.frame_length_ms, 1000.0 / 3.0);
+        assert_eq!(frames.frame_length_ms, f64::from(1000.0f32 / 3.0), "lazer divides `1000f` by the frame count");
         let frames_again = src.animation_in(0, "followpoint").expect("frames again");
         for (a, b) in frames.frames.iter().zip(&frames_again.frames) {
             assert!(Arc::ptr_eq(&a.rgba, &b.rgba), "a frame decoded again");

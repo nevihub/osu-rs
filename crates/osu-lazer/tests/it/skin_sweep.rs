@@ -292,11 +292,11 @@ impl SweepSource {
             1000.0 / 60.0
         } else if layer == 0 {
             match self.framerate.filter(|r| *r > 0) {
-                Some(rate) => 1000.0 / rate as f64,
-                None => 1000.0 / n as f64,
+                Some(rate) => f64::from(1000.0f32 / rate as f32),
+                None => f64::from(1000.0f32 / n as f32),
             }
         } else {
-            1000.0 / n as f64
+            f64::from(1000.0f32 / n as f32)
         };
         anim
     }

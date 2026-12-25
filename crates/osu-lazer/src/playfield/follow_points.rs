@@ -63,9 +63,6 @@ pub struct FollowPointRenderer {
     future_next: usize,
     /// the alive entries in the order they became alive (`LifetimeEntryManager.activeEntries`)
     active: Vec<usize>,
-    // lazer: FollowPointRenderer.pointPool and AnimationClockComposite.Clock. Save playback
-    // positions in return order, without keeping the retired drawable trees alive.
-    phases: Vec<f64>,
     last_time: f64,
 }
 
@@ -91,7 +88,7 @@ impl FollowPointRenderer {
         }
         let mut future: Vec<usize> = (0..entries.len()).collect();
         future.sort_by(|&a, &b| entries[a].life_start.total_cmp(&entries[b].life_start).then(a.cmp(&b)));
-        FollowPointRenderer { root, chevron, triangles, legacy, entries, future, future_next: 0, active: Vec::new(), phases: Vec::new(), last_time: f64::MIN }
+        FollowPointRenderer { root, chevron, triangles, legacy, entries, future, future_next: 0, active: Vec::new(), last_time: f64::MIN }
     }
 
     /// `CheckChildrenLife` at `time` (`Time.Current` of the playfield's clock): entries that have become alive get a connection
@@ -100,7 +97,6 @@ impl FollowPointRenderer {
         if time < self.last_time {
             self.rewind(tree);
         }
-        let previous = self.last_time;
         self.last_time = time;
         // newly alive entries as time increases
         while let Some(&i) = self.future.get(self.future_next) {
@@ -111,7 +107,7 @@ impl FollowPointRenderer {
             self.future_next += 1;
             self.entries[i].state = state;
             if state == State::Current {
-                let conn = self.build_connection(tree, objects, i, time);
+                let conn = self.build_connection(tree, objects, i);
                 self.entries[i].connection = Some(conn);
                 self.entries[i].born_time = time;
                 self.active.push(i);
@@ -127,9 +123,7 @@ impl FollowPointRenderer {
                     tree.remove(conn);
                 }
                 self.entries[i].circulars.clear();
-                for anim in self.entries[i].anims.drain(..) {
-                    if self.phases.len() < 1000 { self.phases.push(anim.playback_at(previous)); }
-                }
+                self.entries[i].anims.clear();
                 self.active.remove(k);
             } else {
                 k += 1;
@@ -158,7 +152,6 @@ impl FollowPointRenderer {
             e.born_time = f64::MIN;
         }
         self.active.clear();
-        self.phases.clear();
         self.future = (0..self.entries.len()).collect();
         let entries = &self.entries;
         self.future.sort_by(|&a, &b| entries[a].life_start.total_cmp(&entries[b].life_start).then(a.cmp(&b)));
@@ -167,7 +160,7 @@ impl FollowPointRenderer {
 
     /// lazer: FollowPointConnection.scheduleRefresh, run in the connection's first update (the scheduler runs before the children's
     /// update of the same frame, so the points exist, with their transforms, when this frame's transforms are applied).
-    fn build_connection(&mut self, tree: &mut Tree, objects: &[HitObject], entry: usize, time: f64) -> NodeId {
+    fn build_connection(&mut self, tree: &mut Tree, objects: &[HitObject], entry: usize) -> NodeId {
         let conn = tree.add(self.root, Kind::Container);
         tree.set_type_name(conn, "FollowPointConnection");
         let e = &self.entries[entry];
@@ -194,7 +187,7 @@ impl FollowPointRenderer {
             let point_end = (start_position.x + fraction * dx, start_position.y + fraction * dy);
             let (fade_in_time, fade_out_time) = get_fade_times(start, end, d as f32 / distance as f32);
 
-            let (fp, circular, anim) = self.add_point(tree, conn, time);
+            let (fp, circular, anim) = self.add_point(tree, conn, fade_in_time);
             self.entries[entry].circulars.extend(circular);
             self.entries[entry].anims.extend(anim);
             tree.clear_transforms(fp, None);
@@ -235,8 +228,8 @@ impl FollowPointRenderer {
     }
 
     /// `FollowPoint` (a `PoolableDrawable` with `Origin = Centre`) holding a `SkinnableDrawable` with the skin's follow point. Also
-    /// returns the `CircularContainer` of the Triangles skin's.
-    fn add_point(&mut self, tree: &mut Tree, parent: NodeId, time: f64) -> (NodeId, Option<NodeId>, Option<TextureAnimation>) {
+    /// returns the `CircularContainer` of the Triangles skin's. `animation_start` is `FollowPoint.AnimationStartTime`.
+    fn add_point(&self, tree: &mut Tree, parent: NodeId, animation_start: f64) -> (NodeId, Option<NodeId>, Option<TextureAnimation>) {
         let fp = tree.add(parent, Kind::Container);
         tree.set_type_name(fp, "FollowPoint");
         tree.set_remove_when_not_alive(fp, false);
@@ -254,9 +247,9 @@ impl FollowPointRenderer {
                 tree.set_size(sprite, v2(frame.display_width(), frame.display_height()));
                 return (fp, None, None);
             }
-            // `startAtCurrentTime: false` with no hit object time reference: the animation's clock runs from when the point is loaded.
-            let time = time - self.phases.pop().unwrap_or_default();
-            let anim = TextureAnimation::add(tree, skin, &frames.frames, frames.frame_length_ms, time);
+            // lazer: FollowPointConnection.scheduleRefresh `fp.AnimationStartTime.Value = fadeInTime`: `FollowPoint` is the animation's
+            // `IAnimationTimeReference`, so a point taken from the pool restarts too (`SkinnableTextureAnimation.updatePlaybackPosition`).
+            let anim = TextureAnimation::add(tree, skin, &frames.frames, frames.frame_length_ms, animation_start);
             tree.set_anchor(anim.root, Anchor::CENTRE);
             tree.set_origin(anim.root, Anchor::CENTRE);
             return (fp, None, Some(anim));

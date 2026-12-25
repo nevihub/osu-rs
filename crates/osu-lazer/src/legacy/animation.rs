@@ -62,10 +62,6 @@ impl TextureAnimation {
         }
     }
 
-    pub(crate) fn playback_at(&self, now: f64) -> f64 {
-        (now - self.start).max(0.0)
-    }
-
     /// `AnimationClockComposite.Update` and `Animation.Update`: the frame for `now`.
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         let duration = self.frame_length * self.frames.len() as f64;
