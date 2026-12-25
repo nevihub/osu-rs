@@ -194,7 +194,7 @@ def wrap(lines, width):
 
 def render(results, theme, layout, scenario=None):
     t = THEMES[theme]
-    if results.get("scenario") in paired_chart.SCENARIOS:
+    if results.get("scenario") in (*paired_chart.SCENARIOS, "pure-playtest"):
         return paired_chart.render(results, t, layout == "wide")
     play = pick_scenario(results, scenario)
     wide = layout == "wide"
@@ -259,6 +259,8 @@ def write_all(results, out, scenario=None):
     os.makedirs(out, exist_ok=True)
     names = []
     prefix = "bench-1000" if results.get("scenario") in paired_chart.CAPPED else "bench"
+    if results.get("scenario") == "pure-playtest":
+        prefix = "pure"
     for theme in THEMES:
         for layout in ("wide", "narrow"):
             name = f"{prefix}-{theme}{'' if layout == 'wide' else '-narrow'}.svg"

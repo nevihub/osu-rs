@@ -1,57 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="440" height="772" viewBox="0 0 440 772" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img">
-<title>osu-rs vs osu!lazer gameplay responsiveness at 1920 × 1080</title>
-<rect x="0.5" y="0.5" width="439" height="771" rx="12" fill="#ffffff" stroke="#e5e7eb"/>
-<text x="20" y="34" font-size="12" fill="#d9468f" font-weight="700" text-anchor="start" letter-spacing="0.04em">osu-rs / PERFORMANCE</text>
-<text x="20" y="66" font-size="23" fill="#111827" font-weight="700" text-anchor="start">Gameplay responsiveness</text>
-<text x="20" y="88" font-size="12" fill="#6b7280" font-weight="400" text-anchor="start">1920 × 1080 · 280 Hz · median of 8 runs · lower is better</text>
-<rect x="20" y="102" width="11" height="11" rx="3" fill="#d9468f"/>
-<text x="38" y="112" font-size="13" fill="#111827" font-weight="500" text-anchor="start">osu-rs</text>
-<rect x="108" y="102" width="11" height="11" rx="3" fill="#94a3b8"/>
-<text x="126" y="112" font-size="13" fill="#111827" font-weight="500" text-anchor="start">osu!lazer</text>
-<text x="420" y="34" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">2026-12-13</text>
-<text x="20" y="171" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Present → display</text>
-<text x="420" y="171" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">P99 · ms</text>
-<rect x="20" y="183" width="338.37" height="15" rx="4" fill="#d9468f"/>
-<text x="368.368631705197" y="195" font-size="13" fill="#d9468f" font-weight="600" text-anchor="start">8.81</text>
-<rect x="20" y="206" width="342.00" height="15" rx="4" fill="#94a3b8"/>
-<text x="372.0" y="218" font-size="13" fill="#6b7280" font-weight="400" text-anchor="start">8.90</text>
-<path d="M20 238H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="261" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Frame submission interval</text>
-<text x="420" y="261" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">P99 · ms</text>
-<rect x="20" y="273" width="342.00" height="15" rx="4" fill="#d9468f"/>
-<text x="372.0" y="285" font-size="13" fill="#d9468f" font-weight="600" text-anchor="start">1.69</text>
-<rect x="20" y="296" width="307.26" height="15" rx="4" fill="#94a3b8"/>
-<text x="337.2584621387483" y="308" font-size="13" fill="#6b7280" font-weight="400" text-anchor="start">1.52</text>
-<path d="M20 328H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="351" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Tail frame interval</text>
-<text x="420" y="351" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">P99.9 · ms</text>
-<rect x="20" y="363" width="342.00" height="15" rx="4" fill="#d9468f"/>
-<text x="372.0" y="375" font-size="13" fill="#d9468f" font-weight="600" text-anchor="start">2.08</text>
-<rect x="20" y="386" width="325.63" height="15" rx="4" fill="#94a3b8"/>
-<text x="355.63295889025005" y="398" font-size="13" fill="#6b7280" font-weight="400" text-anchor="start">1.98</text>
-<path d="M20 418H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="441" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Worst 0.1% frame gap</text>
-<text x="420" y="441" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">mean · ms</text>
-<rect x="20" y="453" width="342.00" height="15" rx="4" fill="#d9468f"/>
-<text x="372.0" y="465" font-size="13" fill="#d9468f" font-weight="600" text-anchor="start">2.42</text>
-<rect x="20" y="476" width="341.01" height="15" rx="4" fill="#94a3b8"/>
-<text x="371.013737089827" y="488" font-size="13" fill="#6b7280" font-weight="400" text-anchor="start">2.41</text>
-<path d="M20 508H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="531" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">CPU consumption</text>
-<text x="420" y="531" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">% of one logical core</text>
-<rect x="20" y="543" width="111.69" height="15" rx="4" fill="#d9468f"/>
-<text x="141.68801236154877" y="555" font-size="13" fill="#d9468f" font-weight="600" text-anchor="start">55.5</text>
-<rect x="20" y="566" width="342.00" height="15" rx="4" fill="#94a3b8"/>
-<text x="372.0" y="578" font-size="13" fill="#6b7280" font-weight="400" text-anchor="start">170.0</text>
-<path d="M20 598H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="621" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Memory consumption</text>
-<text x="420" y="621" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">MiB · working set</text>
-<rect x="20" y="633" width="75.34" height="15" rx="4" fill="#d9468f"/>
-<text x="105.33531649773414" y="645" font-size="13" fill="#d9468f" font-weight="600" text-anchor="start">194.4</text>
-<rect x="20" y="656" width="342.00" height="15" rx="4" fill="#94a3b8"/>
-<text x="372.0" y="668" font-size="13" fill="#6b7280" font-weight="400" text-anchor="start">882.5</text>
-<path d="M20 692H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="718" font-size="12.5" fill="#d9468f" font-weight="600" text-anchor="start">Borderless requested in both clients</text>
-<text x="20" y="737" font-size="11.5" fill="#6b7280" font-weight="400" text-anchor="start">Windows muted autoplay (8 × 60 s)</text>
-<text x="20" y="755" font-size="11.5" fill="#6b7280" font-weight="400" text-anchor="start">osu-rs: Composited by Windows · osu!lazer: Composited by Windows</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="776" viewBox="0 0 400 776" font-family="Segoe UI, Arial, sans-serif" role="img">
+<title>osu-rs · Gameplay at a 1,000 FPS cap</title>
+<rect width="400" height="776" rx="18" fill="#faf8fc"/>
+<text x="18" y="30" font-size="14" fill="#ac1958" font-weight="700" text-anchor="start">osu-rs  /  Windows</text>
+<text x="382" y="30" font-size="14" fill="#554c60" font-weight="400" text-anchor="end">2026-12-13</text>
+<text x="18" y="64" font-size="23" fill="#211d29" font-weight="700" text-anchor="start">Gameplay at a 1,000 FPS cap</text>
+<text x="18" y="88" font-size="14" fill="#554c60" font-weight="400" text-anchor="start">1080p · 280 Hz · median of 8 runs × 60 s</text>
+<circle cx="23.00" cy="111" r="5" fill="#ac1958"/>
+<text x="35" y="116" font-size="15" fill="#ac1958" font-weight="600" text-anchor="start">osu-rs</text>
+<circle cx="124.00" cy="111" r="5" fill="#086b85"/>
+<text x="136" y="116" font-size="15" fill="#086b85" font-weight="600" text-anchor="start">osu!lazer</text>
+<path d="M18 130H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="152" font-size="16" fill="#211d29" font-weight="600" text-anchor="start">Memory consumption</text>
+<text x="382" y="152" font-size="12" fill="#554c60" font-weight="400" text-anchor="end">MiB · working set</text>
+<path d="M22 175H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 175H84.56" stroke="#ac1958" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="180" font-size="16" fill="#ac1958" font-weight="700" text-anchor="end">194.4</text>
+<path d="M22 200H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 200H306.00" stroke="#086b85" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="205" font-size="16" fill="#086b85" font-weight="700" text-anchor="end">882.5</text>
+<path d="M18 222H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="244" font-size="16" fill="#211d29" font-weight="600" text-anchor="start">CPU consumption</text>
+<text x="382" y="244" font-size="12" fill="#554c60" font-weight="400" text-anchor="end">% of one logical core</text>
+<path d="M22 267H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 267H114.75" stroke="#ac1958" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="272" font-size="16" fill="#ac1958" font-weight="700" text-anchor="end">55.5</text>
+<path d="M22 292H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 292H306.00" stroke="#086b85" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="297" font-size="16" fill="#086b85" font-weight="700" text-anchor="end">170.0</text>
+<path d="M18 314H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="336" font-size="16" fill="#211d29" font-weight="600" text-anchor="start">Worst 0.1% frame gap</text>
+<text x="382" y="336" font-size="12" fill="#554c60" font-weight="400" text-anchor="end">mean · ms</text>
+<path d="M22 359H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 359H306.00" stroke="#ac1958" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="364" font-size="16" fill="#ac1958" font-weight="700" text-anchor="end">2.42</text>
+<path d="M22 384H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 384H305.18" stroke="#086b85" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="389" font-size="16" fill="#086b85" font-weight="700" text-anchor="end">2.41</text>
+<path d="M18 406H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="428" font-size="16" fill="#211d29" font-weight="600" text-anchor="start">Tail frame interval</text>
+<text x="382" y="428" font-size="12" fill="#554c60" font-weight="400" text-anchor="end">P99.9 · ms</text>
+<path d="M22 451H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 451H306.00" stroke="#ac1958" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="456" font-size="16" fill="#ac1958" font-weight="700" text-anchor="end">2.08</text>
+<path d="M22 476H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 476H292.41" stroke="#086b85" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="481" font-size="16" fill="#086b85" font-weight="700" text-anchor="end">1.98</text>
+<path d="M18 498H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="520" font-size="16" fill="#211d29" font-weight="600" text-anchor="start">Frame submission interval</text>
+<text x="382" y="520" font-size="12" fill="#554c60" font-weight="400" text-anchor="end">P99 · ms</text>
+<path d="M22 543H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 543H306.00" stroke="#ac1958" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="548" font-size="16" fill="#ac1958" font-weight="700" text-anchor="end">1.69</text>
+<path d="M22 568H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 568H277.15" stroke="#086b85" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="573" font-size="16" fill="#086b85" font-weight="700" text-anchor="end">1.52</text>
+<path d="M18 590H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="612" font-size="16" fill="#211d29" font-weight="600" text-anchor="start">Present → display</text>
+<text x="382" y="612" font-size="12" fill="#554c60" font-weight="400" text-anchor="end">P99 · ms</text>
+<path d="M22 635H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 635H302.98" stroke="#ac1958" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="640" font-size="16" fill="#ac1958" font-weight="700" text-anchor="end">8.81</text>
+<path d="M22 660H306.00" stroke="#e6e1ec" stroke-width="8" stroke-linecap="round"/>
+<path d="M22 660H306.00" stroke="#086b85" stroke-width="8" stroke-linecap="round"/>
+<text x="382" y="665" font-size="16" fill="#086b85" font-weight="700" text-anchor="end">8.90</text>
+<path d="M18 682H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="707" font-size="14" fill="#211d29" font-weight="600" text-anchor="start">Borderless requested in both clients</text>
+<text x="18" y="731" font-size="14" fill="#554c60" font-weight="400" text-anchor="start">osu-rs · Composited by Windows</text>
+<text x="18" y="752" font-size="14" fill="#554c60" font-weight="400" text-anchor="start">osu!lazer · Composited by Windows</text>
 </svg>

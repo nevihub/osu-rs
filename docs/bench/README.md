@@ -6,6 +6,13 @@
 
 On December 25, 2026, [Pure f10e239e](https://github.com/nevihub/osu-rs/commit/f10e239eb2) logged **21,017 frames in 21.030 seconds** across six short plays on Windows (RTX 2060, DX12 Immediate, 280 Hz monitor). That works out to **999.4 FPS** and **44.4% of one logical core** across active play. The highest sampled working set was **274.0 MiB**.
 
+<picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="pure-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="pure-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="pure-dark.svg">
+  <img src="pure-light.svg" alt="Pure averaged 999.4 FPS and 44.4% of one core. Peak working set was 274 MiB. P99 frame intervals ranged from 1.151 to 1.343 ms." width="100%">
+</picture>
+
 | Play | Seconds | Frames | P99 interval (ms) | Peak working set (MiB) |
 | --- | ---: | ---: | ---: | ---: |
 | 1 | 3.225 | 3,221 | 1.343 | 255.0 |

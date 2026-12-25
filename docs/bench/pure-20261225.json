@@ -1,4 +1,5 @@
 {
+  "scenario": "pure-playtest",
   "date": "2026-12-25",
   "revision": "f10e239eb2",
   "backend": "Dx12",

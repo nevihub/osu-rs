@@ -69,12 +69,14 @@ not verify identical skins, audio workload or map timestamps.
 
 ### Rebuild the README graphics
 
-The [uncapped runs](../../docs/bench/windows-unlimited.json) generate the four `bench-*.svg` images
-on the front page. The [matched 1,000 FPS runs](../../docs/bench/windows-1000.json) generate the
-separate `bench-1000-*.svg` images on the results page. Each bar shows the median of eight
-measurements, one per run. Rebuild both sizes and colour schemes from the repository root.
+The README shows the [matched 1,000 FPS comparison](../../docs/bench/windows-1000.json)
+and the [six Pure plays](../../docs/bench/pure-20261225.json). The detailed results also show the
+[uncapped runs](../../docs/bench/windows-unlimited.json) with different presentation modes.
+Comparison bars show per-client medians. Pure bars show each play’s P99 interval.
+Regenerate both sizes and themes, then copy the 12 SVGs to the root of the gh-pages checkout.
 
 ```sh
+python -I tools/readme/bench_chart.py docs/bench/pure-20261225.json
 python -I tools/readme/bench_chart.py docs/bench/windows-unlimited.json
 python -I tools/readme/bench_chart.py docs/bench/windows-1000.json
 python -I -m unittest discover tools/bench -p test_paired_chart.py

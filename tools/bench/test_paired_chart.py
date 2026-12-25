@@ -43,6 +43,19 @@ class PublicPair(unittest.TestCase):
         with self.assertRaises(ValueError):
             paired_chart.medians(self.data)
 
+    def test_pure_playtest_charts(self):
+        data = json.loads((DOCS / "pure-20261225.json").read_bytes())
+        with tempfile.TemporaryDirectory() as out:
+            names = bench_chart.write_all(data, out)
+            self.assertEqual(len(names), 4)
+            for name in names:
+                svg = (Path(out) / name).read_text(encoding="utf-8")
+                self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
+                labels = list(ET.fromstring(svg).itertext())
+                for value in ("999.4", "44.4%", "274 MiB", "1.151", "1.343"):
+                    self.assertIn(value, labels)
+                self.assertNotIn("osu!lazer", svg)
+
     def test_bad_uncapped_frame_statistics_are_refused(self):
         first, *rest = self.uncapped["runs"]
         for column, value in (("frames_in_window", 120), ("low_1pct_fps", first[2] + 1),

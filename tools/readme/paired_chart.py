@@ -102,107 +102,96 @@ def medians(data):
 
 
 def render(data, theme, wide):
-    values = medians(data)
+    pure = data.get("scenario") == "pure-playtest"
     unlimited = data["scenario"] == UNLIMITED
-    title = "Uncapped gameplay" if unlimited else "Gameplay responsiveness"
     dark = theme["bg"].lower() != "#ffffff"
-    bg = "#16161d" if dark else "#ffffff"
-    fg = "#f3f4f6" if dark else "#111827"
-    muted = "#9ca3af" if dark else "#6b7280"
-    pink = "#ec6ca6" if dark else "#d9468f"
-    accent = "#b92167" if unlimited and not dark else pink
-    slate = "#8c91a4" if dark else "#94a3b8"
-    divider = "#ffffff" if dark else "#000000"
-    border = "#262734" if dark else "#e5e7eb"
-
-    active_rows = UNLIMITED_ROWS if unlimited else [row for row in ROWS if row[0] in values]
-    pad = 28 if wide else 20
-    row_h = 70 if wide else 90
-    header_h = 136 if wide else 148
-    footer_h = 72 if wide else 84
-    width = 880 if wide else 440
-    height = header_h + len(active_rows) * row_h + footer_h
+    bg, fg, muted, pink, blue, rail = (
+        ("#201c27", "#fff8fd", "#c8bed0", "#ff93bf", "#8ed9eb", "#393342") if dark else
+        ("#faf8fc", "#211d29", "#554c60", "#ac1958", "#086b85", "#e6e1ec")
+    )
+    pad, width = (32, 900) if wide else (18, 400)
+    end = width - pad
+    if pure:
+        plays = data["plays"]
+        wall = sum(p["wall_ms"] for p in plays)
+        fps = 1000 * sum(p["frames"] for p in plays) / wall
+        cpu = 100 * sum(p["cpu_ms"] for p in plays) / wall
+        peak = max(p["peak_working_set_mib"] for p in plays)
+        title = "Pure playtest"
+        height = 330
+    else:
+        values = medians(data)
+        rows = UNLIMITED_ROWS if unlimited else [r for r in ROWS[::-1] if r[0] in values]
+        title = "Uncapped gameplay" if unlimited else "Gameplay at a 1,000 FPS cap"
+        step = 68 if wide else 92
+        height = 130 + step * len(rows) + (78 if wide else 94)
 
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img">',
-        f'<title>osu-rs vs osu!lazer {title.lower()} at 1920 × 1080</title>',
-        f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="12" fill="{bg}" stroke="{border}"/>',
+        f'viewBox="0 0 {width} {height}" font-family="Segoe UI, Arial, sans-serif" role="img">',
+        f'<title>osu-rs · {title}</title>',
+        f'<rect width="{width}" height="{height}" rx="18" fill="{bg}"/>',
     ]
 
-    def text(x, y, value, size=14, fill=fg, weight=400, anchor="start", extra=""):
-        parts.append(
-            f'<text x="{x}" y="{y}" font-size="{size}" fill="{fill}" font-weight="{weight}" '
-            f'text-anchor="{anchor}"{extra}>{escape(value)}</text>'
-        )
+    def text(x, y, label, size=14, color=fg, weight=400, anchor="start"):
+        parts.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" font-weight="{weight}" '
+                     f'text-anchor="{anchor}">{escape(str(label))}</text>')
 
-    text(pad, 34, "osu-rs / PERFORMANCE", 12, accent, weight=700, extra=' letter-spacing="0.04em"')
-    text(pad, 66, title, 28 if wide else 23, fg, weight=700)
-    sub = f'1920 × 1080 · {data["refresh_hz"]} Hz · '
-    if unlimited:
-        sub += f'Median of {data["rounds"]} runs · {data["seconds"]:g} s each'
+    def line(x, y, right, color=rail, stroke=1):
+        parts.append(f'<path d="M{x} {y}H{right:.2f}" stroke="{color}" stroke-width="{stroke}" stroke-linecap="round"/>')
+
+    def dot(x, y, color, radius=5):
+        parts.append(f'<circle cx="{x:.2f}" cy="{y}" r="{radius}" fill="{color}"/>')
+
+    text(pad, 30, "osu-rs  /  Windows", 14, pink, 700)
+    text(end, 30, data["date"], 14, muted, 400, "end")
+    text(pad, 64, title, 29 if wide else 23, fg, 700)
+    if pure:
+        text(pad, 88, f'{data["revision"][:8]} · {len(plays)} plays · {wall / 1000:.2f} s · DX12', 14, muted)
+        stats = [(f"{fps:.1f}", "Average FPS"), (f"{cpu:.1f}%", "CPU · one core"), (f"{peak:.0f} MiB", "Peak RAM")]
+        for i, (value, label) in enumerate(stats):
+            x = pad + i * (width - pad * 2) // 3
+            text(x, 136, value, 32 if wide else 23, pink, 700)
+            text(x, 157, label, 14, muted)
+        line(pad, 176, end)
+        text(pad, 201, "P99 frame interval per play (ms)", 15, fg, 600)
+        scale = max(p["p99_interval_ms"] for p in plays)
+        for i, play in enumerate(plays):
+            x = pad + (2*i+1)*(end-pad)//(2*len(plays))
+            v = play["p99_interval_ms"]
+            top = 286 - round(50 * v / scale)
+            line(x - 18, 287, x + 18)
+            parts.append(f'<rect x="{x-14}" y="{top}" width="28" height="{286-top}" rx="4" fill="{blue}"/>')
+            text(x, top-8, f"{v:.3f}", 14, fg, 600, "middle")
+            text(x, 309, i+1, 14, muted, 400, "middle")
     else:
-        sub += ("1,000 FPS cap · " if wide else "") + f'median of {data["rounds"]} runs · lower is better'
-    text(pad, 90 if wide else 88, sub, 13 if wide else 12, muted)
-
-    # Legend
-    ly = 114 if wide else 112
-    parts.append(f'<rect x="{pad}" y="{ly - 10}" width="11" height="11" rx="3" fill="{pink}"/>')
-    text(pad + 18, ly, "osu-rs", 13, fg, weight=500)
-    parts.append(f'<rect x="{pad + 88}" y="{ly - 10}" width="11" height="11" rx="3" fill="{slate}"/>')
-    text(pad + 106, ly, "osu!lazer (cap lifted for this test)" if unlimited else "osu!lazer", 13, fg, weight=500)
-    text(width - pad, 34, data["date"], 12, muted, anchor="end")
-
-    bar_x = (292 if unlimited else 342) if wide else pad
-    bar_max = (width - pad - bar_x - 62) if wide else (width - 2 * pad - 58)
-    if unlimited:
-        bar_max -= 12  # room for three-digit CPU percentages
-
-    for idx, (col_key, label, unit, fmt) in enumerate(active_rows):
-        y = header_h + idx * row_h
-        if idx > 0:
-            parts.append(f'<path d="M{pad} {y}H{width - pad}" stroke="{divider}" opacity=".10"/>')
-        pair = values[col_key]
-        hi = max(pair)
-        if wide:
-            text(pad, y + 30, label, 15, fg, weight=600)
-            text(pad, y + 50, unit, 12.5, muted)
-            bar_top = y + 15
-        else:
-            text(pad, y + 23, label, 14.5, fg, weight=600)
-            text(width - pad, y + 23, unit, 12, muted, anchor="end")
-            bar_top = y + 35
-        for j, v in enumerate(pair):
-            by = bar_top + j * 23
-            bw = max(6.0, bar_max * v / hi)
-            col = pink if j == 0 else slate
-            val_col = accent if j == 0 else muted
-            number = format(v, fmt)
-            if unlimited and col_key == "cpu_percent_of_one_core_avg":
-                number += "%"
-            parts.append(f'<rect x="{bar_x}" y="{by}" width="{bw:.2f}" height="15" rx="4" fill="{col}"/>')
-            text(bar_x + bw + 10, by + 12, number, 14 if unlimited else 13, val_col, weight=600 if j == 0 else 400)
-
-    fy = header_h + len(active_rows) * row_h + 4
-    parts.append(f'<path d="M{pad} {fy}H{width - pad}" stroke="{divider}" opacity=".10"/>')
-    mode_label = "Borderless" if data["scenario"] == "borderless-1000" else "Fullscreen"
-    descriptions = {"Hardware: Legacy Flip": "Exclusive fullscreen", "Composed: Flip": "Composited by Windows"}
-    modes = []
-    for client, name in zip(CLIENTS, ("osu-rs", "osu!lazer")):
-        mode = data["modes"][client]
-        modes.append(name + (" · " if unlimited else ": ") + descriptions.get(mode, mode))
-    modes_str = ("     /     " if unlimited else " · ").join(modes)
-    text(pad, fy + 26, f"{mode_label} requested in both clients", 12.5, fg if unlimited else pink, weight=600)
-    if unlimited and wide:
-        text(pad, fy + 48, modes_str, 13, muted)
-    elif unlimited:
-        for i, mode in enumerate(modes):
-            text(pad, fy + 47 + 18 * i, mode, 13, muted)
-    elif wide:
-        text(pad, fy + 46, f'Windows muted autoplay ({data["rounds"]} × {data["seconds"]:g} s) · {modes_str}', 12, muted)
-    else:
-        text(pad, fy + 45, f'Windows muted autoplay ({data["rounds"]} × {data["seconds"]:g} s)', 11.5, muted)
-        text(pad, fy + 63, modes_str, 11.5, muted)
-
-    parts.append("</svg>")
-    return "\n".join(parts) + "\n"
+        text(pad, 88, f'1080p · {data["refresh_hz"]} Hz · median of {data["rounds"]} runs × {data["seconds"]:g} s', 14, muted)
+        for x, color, label in [(pad+5, pink, "osu-rs"), (pad+106, blue, "osu!lazer" + (" (cap lifted)" if unlimited else ""))]:
+            dot(x, 111, color)
+            text(x+12, 116, label, 15, color, 600)
+        for i, (key, label, unit, fmt) in enumerate(rows):
+            y = 130 + i * step
+            line(pad, y, end)
+            text(pad, y + (31 if wide else 22), label, 16, fg, 600)
+            if wide:
+                text(pad, y+51, unit, 14, muted)
+            else:
+                text(end, y+22, unit.replace(" · rare hiccups", ""), 12, muted, 400, "end")
+            start = 292 if wide else pad+4
+            pair = values[key]
+            for j, (value, color) in enumerate(zip(pair, (pink, blue))):
+                cy = y + (22 if wide else 45) + 25*j
+                stop = end - 76
+                line(start, cy, stop, rail, 8)
+                line(start, cy, start + (stop-start)*value/max(pair), color, 8)
+                text(end, cy+5, format(value, fmt), 16, color, 700, "end")
+        y = 130 + len(rows)*step
+        line(pad, y, end)
+        mode = "Borderless" if data["scenario"] == "borderless-1000" else "Fullscreen"
+        text(pad, y+25, f"{mode} requested in both clients", 14, fg, 600)
+        names = {"Hardware: Legacy Flip": "Exclusive fullscreen", "Composed: Flip": "Composited by Windows"}
+        for i, client in enumerate(CLIENTS):
+            actual = data["modes"][client]
+            text(pad + (i*385 if wide else 0), y+49+(0 if wide else i*21),
+                 ("osu-rs" if i == 0 else "osu!lazer") + " · " + names.get(actual, actual), 14, muted)
+    return "\n".join(parts + ["</svg>", ""])
