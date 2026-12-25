@@ -90,6 +90,7 @@ mod settings_oracle;
 mod settings_oracle_b;
 mod language_de;
 mod settings_slice;
+mod map_prep;
 mod maintenance_settings;
 mod skin_sweep;
 mod slider_dev;

@@ -15,17 +15,18 @@ use crate::argon::fx::{fade_colour, fade_in_from_zero, fade_out, scale_to};
 use crate::argon::main_circle_piece::{GRADIENT_THICKNESS, OUTER_GRADIENT_SIZE};
 use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars, OBJECT_DIMENSIONS};
 use crate::argon::samples::add_samples;
-use crate::argon::skin::ArgonSkin;
+use crate::argon::skin::{ArgonSkin, SampleLengths, SkinKind};
 use crate::argon::visibility::{HeadFade, ObjectVisibility};
 use crate::argon::circle::CirclePieceKind;
 use crate::argon::{ArmedState, CircleInit, DrawableHitCircle, HitResult};
-use osu_core::{HitObject, HitObjectKind, NestedKind, Slider};
+use osu_core::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap, Slider};
 use osu_judge::HitResult as JResult;
 use crate::legacy::slider::{body_accent, body_colours, LegacyBall, LegacyFollow};
 use crate::legacy::LegacyFieldSkin;
 use osu_ui::node::HitObjectInfo;
 use osu_ui::transform::Member;
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, Kind, NodeId, Op, Tree, Vec2};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// lazer: DrawableSliderBall.FOLLOW_AREA
@@ -158,6 +159,46 @@ impl SliderPrep {
             geom: SliderGeom::precompute(slider, path_radius, snaking_in, snaking_out),
             nested_lengths,
         }
+    }
+}
+
+/// What a play prepares once per map: every slider's [`SliderPrep`] and the map's sample names in the name cache. A playfield
+/// rebuilt in the same play (a seek, a section loop, a restart) takes it over from the one before when [`MapPrep::fits`].
+pub struct MapPrep {
+    /// Held, so its address stays its own: mods and difficulty overrides make a new map.
+    map: Arc<PlayableBeatmap>,
+    look: (SkinKind, bool, bool, bool),
+    sample_lengths: Option<Arc<SampleLengths>>,
+    sample_names: Option<Arc<HashSet<String>>>,
+    /// One per object of the map, `None` for circles and spinners.
+    pub sliders: Vec<Option<SliderPrep>>,
+}
+
+impl MapPrep {
+    pub fn new(map: Arc<PlayableBeatmap>, skin: &ArgonSkin) -> MapPrep {
+        let look = MapPrep::look(skin);
+        let sliders = map.objects.iter().map(|o| match &o.kind {
+            HitObjectKind::Slider(s) => Some(SliderPrep::precompute(s, o.scale, look.1, look.2, look.3, skin)),
+            _ => None,
+        }).collect();
+        // the resolved sample names of every sample of the map, once here, so creating a drawable during
+        // play only clones the cached `Arc` (see `argon::samples::cached_name`)
+        crate::argon::samples::warm_sample_names(&map.objects);
+        MapPrep { map, look, sample_lengths: skin.sample_lengths.clone(), sample_names: skin.sample_names.clone(), sliders }
+    }
+
+    /// Everything of the skin [`SliderPrep::precompute`] reads besides the samples: the kind, whether the body has the legacy and
+    /// Triangles radius, and the two snaking settings.
+    fn look(skin: &ArgonSkin) -> (SkinKind, bool, bool, bool) {
+        (skin.kind, (skin.legacy.is_some() && skin.is_legacy()) || skin.is_triangles(), skin.snaking_in, skin.snaking_out)
+    }
+
+    /// Whether [`MapPrep::new`] would make the same again: the very same map and sample tables, and an equal look.
+    pub fn fits(&self, map: &Arc<PlayableBeatmap>, skin: &ArgonSkin) -> bool {
+        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            a.as_ref().map(Arc::as_ptr) == b.as_ref().map(Arc::as_ptr)
+        }
+        Arc::ptr_eq(&self.map, map) && self.look == MapPrep::look(skin) && same(&self.sample_lengths, &skin.sample_lengths) && same(&self.sample_names, &skin.sample_names)
     }
 }
 

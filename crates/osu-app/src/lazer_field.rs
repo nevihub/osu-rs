@@ -21,6 +21,7 @@ use osu_lazer::song_select::host::container;
 use osu_lazer::triangles::TrianglesTextures;
 use crate::mod_extras::ModExtras;
 use osu_lazer::playfield::flashlight::{self, Flashlight, LiveSlider};
+use osu_lazer::playfield::slider::MapPrep;
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::icons::{fa, IconStore};
@@ -456,14 +457,16 @@ impl LazerField {
         }
         crate::frame::set_player_transform(&mut self.tree, window, v.origin, player.scale, player.alpha);
         let epoch = judge.hud_epoch();
-        if self.built.as_ref().is_some_and(|b| b.epoch != epoch) {
+        let mut prep = None;
+        if let Some(b) = self.built.as_ref().filter(|b| b.epoch != epoch) {
+            prep = Some(Arc::clone(b.playfield.prep()));
             self.end_play();
         }
         let mut raised = std::mem::take(&mut self.judgements);
         raised.clear();
         judge.take_field_judgements(&mut raised);
         if self.built.is_none() {
-            self.build(judge, v, epoch);
+            self.build(judge, v, epoch, prep);
         }
         if let (Some(b), Some(j)) = (self.built.as_mut(), judge.field_judge()) {
             // an object that has no drawable (left out, or not yet due) takes no result
@@ -597,7 +600,7 @@ impl LazerField {
         scene.set_window_space(false);
     }
 
-    fn build(&mut self, judge: &dyn Judging, v: &FieldView, epoch: u64) {
+    fn build(&mut self, judge: &dyn Judging, v: &FieldView, epoch: u64, prep: Option<Arc<MapPrep>>) {
         let Some(j) = judge.field_judge() else { return };
         let left_out: Vec<bool> = (0..v.map.objects.len()).map(|i| j.is_skipped(i) || j.object_result(i).is_some()).collect();
         let root = self.tree.root();
@@ -642,7 +645,7 @@ impl LazerField {
         skin.snaking_out = cfg.snaking_out;
         skin.combo_colour_normalisation = cfg.combo_norm;
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
-        let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), Arc::clone(v.map), skin, assets, v.mesh_id_base);
+        let mut playfield = Playfield::with_prep(&mut self.tree, host, ClockId(0), Arc::clone(v.map), skin, assets, v.mesh_id_base, prep);
         playfield.exclude(&left_out);
         // lazer: `OsuSetting.IncreaseFirstObjectVisibility` (`ModWithVisibilityAdjustment`)
         let mut vis = self.extras.visibility(self.hidden);

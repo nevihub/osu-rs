@@ -248,6 +248,68 @@ fn seek_and_retry_give_the_tree_of_a_fresh_play_at_that_time() {
     assert_eq!(field.builds(), 5);
 }
 
+/// A seek or a restart keeps the map's prepared sliders; another map (what mods and difficulty overrides make), skin or sample
+/// table prepares them again, and the field is then the one a fresh play builds.
+#[test]
+fn a_rebuilt_field_reuses_the_prep_of_the_same_map_and_look_only() {
+    let map = load("repeat_sliders");
+    let at = map.objects[0].start_time;
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/repeat_sliders.osu")).expect("reference map");
+    let mut hard_rock = Mods::none();
+    hard_rock.hard_rock = true;
+    let mut small = Mods::none();
+    small.overrides.cs = Some(7.0);
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    play.seek(at);
+    field_at(&mut field, &mut play, &map, at);
+    let prep = |f: &LazerField| Arc::clone(f.playfield().expect("built").prep());
+    let first = prep(&field);
+    play.seek(at + 100.0);
+    field_at(&mut field, &mut play, &map, at + 100.0);
+    assert!(Arc::ptr_eq(&first, &prep(&field)), "a seek keeps it");
+    play.reset();
+    play.seek(at);
+    field_at(&mut field, &mut play, &map, at);
+    assert!(Arc::ptr_eq(&first, &prep(&field)), "a restart keeps it");
+
+    // the same play goes on with another map object: equal content, Hard Rock, a circle size override
+    for mods in [Mods::none(), hard_rock, small] {
+        let last = prep(&field);
+        let other = Arc::new(load_playable(&bytes, &mods).expect("map"));
+        let mut play = PlayMode::new(Arc::clone(&other));
+        play.seek(at);
+        field_at(&mut field, &mut play, &other, at);
+        assert!(!Arc::ptr_eq(&last, &prep(&field)), "another map prepares its own");
+        let mut fresh = LazerField::load(&assets()).expect("fresh field");
+        fresh.begin_play();
+        let mut fresh_play = PlayMode::new(Arc::clone(&other));
+        fresh_play.seek(at);
+        field_at(&mut fresh, &mut fresh_play, &other, at);
+        assert!(!dump(&field).is_empty());
+        assert_eq!(dump(&field), dump(&fresh), "the tree of a fresh play");
+    }
+
+    play.seek(at);
+    field_at(&mut field, &mut play, &map, at);
+    let mut last = prep(&field);
+    type Change = fn(&mut LazerField);
+    let changes: [(&str, Change); 2] = [("skin", |f| f.set_skin(SkinKind::Triangles)), ("sample lengths", |f| f.set_sample_lengths(Some(Arc::default())))];
+    for (what, change) in changes {
+        change(&mut field);
+        play.seek(at);
+        field_at(&mut field, &mut play, &map, at);
+        let now = prep(&field);
+        assert!(!Arc::ptr_eq(&last, &now), "another {what} prepares again");
+        last = now;
+    }
+    // a new play starts from nothing
+    field.begin_play();
+    field_at(&mut field, &mut play, &map, at);
+    assert!(!Arc::ptr_eq(&last, &prep(&field)));
+}
+
 /// A changed window size rescales the existing playfield in place (keeping live drawables and hit animations),
 /// and a new play frees the old one.
 #[test]
