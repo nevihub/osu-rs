@@ -3,52 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>osu! practice tools: section loop, speed without pitch change, seek | osu-rs</title>
-<meta name="description" content="How to practise osu! maps in osu-rs: loop one section, change speed mid-play with pitch kept, seek, change AR and CS during a play, and find your weakest sections from a replay.">
+<title>Earlier practice builds · osu-rs</title>
+<meta name="description" content="Find the previous edition and player guide.">
 <link rel="canonical" href="https://nevihub.github.io/osu-rs/practice.html">
 <link rel="icon" href="logo.png">
 <link rel="stylesheet" href="style.css">
-<meta property="og:title" content="osu! practice tools in osu-rs">
-<meta property="og:description" content="Section loop, speed without pitch change, seek, AR/CS during a play, replay practice reports.">
+<meta property="og:title" content="Earlier practice builds · osu-rs">
+<meta property="og:description" content="Find the previous edition and player guide.">
 <meta property="og:url" content="https://nevihub.github.io/osu-rs/practice.html">
-<meta property="og:image" content="https://nevihub.github.io/osu-rs/og.png">
-<meta name="twitter:card" content="summary_large_image">
+<meta property="og:image" content="https://nevihub.github.io/osu-rs/04-gameplay-argon-autoplay.png">
 </head>
 <body>
-<header>
-  <a class="brand" href="./"><img src="logo.png" width="32" height="32" alt="">osu-rs</a>
-  <nav><a href="./">Home</a><a href="practice.html" aria-current="page">Practice tools</a><a href="compare.html">vs lazer</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav>
-</header>
-<main>
-  <h1>osu! practice tools</h1>
-  <p class="lead">Everything here works during a play, without going back to song select. Press <kbd>F1</kbd> in play for the full list of keys.</p>
-
-  <h2>Loop one section of a map</h2>
-  <p>Press <kbd>I</kbd> where the hard part starts and <kbd>O</kbd> where it ends. Each repeat starts 1.5 seconds of map time before the first point, so you can get into the rhythm. The HUD shows misses, accuracy, mean hit error and unstable rate for that section only. Press <kbd>P</kbd> to clear the loop.</p>
-  <p>Use <kbd>Alt</kbd> + <kbd>←</kbd> or <kbd>→</kbd> to jump between the map's own bookmarks.</p>
-
-  <h2>Change speed without changing pitch</h2>
-  <p>Press <kbd>[</kbd> to slow down and <kbd>]</kbd> to speed up. The change happens at once, mid-play, and the music keeps its pitch. Slow a stream down until it's clean, then raise it step by step.</p>
-
-  <h2>Seek forwards and back</h2>
-  <p>Press <kbd>←</kbd> and <kbd>→</kbd> to jump through the map instead of restarting from the top.</p>
-
-  <h2>Change AR and CS during a play</h2>
-  <p>Use the arrow and page keys to raise or lower approach rate and circle size while you play. Useful for getting used to a high AR one step at a time.</p>
-
-  <h2>Instant restart and offsets</h2>
-  <p>Restart a map at once, and set global and per-map audio offsets.</p>
-
-  <h2>Find your weakest sections from a replay</h2>
-  <p>Give osu-rs a map and one of your <code>.osr</code> replays. It judges the replay without opening a window and suggests up to three sections to practise, ranked by misses and accuracy loss. Add a second replay with <code>--compare</code> to see both attempts side by side.</p>
-  <pre><code>osu-rs --mute --osu "map.osu" --practice-report "first.osr" --compare "second.osr"
-osu-rs "song title" --pick 1 --loop 11000,21000 --loop-lead-in 400 --no-fail-practice</code></pre>
-  <p>The second command opens the map with the suggested loop already set. Times are in map milliseconds.</p>
-
-  <p class="cta"><a class="btn primary" href="https://github.com/nevihub/osu-rs/releases/latest">Download osu-rs</a></p>
-</main>
-<footer>
-  <p>osu-rs is unofficial and is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd.</p>
-</footer>
+<header><a class="brand" href="./"><img src="logo.png" alt="" width="38" height="38">osu-rs</a>
+<nav><a href="compare.html">Benchmarks</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav></header>
+<main><article><h1>Earlier practice builds</h1><p>Looking for section loops or mid-play speed adjustments? Those controls belong to the <a href="https://github.com/nevihub/osu-rs/releases/tag/2026.1215.1-beta">December 15 practice beta</a>. See its <a href="https://github.com/nevihub/osu-rs/blob/2026.1215.1-beta/docs/PLAYER-GUIDE.md">player guide</a>.</p><p><a href="./">Return to Pure</a></p></article></main>
+<footer><a href="https://github.com/nevihub/osu-rs/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/nevihub/osu-rs/blob/main/docs/CODE-SIGNING.md">Privacy and signing</a>
+<p>osu-rs is an unofficial project. osu! is a trademark of ppy Pty Ltd, which does not sponsor or endorse this project.</p></footer>
 </body>
 </html>

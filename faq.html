@@ -3,65 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>osu-rs FAQ: is it safe, does it need lazer, which systems</title>
-<meta name="description" content="Answers about osu-rs, the osu! practice client in Rust: can you get banned, does it need osu!lazer, how to loop a section, how to slow a map without changing pitch, and which systems it runs on.">
+<title>Pure FAQ · osu-rs</title>
+<meta name="description" content="How to play offline, find your files and report differences from lazer.">
 <link rel="canonical" href="https://nevihub.github.io/osu-rs/faq.html">
 <link rel="icon" href="logo.png">
 <link rel="stylesheet" href="style.css">
-<meta property="og:title" content="osu-rs FAQ">
-<meta property="og:description" content="Safety, requirements and practice questions about osu-rs.">
+<meta property="og:title" content="Pure FAQ · osu-rs">
+<meta property="og:description" content="How to play offline, find your files and report differences from lazer.">
 <meta property="og:url" content="https://nevihub.github.io/osu-rs/faq.html">
-<meta property="og:image" content="https://nevihub.github.io/osu-rs/og.png">
-<meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">
-{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
-{"@type":"Question","name":"What is osu-rs?","acceptedAnswer":{"@type":"Answer","text":"osu-rs is a free, open-source osu!standard practice client written in Rust. It ports osu!lazer's gameplay and screens from lazer's source and adds practice tools: speed changes that keep pitch, section loops, seeking, AR and CS changes during a play, and instant restart."}},
-{"@type":"Question","name":"Can I get banned for using osu-rs?","acceptedAnswer":{"@type":"Answer","text":"osu-rs has no login and sends no scores. It does not touch or inject into osu! or lazer, and only reads your lazer maps and skins."}},
-{"@type":"Question","name":"Is osu-rs a replacement for osu!lazer?","acceptedAnswer":{"@type":"Answer","text":"No. osu-rs has no ranked play, online leaderboards or multiplayer. Use osu! for ranked and osu-rs to practise."}},
-{"@type":"Question","name":"Does osu-rs need osu!lazer installed?","acceptedAnswer":{"@type":"Answer","text":"No. With lazer installed, osu-rs reads its maps and skins in place. Without lazer, the first start downloads ppy's public resource packages from nuget.org once (about 120 MB). It also finds osu! stable's Songs and Skins folders."}},
-{"@type":"Question","name":"How do I practise one part of an osu! map?","acceptedAnswer":{"@type":"Answer","text":"In osu-rs, press I at the start of the part and O at the end. The section repeats on a loop and the HUD shows misses, accuracy and unstable rate for it. Press P to stop."}},
-{"@type":"Question","name":"Can I slow an osu! map down without changing the pitch?","acceptedAnswer":{"@type":"Answer","text":"Yes. In osu-rs, press [ and ] during a play. The speed changes right away and the pitch stays the same."}},
-{"@type":"Question","name":"Which systems does osu-rs run on?","acceptedAnswer":{"@type":"Answer","text":"Windows x64, macOS on Apple Silicon, and Linux x86-64."}}
-]}
-</script>
+<meta property="og:image" content="https://nevihub.github.io/osu-rs/04-gameplay-argon-autoplay.png">
 </head>
 <body>
-<header>
-  <a class="brand" href="./"><img src="logo.png" width="32" height="32" alt="">osu-rs</a>
-  <nav><a href="./">Home</a><a href="practice.html">Practice tools</a><a href="compare.html">vs lazer</a><a href="faq.html" aria-current="page">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav>
-</header>
+<header><a class="brand" href="./"><img src="logo.png" alt="" width="38" height="38">osu-rs</a>
+<nav><a href="compare.html">Benchmarks</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav></header>
 <main>
-  <h1>FAQ</h1>
-
-  <h3>What is osu-rs?</h3>
-  <p>osu-rs is a free, open-source osu!standard practice client written in Rust. It ports osu!lazer's gameplay and screens from lazer's source and adds practice tools: speed changes that keep pitch, section loops, seeking, AR and CS changes during a play, and instant restart.</p>
-
-  <h3>Can I get banned for using osu-rs?</h3>
-  <p>osu-rs has no login and sends no scores. It does not touch or inject into osu! or lazer, and only reads your lazer maps and skins. It contacts GitHub to check for updates (you can turn this off), nuget.org once if lazer is not installed, and a beatmap mirror only if you turn on beatmap downloads.</p>
-
-  <h3>Is osu-rs a replacement for osu!lazer?</h3>
-  <p>No. osu-rs has no ranked play, online leaderboards or multiplayer. Use osu! for ranked and osu-rs to practise.</p>
-
-  <h3>Does osu-rs need osu!lazer installed?</h3>
-  <p>No. With lazer installed, osu-rs reads its maps and skins in place. Without lazer, the first start downloads ppy's public resource packages from nuget.org once (about 120 MB). It also finds osu! stable's Songs and Skins folders, and you can drop <code>.osz</code> and <code>.osk</code> files on the window.</p>
-
-  <h3>How do I practise one part of an osu! map?</h3>
-  <p>Press <kbd>I</kbd> at the start of the part and <kbd>O</kbd> at the end. The section repeats on a loop and the HUD shows misses, accuracy and unstable rate for it. Press <kbd>P</kbd> to stop. More in <a href="practice.html">practice tools</a>.</p>
-
-  <h3>Can I slow an osu! map down without changing the pitch?</h3>
-  <p>Yes. Press <kbd>[</kbd> and <kbd>]</kbd> during a play. The speed changes right away and the pitch stays the same.</p>
-
-  <h3>How is it different from osu!lazer?</h3>
-  <p>Same rules and look, plus practice tools lazer doesn't have, and much lower CPU and memory use. See <a href="compare.html">osu-rs vs osu!lazer vs osu! stable</a>.</p>
-
-  <h3>Which systems does osu-rs run on?</h3>
-  <p>Windows x64, macOS on Apple Silicon, and Linux x86-64. <a href="https://github.com/nevihub/osu-rs/releases/latest">Download the latest release</a>.</p>
-
-  <h3>Is it free?</h3>
-  <p>Yes. The source code is MIT licensed and on <a href="https://github.com/nevihub/osu-rs">GitHub</a>.</p>
-</main>
-<footer>
-  <p>osu-rs is unofficial and is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd.</p>
-</footer>
+<article><h1>Pure FAQ</h1><h2>Is Pure identical to lazer?</h2><p>That’s the goal for offline osu!standard. We’re still checking the details. Other rulesets, online play, the editor, storyboards and video are outside the current scope.</p>
+<h2>Do I need an osu! account?</h2><p>No. First launch may need internet access to download about 120 MB of game resources if lazer isn’t installed.</p>
+<h2>Where do my scores go?</h2><p>Pure uses its own osu-rs-pure folder in Windows roaming app data, macOS Application Support or the Linux XDG data directory. It leaves your lazer library alone.</p>
+<h2>How do I update?</h2><p>Check GitHub manually. Pure disables automatic updates. Keep older builds in separate folders if you want to use both editions.</p>
+<h2>Where are the practice controls?</h2><p>They belong to the <a href="practice.html">earlier edition</a>. Pure focuses on matching solo play first.</p></article><section id="play"><h2>Try Pure</h2>
+<p>Look for a release labeled Pure. The December 15 beta is the older practice edition. You can also <a href="https://github.com/nevihub/osu-rs#play-pure">build Pure from source</a>.</p>
+<a class="btn" href="https://github.com/nevihub/osu-rs/releases">Check GitHub releases</a></section></main>
+<footer><a href="https://github.com/nevihub/osu-rs/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/nevihub/osu-rs/blob/main/docs/CODE-SIGNING.md">Privacy and signing</a>
+<p>osu-rs is an unofficial project. osu! is a trademark of ppy Pty Ltd, which does not sponsor or endorse this project.</p></footer>
 </body>
 </html>
