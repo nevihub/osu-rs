@@ -18,11 +18,12 @@
 <nav><a href="compare.html">Benchmarks</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav></header>
 <main>
 <article><h1>Gameplay benchmarks</h1><p>In eight paired runs at a 1,000 FPS cap, an earlier osu-rs build used 67% less CPU and 78% less memory than osu!lazer. Lazer had a shorter P99 frame gap.</p>
-<div class="pair"><figure class="graph"><figcaption>Average working set</figcaption>
-<div>osu-rs <b>194.4 MiB</b></div><i style="width:22.03%"></i>
-<div>osu!lazer <b>882.5 MiB</b></div><i></i></figure><figure class="graph"><figcaption>CPU use per logical core</figcaption>
-<div>osu-rs <b>55.5 %</b></div><i style="width:32.65%"></i>
-<div>osu!lazer <b>170.0 %</b></div><i></i></figure></div><p class="note">December 13, 2026 · Gaster Blaster on autoplay · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060. Medians of eight 60-second runs per client. One logical core equals 100%.</p>
+<picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-1000-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="bench-1000-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="bench-1000-dark.svg">
+  <img src="bench-1000-light.svg" alt="At the 1,000 FPS cap, osu-rs averaged 194.4 MiB and 55.5% of one core versus 882.5 MiB and 170% for lazer. P99 frame gaps were 1.69 and 1.52 ms." width="100%">
+</picture><p class="note">December 13, 2026 · Gaster Blaster on autoplay · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060. Medians of eight 60-second runs per client. One logical core equals 100%.</p>
 <h2>Frame pacing</h2>
 <table><thead><tr><th>Measurement</th><th>osu-rs</th><th>osu!lazer</th></tr></thead>
 <tbody><tr><td>Average FPS</td><td>999.5</td><td>973.6</td></tr><tr><td>P99 frame gap</td><td>1.69 ms</td><td>1.52 ms</td></tr><tr><td>P99.9 frame gap</td><td>2.08 ms</td><td>1.98 ms</td></tr><tr><td>P99 present to display</td><td>8.81 ms</td><td>8.90 ms</td></tr></tbody></table>
@@ -30,9 +31,20 @@
 <h2>What changed between runs?</h2><p>We alternated clients on one Windows 11 PC. Both used composited flip. osu-rs opened the map directly with Argon. Lazer started from its menus and its skin was unverified. Muting and exact start times also differed.</p>
 <p><a href="https://github.com/nevihub/osu-rs/tree/main/docs/bench#matched-borderless-runs">Versions and methodology</a> · <a href="https://github.com/nevihub/osu-rs/blob/main/docs/bench/windows-1000.json">All 16 runs</a></p></article><section><h2>Pure in a playtest</h2>
 <p>On December 25, build f10e239e averaged <strong>999.4 FPS</strong> across six short plays on Windows with DX12 and an RTX 2060. Peak working set reached <strong>274 MiB</strong>.</p>
+<picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="pure-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="pure-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="pure-dark.svg">
+  <img src="pure-light.svg" alt="Pure averaged 999.4 FPS and 44.4% of one core. Peak working set was 274 MiB. P99 frame intervals ranged from 1.151 to 1.343 ms." width="100%">
+</picture>
 <p>That’s 21 seconds of in-game measurements. There was no paired lazer run. <a href="https://github.com/nevihub/osu-rs/tree/main/docs/bench#pure-playtest">Inspect the six samples</a></p></section><section><h2>On integrated graphics</h2>
 <p>On an Intel UHD 620 laptop, osu-rs averaged 253 FPS without mods at 1080p on Linux. An Argon spinner dropped to about 45 FPS for two seconds. The screen was asleep and the map used substitute media.</p>
-<a href="https://github.com/nevihub/osu-rs/tree/main/docs/bench#linux-laptop-stress-test">Read the separate Linux stress test</a></section></main>
+<a href="https://github.com/nevihub/osu-rs/tree/main/docs/bench#linux-laptop-stress-test">Read the separate Linux stress test</a></section><section><h2>Uncapped test</h2><p>On December 14 we lifted both frame caps. Windows composited lazer while osu-rs ran in exclusive fullscreen. This earlier test used different display modes.</p><picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="bench-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="bench-dark.svg">
+  <img src="bench-light.svg" alt="Uncapped 1% lows were 1,684 FPS for osu-rs and 694 for lazer." width="100%">
+</picture><a href="https://github.com/nevihub/osu-rs/blob/main/docs/bench/windows-unlimited.json">All uncapped runs</a></section></main>
 <footer><a href="https://github.com/nevihub/osu-rs/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/nevihub/osu-rs/blob/main/docs/CODE-SIGNING.md">Privacy and signing</a>
 <p>osu-rs is an unofficial project. osu! is a trademark of ppy Pty Ltd, which does not sponsor or endorse this project.</p></footer>
 </body>

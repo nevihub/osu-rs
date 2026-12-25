@@ -1,7 +1,7 @@
 :root{color-scheme:dark;--pink:#ff92bf;--muted:#c8c1ce;--line:#393440}
 *{box-sizing:border-box}
 body{margin:auto;width:min(1140px,90%);background:#17151c;color:#faf8fb;font:18px/1.55 system-ui,sans-serif}
-header,nav,.brand,.graph div{display:flex;align-items:center;justify-content:space-between}
+header,nav,.brand{display:flex;align-items:center;justify-content:space-between}
 header{padding:24px 0;font-size:16px}
 nav{gap:clamp(12px,3vw,38px)}
 .brand{font-size:22px;gap:10px;font-weight:800}
@@ -25,10 +25,7 @@ strong{color:white}
 figure{margin:0}
 figure img{display:block;width:100%;aspect-ratio:16/9;border-radius:12px}
 figcaption{margin-top:10px;font-weight:650}
-.graph figcaption{font-size:21px;margin:10px 0 16px}
-.graph div,.note,footer{font-size:16px}
-.graph i{display:block;background:var(--pink);border-radius:2px;height:14px;margin:6px 0 16px}
-.graph i:last-child{background:#ada4ba}
+.note,footer{font-size:16px}
 .note{max-width:88ch}
 table{width:min(100%,740px);border-collapse:collapse;margin:26px 0;font-variant-numeric:tabular-nums}
 td,th{padding:12px 0;text-align:right;border-bottom:1px solid var(--line)}
@@ -45,3 +42,5 @@ header,table{font-size:14px}
 .btn{padding:11px 19px}
 }
 @media(max-width:380px){header{flex-wrap:wrap;gap:15px}nav{gap:10px}.hero a{font-size:15px}}
+picture img{display:block;max-width:900px;height:auto;margin:24px 0}
+@media(max-width:700px){picture img{max-width:460px;margin-inline:auto}}

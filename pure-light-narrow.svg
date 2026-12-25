@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="330" viewBox="0 0 400 330" font-family="Segoe UI, Arial, sans-serif" role="img">
+<title>osu-rs · Pure playtest</title>
+<rect width="400" height="330" rx="18" fill="#faf8fc"/>
+<text x="18" y="30" font-size="14" fill="#ac1958" font-weight="700" text-anchor="start">osu-rs  /  Windows</text>
+<text x="382" y="30" font-size="14" fill="#554c60" font-weight="400" text-anchor="end">2026-12-25</text>
+<text x="18" y="64" font-size="23" fill="#211d29" font-weight="700" text-anchor="start">Pure playtest</text>
+<text x="18" y="88" font-size="14" fill="#554c60" font-weight="400" text-anchor="start">f10e239e · 6 plays · 21.03 s · DX12</text>
+<text x="18" y="136" font-size="23" fill="#ac1958" font-weight="700" text-anchor="start">999.4</text>
+<text x="18" y="157" font-size="14" fill="#554c60" font-weight="400" text-anchor="start">Average FPS</text>
+<text x="139" y="136" font-size="23" fill="#ac1958" font-weight="700" text-anchor="start">44.4%</text>
+<text x="139" y="157" font-size="14" fill="#554c60" font-weight="400" text-anchor="start">CPU · one core</text>
+<text x="260" y="136" font-size="23" fill="#ac1958" font-weight="700" text-anchor="start">274 MiB</text>
+<text x="260" y="157" font-size="14" fill="#554c60" font-weight="400" text-anchor="start">Peak RAM</text>
+<path d="M18 176H382.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<text x="18" y="201" font-size="15" fill="#211d29" font-weight="600" text-anchor="start">P99 frame interval per play (ms)</text>
+<path d="M30 287H66.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<rect x="34" y="236" width="28" height="50" rx="4" fill="#086b85"/>
+<text x="48" y="228" font-size="14" fill="#211d29" font-weight="600" text-anchor="middle">1.343</text>
+<text x="48" y="309" font-size="14" fill="#554c60" font-weight="400" text-anchor="middle">1</text>
+<path d="M91 287H127.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<rect x="95" y="243" width="28" height="43" rx="4" fill="#086b85"/>
+<text x="109" y="235" font-size="14" fill="#211d29" font-weight="600" text-anchor="middle">1.151</text>
+<text x="109" y="309" font-size="14" fill="#554c60" font-weight="400" text-anchor="middle">2</text>
+<path d="M151 287H187.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<rect x="155" y="241" width="28" height="45" rx="4" fill="#086b85"/>
+<text x="169" y="233" font-size="14" fill="#211d29" font-weight="600" text-anchor="middle">1.215</text>
+<text x="169" y="309" font-size="14" fill="#554c60" font-weight="400" text-anchor="middle">3</text>
+<path d="M212 287H248.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<rect x="216" y="238" width="28" height="48" rx="4" fill="#086b85"/>
+<text x="230" y="230" font-size="14" fill="#211d29" font-weight="600" text-anchor="middle">1.279</text>
+<text x="230" y="309" font-size="14" fill="#554c60" font-weight="400" text-anchor="middle">4</text>
+<path d="M273 287H309.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<rect x="277" y="238" width="28" height="48" rx="4" fill="#086b85"/>
+<text x="291" y="230" font-size="14" fill="#211d29" font-weight="600" text-anchor="middle">1.279</text>
+<text x="291" y="309" font-size="14" fill="#554c60" font-weight="400" text-anchor="middle">5</text>
+<path d="M333 287H369.00" stroke="#e6e1ec" stroke-width="1" stroke-linecap="round"/>
+<rect x="337" y="238" width="28" height="48" rx="4" fill="#086b85"/>
+<text x="351" y="230" font-size="14" fill="#211d29" font-weight="600" text-anchor="middle">1.279</text>
+<text x="351" y="309" font-size="14" fill="#554c60" font-weight="400" text-anchor="middle">6</text>
+</svg>
