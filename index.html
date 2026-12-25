@@ -22,16 +22,16 @@
 <p>Play osu!standard offline in Rust. We’re working toward a one-to-one match for osu!lazer’s solo experience while using less CPU and memory.</p>
 <a class="btn" href="#play">Try Pure</a> <a href="compare.html">See benchmarks</a></div>
 <figure><img fetchpriority="high" src="04-gameplay-argon-autoplay.png" alt="Argon hit circles and slider during autoplay in osu-rs"></figure></section>
-<section><h2>How much lighter?</h2><p>In eight paired runs at a 1,000 FPS cap, an earlier osu-rs build used 67% less CPU and 78% less memory than osu!lazer. Lazer had a shorter P99 frame gap.</p><picture>
+<section><h2>How much lighter?</h2><p>At a 1,000 FPS cap, Pure used 75% less CPU and 79% less memory than osu!lazer on this PC. Pure had a shorter P99 frame gap in all eight rounds.</p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-1000-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="bench-1000-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="bench-1000-dark.svg">
-  <img src="bench-1000-light.svg" alt="At the 1,000 FPS cap, osu-rs averaged 194.4 MiB and 55.5% of one core versus 882.5 MiB and 170% for lazer. P99 frame gaps were 1.69 and 1.52 ms." width="100%">
-</picture><p class="note">December 13, 2026 · Gaster Blaster on autoplay · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060. Medians of eight 60-second runs per client. One logical core equals 100%.</p><a href="compare.html">Compare frame times and test conditions</a></section>
+  <img src="bench-1000-light.svg" alt="Pure used 185.5 MiB and 42.6% of one core versus 886.8 MiB and 168.3% for lazer. Median P99 frame gaps were 1.13 and 1.44 ms." width="100%">
+</picture><p class="note">December 25, 2026 · Gaster Blaster on autoplay · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060. Eight 60-second runs per client · Pure f10e239e and lazer 2026.1204.0-tachyon. Values above the round plot are medians. One logical core equals 100%.</p><a href="compare.html">Compare frame times and test conditions</a></section>
 <section><h2>Bring your maps and skins</h2><p>Pick a familiar difficulty and play it with your usual skin. osu-rs reads your existing library and leaves the originals untouched.</p>
 <div class="pair"><figure><img loading="lazy" src="02-song-select.png" alt="Song selection in osu-rs"><figcaption>Find a difficulty</figcaption></figure>
 <figure><img loading="lazy" src="03-mod-select.png" alt="Mod selection in osu-rs"><figcaption>Choose your mods</figcaption></figure></div></section>
-<section><h2>Pure in a playtest</h2>
+<section><h2>Separate short playtest</h2>
 <p>On December 25, build f10e239e averaged <strong>999.4 FPS</strong> across six short plays on Windows with DX12 and an RTX 2060. Peak working set reached <strong>274 MiB</strong>.</p>
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="pure-dark-narrow.svg">
