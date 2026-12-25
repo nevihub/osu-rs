@@ -79,7 +79,7 @@ pub struct LegacyBall {
 impl LegacyBall {
     /// lazer: LegacySliderBall.load and `onHitObjectApplied` (`velocity` is `Slider.Velocity`; `animation_start` the slider's
     /// `AnimationStartTime`).
-    pub fn add(tree: &mut Tree, parent: NodeId, pics: &BallPics, ball_colour: Color4, velocity: f64, animation_start: f64) -> LegacyBall {
+    pub fn add(tree: &mut Tree, parent: NodeId, pics: &BallPics, velocity: f64, animation_start: f64) -> LegacyBall {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "LegacySliderBall");
         tree.set_auto_size_axes(root, Axes::BOTH);
@@ -92,7 +92,7 @@ impl LegacyBall {
         let frame_delay = (0.15 / velocity * SIXTY_FRAME_TIME).max(SIXTY_FRAME_TIME);
         let anim = TextureAnimation::add(tree, root, &pics.frames, frame_delay, animation_start);
         centre(tree, anim.root);
-        tree.set_colour(anim.root, ColourInfo::from_color4(ball_colour));
+        tree.set_colour(anim.root, ColourInfo::from_color4(pics.colour));
         let spec = tree.add(root, Kind::Sprite);
         centre(tree, spec);
         tree.set_texture(spec, pics.spec.clone());

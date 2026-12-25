@@ -670,6 +670,6 @@ impl StateHooks for DrawableSpinner {
             self.piece.update_state_transforms(tree, state, offset, self.time_completed, hit_time);
         }
         // the mods' `ApplyCustomUpdateState` (subscribed when the drawable is added: before the first `UpdateState`)
-        self.vis.apply_spinner(tree, self.root, self.end_time, self.timing.time_preempt);
+        self.vis.apply_spinner(tree, self.root, self.piece.approach_circle(), self.start_time, self.end_time, self.timing.time_preempt);
     }
 }

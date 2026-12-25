@@ -371,7 +371,7 @@ impl DrawableSlider {
             // OsuLegacySkinTransformer: `SliderBall` is a `LegacySliderBall` when the skin has `sliderb` or `sliderb0`, else nothing
             match &l.slider_ball {
                 Some(pics) => {
-                    let b = LegacyBall::add(tree, ball_skin, pics, l.config.slider_ball, slider.velocity, animation_start);
+                    let b = LegacyBall::add(tree, ball_skin, pics, slider.velocity, animation_start);
                     let r = b.root;
                     lball = Some(b);
                     (r, r, r)
@@ -746,7 +746,7 @@ impl DrawableSlider {
         if let Some(l) = &self.legacy {
             // LegacySliderBody takes the accent colour (`AccentColour = GetBodyAccentColour`); LegacySliderBall tints with it when the skin allows
             Self::set_legacy_colours(tree, self.body.path, l, accent);
-            if let (Some(b), true) = (&self.ball.lball, l.config.allow_slider_ball_tint) {
+            if let (Some(b), true) = (&self.ball.lball, l.slider_ball.as_ref().is_some_and(|p| p.allow_tint)) {
                 b.tint(tree, accent);
             }
             return;

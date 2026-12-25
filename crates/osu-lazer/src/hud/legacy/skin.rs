@@ -88,6 +88,9 @@ pub trait LegacySkinSource {
         crate::legacy::LegacyFieldConfig::default()
     }
 
+    /// The settings the pieces read from the one source that supplies their picture.
+    fn source_config(&self, layer: usize) -> crate::legacy::LegacySourceConfig;
+
     /// Whether one source has the picture, without taking its pixels: a host whose pictures are shared
     /// (the app's skin stack) answers from its cache instead of copying the image out.
     fn exists_in(&self, layer: usize, name: &str) -> bool {
@@ -189,9 +192,9 @@ impl LegacyHudSkin {
     /// Reads everything the HUD needs from `src` and adds its glyph stores to `tree`.
     pub fn load(tree: &mut impl FontSlots, src: &dyn LegacySkinSource, label: &str) -> Result<LegacyHudSkin, FontError> {
         let cfg = src.config();
-        let score_font = LegacyFontStore::build(tree, src, &cfg.score_prefix, cfg.score_overlap, 0)?;
-        let combo_font = LegacyFontStore::build(tree, src, &cfg.combo_prefix, cfg.combo_overlap, 1)?;
-        let score_entry_font = LegacyFontStore::build(tree, src, "scoreentry", 1.0, 2)?;
+        let score_font = LegacyFontStore::build(tree, src, &cfg.score_prefix, cfg.score_overlap, 0, None)?;
+        let combo_font = LegacyFontStore::build(tree, src, &cfg.combo_prefix, cfg.combo_overlap, 1, None)?;
+        let score_entry_font = LegacyFontStore::build(tree, src, "scoreentry", 1.0, 2, None)?;
         let store = label;
         let pic = |name: &str, layer: usize| src.texture_in(layer, name).and_then(|i| Pic::from_image(i, store));
 
@@ -346,12 +349,6 @@ impl FolderIni {
         if let Some(v) = self.colour("SliderTrackOverride") {
             c.slider_track_override = Some(v);
         }
-        if let Some(v) = self.colour("SliderBall") {
-            c.slider_ball = v;
-        }
-        if let Some(v) = self.get_bool("AllowSliderBallTint") {
-            c.allow_slider_ball_tint = v;
-        }
         if let Some(v) = self.get_bool("SpinnerNoBlink") {
             c.spinner_no_blink = v;
         }
@@ -366,15 +363,6 @@ impl FolderIni {
         }
         if let Some(v) = self.get_bool("CursorExpand") {
             c.cursor_expand = v;
-        }
-        if let Some(v) = self.get_bool("CursorRotate") {
-            c.cursor_rotate = v;
-        }
-        if let Some(v) = self.get_bool("CursorCentre") {
-            c.cursor_centre = v;
-        }
-        if let Some(v) = self.get_bool("CursorTrailRotate") {
-            c.cursor_trail_rotate = v;
         }
         if let Some(v) = self.colour("StarBreakAdditive") {
             c.star_break_additive = v;
@@ -481,6 +469,20 @@ impl FolderSkin {
         c
     }
 
+    /// `classic`: the folder is lazer's classic skin, whose settings are made in code.
+    fn source_config(&self, classic: bool) -> crate::legacy::LegacySourceConfig {
+        use crate::legacy::LegacySourceConfig;
+        let base = if classic { LegacySourceConfig::classic() } else { LegacySourceConfig::default() };
+        let Some(ini) = &self.ini else { return base };
+        LegacySourceConfig {
+            slider_ball: ini.colour("SliderBall").unwrap_or(base.slider_ball),
+            allow_slider_ball_tint: ini.get_bool("AllowSliderBallTint").unwrap_or(base.allow_slider_ball_tint),
+            cursor_rotate: ini.get_bool("CursorRotate").unwrap_or(base.cursor_rotate),
+            cursor_centre: ini.get_bool("CursorCentre").unwrap_or(base.cursor_centre),
+            cursor_trail_rotate: ini.get_bool("CursorTrailRotate").unwrap_or(base.cursor_trail_rotate),
+        }
+    }
+
     fn field_config(&self) -> crate::legacy::LegacyFieldConfig {
         let mut c = crate::legacy::LegacyFieldConfig::default();
         if let Some(ini) = &self.ini {
@@ -523,6 +525,10 @@ impl LegacySkinSource for FolderSkin {
     fn field_config(&self) -> crate::legacy::LegacyFieldConfig {
         self.field_config()
     }
+
+    fn source_config(&self, _layer: usize) -> crate::legacy::LegacySourceConfig {
+        self.source_config(true)
+    }
 }
 
 
@@ -562,6 +568,10 @@ impl LegacySkinSource for FolderSkinStack {
 
     fn is_default_layer(&self, layer: usize) -> bool {
         layer + 1 == self.folders.len()
+    }
+
+    fn source_config(&self, layer: usize) -> crate::legacy::LegacySourceConfig {
+        self.folders[layer].source_config(self.is_default_layer(layer))
     }
 
     /// lazer: `ISkinSource.GetConfig` over the chain (`SkinManager.lookupWithFallback`): the last folder's answers first, then each

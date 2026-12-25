@@ -193,9 +193,14 @@ impl StackSource {
     }
 }
 
+fn colour(c: osu_skin::Colour) -> osu_ui::Color4 {
+    osu_ui::Color4::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, f32::from(c.a) / 255.0)
+}
+
 impl LegacySkinSource for StackSource {
     fn version_in(&self, layer: usize) -> Option<f32> {
-        Some(self.stack.layer(layer).config().version() as f32)
+        // lazer: LegacyBeatmapSkin.cs LegacyBeatmapSkin.GetConfig: a map's skin never answers its version
+        (!self.stack.is_map_layer(layer)).then(|| self.stack.layer(layer).config().version() as f32)
     }
 
     fn layers(&self) -> usize {
@@ -232,10 +237,22 @@ impl LegacySkinSource for StackSource {
         self.stack.layer(layer).options().is_classic_default
     }
 
+    // lazer: OsuLegacySkinTransformer.cs OsuLegacySkinTransformer.GetDrawableComponent (`new LegacySliderBall(this)`, `new LegacyCursor(this)`):
+    // the one skin's own answers, past the gates `BeatmapSkinProvidingContainer` puts on the map's
+    fn source_config(&self, layer: usize) -> osu_lazer::legacy::LegacySourceConfig {
+        let c = self.stack.layer(layer).config();
+        osu_lazer::legacy::LegacySourceConfig {
+            slider_ball: c.slider_ball().map_or(osu_ui::Color4::WHITE, colour),
+            allow_slider_ball_tint: c.allow_slider_ball_tint() == Some(true),
+            cursor_rotate: c.cursor_rotate().unwrap_or(true),
+            cursor_centre: c.cursor_centre().unwrap_or(true),
+            cursor_trail_rotate: c.cursor_trail_rotate().unwrap_or(true),
+        }
+    }
+
     /// The settings of the osu! ruleset's pieces over the chain (`ISkinSource.GetConfig`: the first source that answers).
     fn field_config(&self) -> osu_lazer::legacy::LegacyFieldConfig {
         let stack = &self.stack;
-        let colour = |c: osu_skin::Colour| osu_ui::Color4::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, f32::from(c.a) / 255.0);
         let hit_circle = stack.font(osu_skin::Font::HitCircle);
         let score = stack.font(osu_skin::Font::Score);
         osu_lazer::legacy::LegacyFieldConfig {
@@ -246,16 +263,11 @@ impl LegacySkinSource for StackSource {
             combo_colours: stack.combo_colours().iter().map(|&c| colour(c)).collect(),
             slider_border: colour(stack.slider_border()),
             slider_track_override: stack.slider_track_override().map(colour),
-            slider_ball: stack.custom_colour("SliderBall").map_or(osu_ui::Color4::WHITE, |l| colour(l.value)),
-            allow_slider_ball_tint: stack.config(|c| c.allow_slider_ball_tint()).is_some_and(|l| l.value),
             spinner_no_blink: stack.config(|c| c.spinner_no_blink()).is_some_and(|l| l.value),
             spinner_background: colour(stack.spinner_background()),
             score_prefix: score.prefix,
             score_overlap: score.overlap,
             cursor_expand: stack.cursor_expand(),
-            cursor_rotate: stack.cursor_rotate(),
-            cursor_centre: stack.cursor_centre(),
-            cursor_trail_rotate: stack.config(|c| c.cursor_trail_rotate()).is_none_or(|l| l.value),
             star_break_additive: colour(stack.star_break_additive()),
         }
     }
@@ -269,7 +281,7 @@ impl LegacySkinSource for StackSource {
             score_overlap: score.overlap,
             combo_prefix: combo.prefix,
             combo_overlap: combo.overlap,
-            input_overlay_text: text.map_or(osu_ui::Color4::BLACK, |c| osu_ui::Color4::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, f32::from(c.a) / 255.0)),
+            input_overlay_text: text.map_or(osu_ui::Color4::BLACK, colour),
         }
     }
 }
@@ -1437,6 +1449,67 @@ mod tests {
         assert!(!gated.exists_in(0, "hitcircle"));
         assert!(gated.texture_in(0, "hitcircle").is_none());
         assert_eq!(&gated.texture("hitcircle").expect("the user's hitcircle").rgba[0..4], &[10, 0, 0, 255]);
+    }
+
+    fn memory_skin(ini: &str, names: &[&str], options: osu_skin::SkinOptions) -> osu_skin::Skin {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut files = osu_skin::FileSet::new();
+        if !ini.is_empty() {
+            files.insert_memory("skin.ini", ini.as_bytes().to_vec());
+        }
+        for n in names {
+            files.insert_memory(&format!("{n}.png"), png.get_ref().clone());
+        }
+        osu_skin::Skin::from_files("test", files, options).unwrap()
+    }
+
+    fn field(stack: osu_skin::SkinStack) -> osu_lazer::legacy::LegacyFieldSkin {
+        let mut stores: Vec<(u32, osu_render::FontStore)> = Vec::new();
+        osu_lazer::legacy::LegacyFieldSkin::load(&mut stores, &StackSource::new(Arc::new(stack)), "test").unwrap()
+    }
+
+    fn classic() -> osu_skin::Skin {
+        memory_skin("", &["sliderb", "cursor", "cursortrail"], osu_skin::SkinOptions { is_classic_default: true, ..Default::default() })
+    }
+
+    #[test]
+    fn slider_ball_settings_come_from_the_skin_with_the_ball() {
+        let ball = |ini: &str, names: &[&str]| {
+            let b = field(osu_skin::SkinStack::new(memory_skin(ini, names, Default::default()), Some(classic()))).slider_ball.unwrap();
+            (b.colour, b.allow_tint)
+        };
+        let white = osu_ui::Color4::WHITE;
+        assert_eq!(ball("[General]\nVersion: 2.5\n", &["sliderb"]), (white, false));
+        assert_eq!(ball("[General]\nAllowSliderBallTint: 0\n", &["sliderb"]), (white, false));
+        assert_eq!(ball("[General]\nAllowSliderBallTint: 1\n[Colours]\nSliderBall: 255,0,0\n", &["sliderb"]), (osu_ui::Color4::new(1.0, 0.0, 0.0, 1.0), true));
+        // the classic skin's ball keeps the classic settings, whatever the user's skin.ini says
+        assert_eq!(ball("[General]\nAllowSliderBallTint: 0\n[Colours]\nSliderBall: 255,0,0\n", &[]), (colour(osu_skin::Colour::new(2, 170, 255, 255)), true));
+    }
+
+    #[test]
+    fn cursor_settings_come_from_the_skin_with_each_picture() {
+        let user = || memory_skin("[General]\nCursorRotate: 0\nCursorCentre: 0\nCursorTrailRotate: 0\n", &["cursor", "cursortrail"], Default::default());
+        let get = |stack| {
+            let c = field(stack).cursor;
+            (c.rotate, c.centre, c.trail_rotate, c.trail_centre)
+        };
+        assert_eq!(get(osu_skin::SkinStack::new(user(), Some(classic()))), (false, false, false, false));
+        let map = memory_skin("[General]\nMode: 0\n", &["cursor"], Default::default());
+        assert_eq!(get(osu_skin::SkinStack::new(user(), Some(classic())).with_beatmap(map, true, true)), (true, true, false, false));
+    }
+
+    #[test]
+    fn a_maps_slider_points_are_not_used() {
+        let points = ["sliderpoint10", "sliderpoint30"];
+        let user = memory_skin("[General]\nVersion: 2.5\n", &["slidertickmiss", "sliderendmiss"], Default::default());
+        let map = memory_skin("osu file format v14\n[General]\nMode: 0\n", &points, Default::default());
+        let f = field(osu_skin::SkinStack::new(user, Some(classic())).with_beatmap(map, true, true));
+        assert!(f.slider_point_10.is_none() && f.slider_point_30.is_none());
+        assert!(f.judgement("LargeTickMiss").is_some() && f.judgement("IgnoreMiss").is_some(), "the user's misses are not blocked");
+        // the same pictures in an old user skin are
+        let f = field(osu_skin::SkinStack::new(memory_skin("[General]\nVersion: 1.0\n", &points, Default::default()), Some(classic())));
+        assert!(f.slider_point_10.is_some() && f.slider_point_30.is_some());
     }
 
     #[test]

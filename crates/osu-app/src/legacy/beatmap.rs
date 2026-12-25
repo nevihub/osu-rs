@@ -166,10 +166,11 @@ impl MapSkin {
     }
 
     /// lazer: `OsuLegacySkinTransformer.IsProvidingLegacyResources` of the map's skin: `HasFont(LegacyFont.Combo)` (the picture
-    /// `<prefix>-0`) or `hasHitCircle` (the picture `hitcircle`). PROVEN by `reference/golden/mapskin-partial` (a map with only `hitcircle.png`
+    /// `<ComboPrefix or score>-0`) or `hasHitCircle` (the picture `hitcircle`). PROVEN by `reference/golden/mapskin-partial` (a map with only `hitcircle.png`
     /// plays classic over Argon and Triangles).
     pub fn provides_legacy_resources(&self) -> bool {
-        let prefix = SkinConfig::parse(&self.osu).hit_circle_prefix().map_or_else(|| "default".to_string(), str::to_string);
+        // lazer: LegacySkinTransformer.cs LegacySkinTransformer.IsProvidingLegacyResources, LegacySkinExtensions.cs GetFontPrefix (Combo)
+        let prefix = SkinConfig::parse(&self.osu).combo_prefix().map_or_else(|| "score".to_string(), str::to_string);
         let skin = self.skin();
         [format!("{prefix}-0"), "hitcircle".to_string()].iter().any(|n| skin.texture(n).ok().flatten().is_some())
     }
@@ -271,7 +272,7 @@ mod tests {
             v
         };
         let read = move |_: &str| Some(png.clone());
-        let with: Vec<String> = vec!["default-0.png".into(), "hitcircle.png".into()];
+        let with: Vec<String> = vec!["score-0.png".into()];
         assert!(MapSkin::read(OSU.as_bytes(), &with, &read, true, true).unwrap().provides_legacy_resources());
         let without: Vec<String> = vec!["hitcircleoverlay.png".into()];
         assert!(!MapSkin::read(OSU.as_bytes(), &without, &read, true, true).unwrap().provides_legacy_resources());
@@ -280,9 +281,14 @@ mod tests {
         assert!(MapSkin::read(OSU.as_bytes(), &circle_only, &read, true, true).unwrap().provides_legacy_resources());
         let cursor_only: Vec<String> = vec!["cursor.png".into()];
         assert!(!MapSkin::read(OSU.as_bytes(), &cursor_only, &read, true, true).unwrap().provides_legacy_resources());
-        // HitCirclePrefix of the map's own [Fonts] moves the font
-        let osu = format!("{OSU}\n[Fonts]\nHitCirclePrefix: fnt\n");
+        // the hit circle numbers are another font (`LegacyFont.HitCircle`)
+        let numbers: Vec<String> = vec!["default-0.png".into()];
+        assert!(!MapSkin::read(OSU.as_bytes(), &numbers, &read, true, true).unwrap().provides_legacy_resources());
+        // ComboPrefix of the map's own [Fonts] moves the font; HitCirclePrefix does not
         let prefixed: Vec<String> = vec!["fnt-0.png".into()];
-        assert!(MapSkin::read(osu.as_bytes(), &prefixed, &read, true, true).unwrap().provides_legacy_resources());
+        for (key, provides) in [("ComboPrefix", true), ("HitCirclePrefix", false)] {
+            let osu = format!("{OSU}\n[Fonts]\n{key}: fnt\n");
+            assert_eq!(MapSkin::read(osu.as_bytes(), &prefixed, &read, true, true).unwrap().provides_legacy_resources(), provides, "{key}");
+        }
     }
 }

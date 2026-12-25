@@ -50,6 +50,14 @@ impl SpinnerPiece {
         }
     }
 
+    /// `(Body.Drawable as IHasApproachCircle)?.ApproachCircle`: only the legacy spinners have one.
+    pub fn approach_circle(&self) -> Option<NodeId> {
+        match self {
+            SpinnerPiece::Legacy(l) => l.approach_circle,
+            _ => None,
+        }
+    }
+
     /// lazer: `DrawableHitObject.OnApply` of the spinner as the piece sees it (see `ArgonSpinner::apply`).
     pub fn apply(&mut self, tree: &mut Tree, timing: SpinnerTiming) {
         match self {

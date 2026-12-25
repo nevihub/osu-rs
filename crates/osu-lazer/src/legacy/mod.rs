@@ -17,4 +17,4 @@ pub mod skin;
 pub mod slider;
 pub mod spinner;
 
-pub use skin::{BallPics, CursorPics, Frames, LegacyFieldConfig, LegacyFieldSkin, SpinnerPics};
+pub use skin::{BallPics, CursorPics, Frames, LegacyFieldConfig, LegacyFieldSkin, LegacySourceConfig, SpinnerPics};

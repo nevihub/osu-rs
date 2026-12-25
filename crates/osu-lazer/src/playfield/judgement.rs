@@ -407,6 +407,7 @@ fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool, legacy: Op
     let lbody = legacy.and_then(|l| crate::legacy::judgement::create(tree, body, l, result));
     let content = match result {
         _ if lbody.is_some() => Body::Legacy,
+        _ if legacy.is_some_and(|l| l.hides_miss(result)) => Body::Empty(add_empty(tree, body)),
         HitResult::LargeTickHit | HitResult::SliderTailHit => {
             Body::Empty(add_empty(tree, body))
         }
@@ -635,6 +636,41 @@ fn play_ring_explosion(tree: &mut Tree, ring: NodeId, result: HitResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_skins_slider_points_hide_the_default_miss() {
+        use crate::hud::legacy::FolderSkinStack;
+        let base = std::env::temp_dir().join(format!("osu-rs-empty-miss-{}", std::process::id()));
+        let dirs = [base.join("user"), base.join("classic")];
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(dirs[0].join("skin.ini"), "[General]\nVersion: 1.0\n").unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255u8; 4])).save(dirs[0].join("sliderpoint30.png")).unwrap();
+        let mut tree = Tree::new();
+        tree.set_fonts(osu_render::FontStore::new(100.0));
+        let skin = Arc::new(LegacyFieldSkin::load(&mut tree, &FolderSkinStack::new(&dirs), "old").unwrap());
+        std::fs::remove_dir_all(base).unwrap();
+        let tick = create_pooled(&mut tree, HitResult::LargeTickMiss, false, Some(&skin));
+        assert!(matches!(tick.content, Body::Empty(_)), "sliderpoint30 without slidertickmiss draws nothing");
+        // no sliderpoint10: the search goes on to the default piece
+        let end = create_pooled(&mut tree, HitResult::IgnoreMiss, false, Some(&skin));
+        assert!(matches!(end.content, Body::Dot(_)));
+
+        // an empty miss plays and leaves like any other judgement
+        let root = tree.root();
+        let (layer, above) = (tree.add(root, Kind::Container), tree.add(root, Kind::Container));
+        let mut judgements = Judgements::default();
+        let j = Judged { index: 0, result: HitResult::LargeTickMiss, time: 1000.0, position: osu_core::Vec2::new(0.0, 0.0), scale: 1.0, accent: Color4::WHITE, triangles: false, legacy: Some(skin), hit_lighting: true };
+        judgements.show(&mut tree, layer, above, 1, &j);
+        for t in [1000.0, 1100.0] {
+            tree.set_clock_time(osu_ui::ClockId(0), t);
+            judgements.start_pending(&mut tree);
+            tree.update();
+            judgements.prune(&mut tree, t);
+        }
+        assert!(judgements.is_empty());
+    }
 
     #[test]
     fn judgements_pool_reuses_root_and_proxy_after_prune() {

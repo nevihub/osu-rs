@@ -9,6 +9,7 @@
 
 use crate::hud::legacy::text::{adopt_font_stores, FontSlots, LegacyFontStore};
 use crate::hud::legacy::{LegacySkinSource, SkinImage};
+use osu_judge::HitResult;
 use osu_render::FontError;
 use osu_ui::{v2, Color4, Texture, Tree, Vec2};
 
@@ -32,10 +33,6 @@ pub struct LegacyFieldConfig {
     pub slider_border: Color4,
     /// `OsuSkinColour.SliderTrackOverride`: the colour of the slider body in place of the combo colour.
     pub slider_track_override: Option<Color4>,
-    /// `OsuSkinColour.SliderBall` (`LegacySliderBall`): the skin's, else white.
-    pub slider_ball: Color4,
-    /// `SkinConfiguration.LegacySetting.AllowSliderBallTint`
-    pub allow_slider_ball_tint: bool,
     /// `OsuSkinConfiguration.SpinnerNoBlink` (`LegacyOldStyleSpinner`): the metre blinks unless this is true.
     pub spinner_no_blink: bool,
     /// `OsuSkinColour.SpinnerBackground` (`LegacyOldStyleSpinner`): the skin's, else (100, 100, 100).
@@ -46,12 +43,6 @@ pub struct LegacyFieldConfig {
     pub score_overlap: f32,
     /// `OsuSkinConfiguration.CursorExpand` (`OsuCursor.cursorExpand`): default true.
     pub cursor_expand: bool,
-    /// `OsuSkinConfiguration.CursorRotate` (`LegacyCursor.spin`): default true.
-    pub cursor_rotate: bool,
-    /// `OsuSkinConfiguration.CursorCentre` (`LegacyCursor`, `LegacyCursorTrail`): default true.
-    pub cursor_centre: bool,
-    /// `OsuSkinConfiguration.CursorTrailRotate` (`LegacyCursorTrail.AllowPartRotation`): default true.
-    pub cursor_trail_rotate: bool,
     /// `OsuSkinColour.StarBreakAdditive` (`LegacyCursorParticles`): the skin's, else (255, 182, 193).
     pub star_break_additive: Color4,
 }
@@ -67,19 +58,43 @@ impl Default for LegacyFieldConfig {
             combo_colours: crate::argon::colour::triangles_combo_colours().to_vec(),
             slider_border: Color4::WHITE,
             slider_track_override: None,
-            slider_ball: Color4::WHITE,
-            // the classic skin's `skin.ini` (lazer's DefaultLegacySkin): `AllowSliderBallTint: true`
-            allow_slider_ball_tint: true,
             spinner_no_blink: false,
             spinner_background: Color4::new(100.0 / 255.0, 100.0 / 255.0, 100.0 / 255.0, 1.0),
             score_prefix: "score".to_string(),
             score_overlap: 0.0,
             cursor_expand: true,
-            cursor_rotate: true,
-            cursor_centre: true,
-            cursor_trail_rotate: true,
             star_break_additive: Color4::new(1.0, 182.0 / 255.0, 193.0 / 255.0, 1.0),
         }
+    }
+}
+
+/// The settings lazer reads from one source alone, never the chain: `LegacySliderBall`, `LegacyCursor` and `LegacyCursorTrail` are given
+/// the skin that supplied their picture (`new LegacySliderBall(this)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LegacySourceConfig {
+    /// `OsuSkinColour.SliderBall`: the source's, else white.
+    pub slider_ball: Color4,
+    /// `SkinConfiguration.LegacySetting.AllowSliderBallTint`: true only when the source says so.
+    pub allow_slider_ball_tint: bool,
+    /// `OsuSkinConfiguration.CursorRotate`: default true.
+    pub cursor_rotate: bool,
+    /// `OsuSkinConfiguration.CursorCentre`: default true.
+    pub cursor_centre: bool,
+    /// `OsuSkinConfiguration.CursorTrailRotate`: default true.
+    pub cursor_trail_rotate: bool,
+}
+
+impl Default for LegacySourceConfig {
+    /// A source that sets none of them.
+    fn default() -> Self {
+        LegacySourceConfig { slider_ball: Color4::WHITE, allow_slider_ball_tint: false, cursor_rotate: true, cursor_centre: true, cursor_trail_rotate: true }
+    }
+}
+
+impl LegacySourceConfig {
+    // lazer: DefaultLegacySkin.cs DefaultLegacySkin.SetDefaultConfiguration
+    pub fn classic() -> Self {
+        LegacySourceConfig { slider_ball: Color4::new(2.0 / 255.0, 170.0 / 255.0, 1.0, 1.0), allow_slider_ball_tint: true, ..Default::default() }
     }
 }
 
@@ -187,6 +202,12 @@ pub struct CursorPics {
     pub ripple: Option<Frames>,
     /// `LegacyCursorTrail.DisjointTrail`: the source of `cursor` has no `cursormiddle`.
     pub disjoint_trail: bool,
+    /// `LegacyCursor.spin` and `centre`, from the source of `cursor`.
+    pub rotate: bool,
+    pub centre: bool,
+    /// `LegacyCursorTrail.AllowPartRotation` and `centre`, from the source of `cursortrail`.
+    pub trail_rotate: bool,
+    pub trail_centre: bool,
 }
 
 /// `LegacySkin.STABLE_MAGIC_SCALE_FACTOR`
@@ -239,6 +260,9 @@ pub struct BallPics {
     pub frames: Vec<Texture>,
     /// `sliderb-spec`
     pub spec: Option<Texture>,
+    /// `OsuSkinColour.SliderBall` and `AllowSliderBallTint` of the same source.
+    pub colour: Color4,
+    pub allow_tint: bool,
 }
 
 /// UiTreeCommand identifies a texture by the store that supplied it, including
@@ -283,8 +307,10 @@ impl LegacyFieldSkin {
         let hit_circle = pics("hitcircle");
         let slider_start = pics("sliderstartcircle");
         let slider_end = pics("sliderendcircle");
+        // lazer: OsuLegacySkinTransformer.cs OsuLegacySkinTransformer.GetDrawableComponent (HitCircleText: `MaxSizePerGlyph`)
+        let max_glyph = v2(OBJECT_RADIUS * 4.0 / 0.8, OBJECT_RADIUS * 4.0 / 0.8);
         let number_font = if src.exists(&format!("{}-0", config.hit_circle_prefix)) {
-            Some(LegacyFontStore::build(tree, src, &config.hit_circle_prefix, config.hit_circle_overlap, 3)?)
+            Some(LegacyFontStore::build(tree, src, &config.hit_circle_prefix, config.hit_circle_overlap, 3, Some(max_glyph))?)
         } else {
             None
         };
@@ -326,10 +352,16 @@ impl LegacyFieldSkin {
             .find(|&l| src.animated_in(l, "followpoint", "-") || src.exists_in(l, "followpoint"))
             .and_then(|l| layer_frames(src, l, "followpoint", "-", v2(OBJECT_RADIUS * 2.0, OBJECT_RADIUS), store));
         // lazer: OsuSkinComponents.SliderBall: the first source with `sliderb` or `sliderb0`; the pieces read that source only
-        let slider_ball = (0..src.layers()).find(|&l| src.exists_in(l, "sliderb") || src.exists_in(l, "sliderb0")).map(|l| BallPics {
-            nd: picture(l, "sliderb-nd", Some(max_follow)),
-            frames: layer_frames(src, l, "sliderb", "", max_follow, store).map_or_else(Vec::new, |f| f.frames),
-            spec: picture(l, "sliderb-spec", Some(max_follow)),
+        let slider_ball = (0..src.layers()).find(|&l| src.exists_in(l, "sliderb") || src.exists_in(l, "sliderb0")).map(|l| {
+            // lazer: LegacySliderBall.cs LegacySliderBall.load / LoadComplete (`skin.GetConfig`)
+            let c = src.source_config(l);
+            BallPics {
+                nd: picture(l, "sliderb-nd", Some(max_follow)),
+                frames: layer_frames(src, l, "sliderb", "", max_follow, store).map_or_else(Vec::new, |f| f.frames),
+                spec: picture(l, "sliderb-spec", Some(max_follow)),
+                colour: c.slider_ball,
+                allow_tint: c.allow_slider_ball_tint,
+            }
         });
         // lazer: LegacyReverseArrow.load
         let reverse_arrow = src.find_provider("reversearrow").and_then(|l| {
@@ -363,7 +395,7 @@ impl LegacyFieldSkin {
                 spin: tex("spinner-spin", None),
                 clear: tex("spinner-clear", None),
                 approach_circle_drawn: src.find_provider("spinner-top").is_some_and(|l| !src.is_default_layer(l)),
-                score_font: LegacyFontStore::build(tree, src, &config.score_prefix, config.score_overlap, 0)?,
+                score_font: LegacyFontStore::build(tree, src, &config.score_prefix, config.score_overlap, 0, None)?,
             }),
             None => None,
         };
@@ -371,7 +403,14 @@ impl LegacyFieldSkin {
         // pieces then read that source alone; NonPlayfieldSprite and LegacyCursorTrail.load scale the textures' `ScaleAdjust`
         let magic = |t: Texture| with_scale_adjust(&t, STABLE_MAGIC_SCALE_FACTOR);
         let cursor_layer = src.find_provider("cursor");
+        // lazer: LegacyCursor.cs LegacyCursor.load, LegacyCursorTrail.cs LegacyCursorTrail.load (`skin.GetConfig`)
+        let cursor_config = cursor_layer.map_or_else(LegacySourceConfig::default, |l| src.source_config(l));
+        let trail_config = src.find_provider("cursortrail").map_or_else(LegacySourceConfig::default, |l| src.source_config(l));
         let cursor = CursorPics {
+            rotate: cursor_config.cursor_rotate,
+            centre: cursor_config.cursor_centre,
+            trail_rotate: trail_config.cursor_trail_rotate,
+            trail_centre: trail_config.cursor_centre,
             cursor: cursor_layer.and_then(|l| picture(l, "cursor", None)).map(magic),
             middle: cursor_layer.and_then(|l| picture(l, "cursormiddle", None)).map(magic),
             trail: tex("cursortrail", None).map(magic),
@@ -406,6 +445,16 @@ impl LegacyFieldSkin {
             config,
             store: label.to_string(),
         })
+    }
+
+    /// Whether the skin answers a missed tick or slider end with nothing at all: its slider point hides the default judgement.
+    // lazer: OsuLegacySkinTransformer.cs OsuLegacySkinTransformer.GetDrawableComponent (`base.GetDrawableComponent(lookup) ?? Drawable.Empty()`)
+    pub fn hides_miss(&self, result: HitResult) -> bool {
+        match result {
+            HitResult::LargeTickMiss => self.slider_point_30.is_some() && self.judgement("LargeTickMiss").is_none(),
+            HitResult::IgnoreMiss => self.slider_point_10.is_some() && self.judgement("IgnoreMiss").is_none(),
+            _ => false,
+        }
     }
 
     /// The pictures of the judgement for a result name (`Miss`, `Meh`, `Ok`, `Great`, `LargeTickMiss`, `IgnoreMiss`).

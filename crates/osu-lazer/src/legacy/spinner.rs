@@ -68,7 +68,8 @@ pub struct LegacySpinner {
     spin: NodeId,
     clear: NodeId,
     /// `ApproachCircle`
-    approach_circle: Option<NodeId>,
+    /// `IHasApproachCircle.ApproachCircle`
+    pub approach_circle: Option<NodeId>,
     /// the `completed` bindable
     completed: bool,
     /// the number `spmCounter` shows (`None`: nothing yet), so a frame that changes nothing formats nothing

@@ -236,12 +236,6 @@ fn field_config(ini: Option<&Ini>) -> LegacyFieldConfig {
         c.slider_border = v;
     }
     c.slider_track_override = ini.colour("SliderTrackOverride");
-    if let Some(v) = ini.colour("SliderBall") {
-        c.slider_ball = v;
-    }
-    if let Some(v) = ini.get_bool("AllowSliderBallTint") {
-        c.allow_slider_ball_tint = v;
-    }
     if let Some(v) = ini.get_bool("SpinnerNoBlink") {
         c.spinner_no_blink = v;
     }
@@ -256,15 +250,6 @@ fn field_config(ini: Option<&Ini>) -> LegacyFieldConfig {
     }
     if let Some(v) = ini.get_bool("CursorExpand") {
         c.cursor_expand = v;
-    }
-    if let Some(v) = ini.get_bool("CursorRotate") {
-        c.cursor_rotate = v;
-    }
-    if let Some(v) = ini.get_bool("CursorCentre") {
-        c.cursor_centre = v;
-    }
-    if let Some(v) = ini.get_bool("CursorTrailRotate") {
-        c.cursor_trail_rotate = v;
     }
     if let Some(v) = ini.colour("StarBreakAdditive") {
         c.star_break_additive = v;
@@ -333,6 +318,9 @@ impl LegacySkinSource for SweepSource {
     }
     fn field_config(&self) -> LegacyFieldConfig {
         self.config.clone()
+    }
+    fn source_config(&self, layer: usize) -> osu_lazer::legacy::LegacySourceConfig {
+        self.inner.source_config(layer)
     }
 }
 

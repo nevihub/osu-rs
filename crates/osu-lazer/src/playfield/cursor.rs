@@ -102,7 +102,7 @@ impl Cursor {
         // through by `LegacyFieldSkin::load`), then TrianglesSkin: a chain without `cursortrail` ends at `DefaultCursorTrail`
         let (legacy_trail_texture, trail_params, triangles_trail) = match legacy {
             Some(l) => match &l.cursor.trail {
-                Some(t) => (Some(t.clone()), TrailParams::legacy(l.cursor.disjoint_trail, l.config.cursor_centre, l.config.cursor_trail_rotate), false),
+                Some(t) => (Some(t.clone()), TrailParams::legacy(l.cursor.disjoint_trail, l.cursor.trail_centre, l.cursor.trail_rotate), false),
                 None => (None, TrailParams::skinned(true), true),
             },
             None => (None, TrailParams::skinned(triangles), triangles),
@@ -161,7 +161,7 @@ impl Cursor {
         let trail_state = CursorTrail::new(tree, trail, legacy_trail_texture.unwrap_or(trail_texture), trail_params);
         // LegacyCursor.LoadComplete: `if (spin) ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`
         // `Spin` = `RotateTo(0).RotateTo(360, duration).Loop(0)`; osu-ui's sequence keeps the instant `RotateTo(0)` for `Loop` like the framework's.
-        if legacy_cursor.is_some_and(|l| l.config.cursor_rotate) {
+        if legacy_cursor.is_some_and(|l| l.cursor.rotate) {
             let s = tree.apply_op(expand_target, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
             tree.seq_append_op(s, Op::RotateTo { rotation: 360.0, duration: LEGACY_REVOLUTION_DURATION, easing: Easing::None });
             tree.seq_loop(s, 0.0);
@@ -371,7 +371,7 @@ fn add_osu_cursor(tree: &mut Tree, parent: NodeId, resume: bool, triangles: bool
                 tree.set_type_name(root, "LegacyCursor");
                 tree.set_size(root, v2(50.0, 50.0));
                 centre(tree, root);
-                let origin = if l.config.cursor_centre { Anchor::CENTRE } else { Anchor::TOP_LEFT };
+                let origin = if l.cursor.centre { Anchor::CENTRE } else { Anchor::TOP_LEFT };
                 let mut sprite = |tex: &Texture| {
                     let s = tree.add(root, Kind::Sprite);
                     tree.set_type_name(s, "NonPlayfieldSprite");

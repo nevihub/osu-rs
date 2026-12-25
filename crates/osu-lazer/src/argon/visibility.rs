@@ -193,8 +193,15 @@ impl ObjectVisibility {
         }
     }
 
-    /// `DrawableSpinner`: it stays until its end, then fades.
-    pub fn apply_spinner(&self, tree: &mut Tree, root: NodeId, end_time: f64, time_preempt: f64) {
+    /// `DrawableSpinner`: it stays until its end, then fades. `approach_circle`: the one of a file skin's spinner (`IHasApproachCircle`),
+    /// hidden even when only approach circles fade; a spinner is never the object with increased visibility.
+    // lazer: OsuModHidden.cs OsuModHidden.applyHiddenState, hideSpinnerApproachCircle
+    pub fn apply_spinner(&self, tree: &mut Tree, root: NodeId, approach_circle: Option<NodeId>, start_time: f64, end_time: f64, time_preempt: f64) {
+        if self.mods.hidden && let Some(a) = approach_circle {
+            absolute(tree, root, start_time - time_preempt, |t| {
+                fade_out(t, a, 0.0, Easing::None);
+            });
+        }
         // todo (lazer): hide background
         if self.mods.hidden && !self.mods.only_fade_approach_circles {
             absolute(tree, root, end_time, |t| {

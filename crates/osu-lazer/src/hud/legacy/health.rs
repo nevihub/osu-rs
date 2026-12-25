@@ -225,9 +225,8 @@ impl Marker {
             } else {
                 &self.normal
             };
-            if let Some(t) = pic.as_ref().and_then(|p| p.single()) {
-                tree.set_texture(self.main, Some(t.clone()));
-            }
+            // lazer: LegacyHealthDisplay.cs LegacyOldStyleMarker.Update: assigned even when the skin has no such picture
+            tree.set_texture(self.main, pic.as_ref().and_then(|p| p.single()).cloned());
         }
     }
 }
@@ -331,5 +330,29 @@ impl LegacyHealthDisplay {
                 tree.set_texture(self.fill_sprite, self.frames[i].single().cloned());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::legacy::SkinImage;
+
+    #[test]
+    fn a_missing_low_health_picture_clears_the_old_marker() {
+        let pic = |name: &str| Pic::from_image(SkinImage { name: name.into(), width: 4, height: 4, scale: 1.0, rgba: vec![255; 64].into() }, "health-test");
+        let mut pics = HealthPics { bg: None, new_style: false, fill_frames: Vec::new(), fill_frame_length_ms: 1000.0 / 60.0, fill_animated: false, marker: None, ki: pic("ki"), ki_danger: pic("kidanger"), ki_danger2: None };
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let shown = |tree: &Tree, d: &LegacyHealthDisplay| tree.node(d.marker.main).sprite.as_ref().unwrap().texture.as_ref().map(|t| t.width());
+        let d = LegacyHealthDisplay::add(&mut tree, root, &pics);
+        for (health, want) in [(1.0, Some(4)), (0.4, Some(4)), (0.1, None), (1.0, Some(4))] {
+            d.marker.update(&mut tree, health);
+            assert_eq!(shown(&tree, &d), want, "health {health}");
+        }
+        pics.ki_danger = None;
+        let d = LegacyHealthDisplay::add(&mut tree, root, &pics);
+        d.marker.update(&mut tree, 0.4);
+        assert_eq!(shown(&tree, &d), None);
     }
 }

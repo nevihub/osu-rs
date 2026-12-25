@@ -6,6 +6,7 @@
 //! The skin supplies a separate picture per glyph. Keep each picture's `ScaleAdjust` and make its texture with the store.
 
 use super::skin::LegacySkinSource;
+use crate::legacy::skin::with_maximum_size;
 use osu_render::{FontError, FontStore, TextureGlyph};
 use osu_ui::*;
 
@@ -64,11 +65,13 @@ pub(crate) fn adopt_font_stores<'a>(tree: &mut Tree, stores: Vec<(u32, FontStore
 }
 
 impl LegacyFontStore {
-    /// `LegacyGlyphStore` of `prefix` over the skin chain. Slots 0–3 are score, combo, score entry and hit circle number.
-    pub fn build(tree: &mut impl FontSlots, src: &dyn LegacySkinSource, prefix: &str, overlap: f32, slot: usize) -> Result<LegacyFontStore, FontError> {
+    /// `LegacyGlyphStore` of `prefix` over the skin chain, each glyph cropped to `max_size` (`MaxSizePerGlyph`). Slots 0–3 are score, combo, score entry and hit circle number.
+    pub fn build(tree: &mut impl FontSlots, src: &dyn LegacySkinSource, prefix: &str, overlap: f32, slot: usize, max_size: Option<Vec2>) -> Result<LegacyFontStore, FontError> {
         // lazer: LegacySpriteText.cs LegacyGlyphStore.Get uses each picture's own scale, including fallback glyphs.
         let glyphs: Vec<_> = GLYPHS.chars().filter_map(|character| {
             let img = src.texture(&format!("{prefix}-{}", lookup_name(character)))?;
+            // lazer: LegacySpriteText.cs LegacyGlyphStore.Get (`texture.WithMaximumSize(maxSize.Value)`)
+            let img = match max_size { Some(m) => with_maximum_size(&img, m), None => img };
             Some(TextureGlyph {
                 character, name: img.name, width: img.width, height: img.height, scale: img.scale, rgba: img.rgba,
             })
