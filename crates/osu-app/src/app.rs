@@ -317,6 +317,8 @@ pub(crate) struct App {
     /// The finished play's score for lazer's results screen, until the window's owner takes it.
     results_handoff: Option<crate::lazer_flow::ResultsHandoff>,
     outgoing_loader: Option<(crate::lazer_flow::LoaderRun, f64)>,
+    /// The loader once it is no longer drawn, freed over the next frames.
+    loader_unused: Option<crate::lazer_flow::LoaderRun>,
     /// Keep the clock and inputs at the start until the player appears.
     practice_entry: crate::frame::PracticeEntry,
     /// Name of the difficulty and the set's online id, for the saved score.
@@ -1133,10 +1135,13 @@ impl App {
         let hud_ms = self.practice_entry.hud_time(player, elapsed);
         self.update_pieces(t, info.window, drawable_player, (lazer_results && alpha > 0.0).then_some(hud_ms), Some(hud_ms));
         let Some(host) = self.renderer.as_mut() else { return };
-        if elapsed >= if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION }
-            && self.outgoing_loader.take().is_some()
-        {
-            crate::menu_bg::MenuBackground::evict_menu_logo(host);
+        if elapsed >= if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION } {
+            if let Some((run, _)) = self.outgoing_loader.take() {
+                crate::menu_bg::MenuBackground::evict_menu_logo(host);
+                self.loader_unused = Some(run);
+            } else if self.loader_unused.as_mut().is_some_and(|run| !run.free_some()) {
+                self.loader_unused = None; // a part a frame until here: with the logo's texture all at once cost up to 1 ms
+            }
         }
         let loader = self.outgoing_loader.as_mut().map(|(run, time_at_push)| {
             run.set_transition_time(*time_at_push + elapsed);

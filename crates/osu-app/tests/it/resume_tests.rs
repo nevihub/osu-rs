@@ -80,6 +80,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         score_completed_at: None,
         results_handoff: None,
         outgoing_loader: None,
+        loader_unused: None,
         practice_entry: crate::frame::PracticeEntry::new(first, lead_in),
         diff_name: String::new(),
         set_id: None,

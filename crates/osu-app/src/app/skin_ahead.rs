@@ -226,6 +226,7 @@ impl App {
         let mut scene = Scene::new();
         if let Some(f) = self.lazer_field.as_mut() { f.draw(&mut scene) }
         if let Some(h) = self.lazer_hud.as_mut() { h.draw(&mut scene) }
+        if self.replay.is_some() { self.replay_stats.paint(&mut scene, [w as f32, h as f32], self.pointer, start) } // laying its text out first costs 0.3 ms
         // (an error comes again, and is reported, in the play)
         if self.replay.is_some() && let Some(message) = &self.replay_message && let Ok(mut m) = crate::lazer_replay::ReplayMenus::load((w, h), message) {
             let hud_bottom = self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom());

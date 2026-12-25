@@ -423,3 +423,36 @@ fn the_loader_waits_for_the_background_and_not_for_a_broken_one() {
         assert_eq!(play.pf.background.is_some(), shown);
     }
 }
+
+/// Once the loader is off the screen the menu logo's texture goes with that frame and the loader a part a frame after it.
+#[test]
+fn the_loader_is_freed_over_several_frames() {
+    if std::env::var_os(CASE).is_none() {
+        run_alone("the_loader_is_freed_over_several_frames", "alone");
+        return;
+    }
+    look(Presentation::Lazer);
+    crate::settings::update_live(|s| s.fast_mode = false);
+    use osu_lazer::player_loader::{LoaderBeatmap, LoaderConfig, LoaderSettings};
+    let mut flow = crate::lazer_flow::Flow::new(crate::skin::asset_dir());
+    flow.begin_loader([640.0, 360.0], &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 0.7).unwrap();
+    let mut play = app("argon");
+    play.attach(None, renderer(), &mut Kit::default()).unwrap();
+    play.retain_loader(flow.loader.take().map(|run| (run, 0.0)), 0);
+    play.start = Instant::now();
+    play.frame();
+    assert!(play.outgoing_loader.is_some() && play.loader_unused.is_none(), "it fades out first");
+    let logo = osu_ui::texture::TextureStore::new(crate::skin::asset_dir().unwrap(), "resources", 2.0).get("Menu/logo").expect("the menu logo").image();
+    let on_gpu = |play: &mut App| play.renderer.as_mut().unwrap().ui_image_place(logo).is_some();
+    play.renderer.as_mut().unwrap().prewarm_ui_images(&[logo]);
+    assert!(on_gpu(&mut play));
+    play.start -= Duration::from_millis(700);
+    play.frame();
+    assert!(play.outgoing_loader.is_none() && play.loader_unused.is_some() && !on_gpu(&mut play), "the logo goes, the loader is still whole");
+    let mut frames = 0;
+    while play.loader_unused.is_some() {
+        play.frame();
+        frames += 1;
+    }
+    assert!((3..12).contains(&frames), "{frames} frames");
+}

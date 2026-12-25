@@ -364,6 +364,11 @@ pub struct LoaderRun {
 }
 
 impl LoaderRun {
+    /// See [`Tree::free_some`].
+    pub(crate) fn free_some(&mut self) -> bool {
+        self.stage.tree.free_some(64)
+    }
+
     // lazer: PlayerLoader.cs PlayerLoader.LogoArriving
     pub fn arrive_from_select(&mut self, from: osu_lazer::song_select::host::LogoPose) {
         let Some(logo) = &self.logo else { return };

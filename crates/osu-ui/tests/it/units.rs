@@ -639,3 +639,13 @@ fn cursor_leaving_the_window_clears_hover() {
     assert_eq!(input.hovered(), [button]);
     assert_eq!(*events.borrow(), ["MouseMove", "Hover"]);
 }
+
+/// A tree that is done with is freed a part at a time, everything its nodes and transforms hold with it.
+#[test]
+fn a_tree_can_be_freed_in_parts() {
+    let mut tree = Tree::new();
+    let nodes: Vec<_> = (0..149).map(|_| tree.add(tree.root(), Kind::Box)).collect(); // 150 with the root
+    for node in nodes { tree.apply_op(node, Op::FadeTo { alpha: 0.0, duration: 1000.0, easing: Easing::None }); }
+    tree.update();
+    assert_eq!([(); 4].map(|()| tree.free_some(64)), [true, true, false, false]);
+}

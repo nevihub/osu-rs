@@ -106,6 +106,16 @@ impl Default for Tree {
 }
 
 impl Tree {
+    /// Frees up to `n` nodes and transform sequences of a tree that is never used again, to spread its end over frames. `false`: none
+    /// are left.
+    pub fn free_some(&mut self, n: usize) -> bool {
+        let less = |len: usize| len.saturating_sub(n);
+        self.nodes.truncate(less(self.nodes.len()));
+        self.recs.truncate(self.nodes.len());
+        self.seqs.truncate(less(self.seqs.len()));
+        !(self.nodes.is_empty() && self.seqs.is_empty())
+    }
+
     /// A tree with one root container (id 0) and one clock (`ClockId(0)`, time 0).
     pub fn new() -> Tree {
         let mut root = Node::new(Kind::Container);
