@@ -881,7 +881,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     // lazer: ResultsScreen.cs ResultsScreen.OnExiting and PlayApplause
     fn stop_applause(&mut self) {
         if let Some((audio, id)) = self.applause.take() {
-            audio.stop_ui_sample(id);
+            audio.stop_sample(id);
         }
     }
 

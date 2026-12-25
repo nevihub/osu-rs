@@ -235,6 +235,8 @@ impl App {
             self.replay_ahead = Some(m);
         }
         r.prewarm_scene(&scene);
+        // the first pause or fail does not build them in its own frame (3 ms)
+        if self.lazer_results() { self.overlays_ahead = r.prewarm_new_ui_images(|_| keys_overlays::build_overlays((w, h), self.lazer_field.as_ref())) }
         kit.skin = Some(self.legacy.take());
         kit.lazer_hud = self.lazer_hud.take().or(kit.lazer_hud.take());
         kit.lazer_field = self.lazer_field.take().or(kit.lazer_field.take());

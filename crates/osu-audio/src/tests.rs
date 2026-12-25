@@ -486,14 +486,14 @@
         let other = engine.load_sample(wav).unwrap();
         engine.play_sample(id, 0.8);
         assert!((device.step()[0] - 0.2).abs() < 0.001);
-        assert!(engine.stop_ui_sample(id));
+        assert!(engine.stop_sample(id));
         engine.play_sample(other, 0.4);
-        assert!(!engine.stop_ui_sample(other));
         assert!((device.step()[0] - 0.1).abs() < 0.001);
         engine.play_sample(id, 0.8);
-        assert!(engine.stop_ui_sample(id));
+        assert!(engine.stop_sample(id));
         engine.play_sample(id, 0.6);
         assert!((device.step()[0] - 0.25).abs() < 0.001);
+        assert!(engine.stop_sample(other) && (device.step()[0] - 0.15).abs() < 0.001);
     }
 
     #[test]

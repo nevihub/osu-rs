@@ -15,10 +15,10 @@
 //!
 //! Skips (saying so) when a golden or `.assets/lazer` is missing.
 
-use crate::common::golden;
+use crate::common::{golden, isolated_home};
 use osu_app::lazer_play::PlayMenus;
 use osu_app::play_keys::{RetryHold, RETRY_FADE_OUT_MS, RETRY_HOLD_MS, RETRY_RELEASE_HOLD_MS};
-use osu_app::sounds::plan::Builtin;
+use osu_app::sounds::{fail_sound, plan::Builtin, FailSound};
 use osu_audio::fail::{frequency, low_pass_cutoff, DURATION_MS, FILTER_Q, HIGH_PASS_CUTOFF, LOW_PASS_END_CUTOFF, MAX_LOW_PASS_CUTOFF, VOLUME};
 use osu_audio::{AudioConfig, AudioEngine, FakeAudioDevice, FakeDeviceConfig};
 use osu_lazer::overlay::PlayInfo;
@@ -27,6 +27,7 @@ use osu_lazer::track_audio::TrackAudio;
 use osu_render::FontStore;
 use osu_ui::Tree;
 use serde_json::Value;
+use std::{sync::Arc, time::{Duration, Instant}};
 
 
 fn series(g: &Value, name: &str) -> Vec<(f64, f64)> {
@@ -118,9 +119,105 @@ fn the_fail_sound_plays_once_like_the_oracle_traces() {
         return;
     };
     assert_eq!(render_peak(&mut dev, 5), 0.0, "silent before the fail sound");
-    m.play_sample(&audio, "Gameplay/Argon/failsound");
+    let sound = Arc::new(fail_sound(Some("argon"), None, false).expect("Argon's fail sound"));
+    let FailSound::Resource(path) = &*sound else { panic!("Argon has no skin files") };
+    assert!(path.ends_with("Samples.Gameplay.Argon.failsound.wav"), "{}", path.display());
+    m.play_fail_sound(&audio, &sound);
+    assert_eq!(render_peak(&mut dev, 5), 0.0, "the fail's own frame does not wait for the decoder");
+    wait_for_sounds(&mut m, &audio);
     let peak = render_peak(&mut dev, 100);
     assert!(peak > 0.05, "ours plays Gameplay/Argon/failsound audibly (peak {peak})");
+
+    // lazer: Player.OnExiting stops it. The next fail of the play has it decoded, in one engine slot.
+    m.stop_sounds(&audio);
+    render_peak(&mut dev, 5);
+    assert_eq!(render_peak(&mut dev, 20), 0.0, "a retry stops the fail sound");
+    let loaded = audio.sample_count();
+    m.play_fail_sound(&audio, &sound);
+    assert!(!m.loading_sound());
+    assert!(render_peak(&mut dev, 100) > 0.05, "the second fail plays at once");
+    assert_eq!(audio.sample_count(), loaded);
+}
+
+/// Runs frames until no worker decodes a sound any more, and one more.
+fn wait_for_sounds(m: &mut PlayMenus, audio: &AudioEngine) {
+    let started = Instant::now();
+    while m.loading_sound() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the sound never arrives");
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(m.needs_frame(), "a sound on its way is asked for every frame");
+        let _ = m.frame(audio);
+    }
+    let _ = m.frame(audio);
+}
+
+/// A sound still being decoded when the play goes on, restarts or is left never starts.
+#[test]
+fn a_late_sound_never_starts_after_the_play_went_on() {
+    let Some((mut m, audio, mut dev)) = menus() else {
+        skipped!("lazer's extracted resources are missing");
+        return;
+    };
+    let info = PlayInfo { progress: None, accuracy: None };
+    let sound = Arc::new(fail_sound(Some("argon"), None, false).expect("Argon's fail sound"));
+    // retry or exit during the fail animation
+    m.play_fail_sound(&audio, &sound);
+    m.stop_sounds(&audio);
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = m.frame(&audio);
+    assert_eq!(render_peak(&mut dev, 60), 0.0, "the fail sound stays silent after a retry");
+    // retry from the pause menu, before the loop was there
+    m.show_pause(0, info);
+    let _ = m.frame(&audio);
+    assert!(m.loading_sound(), "the first pause decodes the loop on a worker");
+    m.hide_all();
+    m.stop_sounds(&audio);
+    std::thread::sleep(Duration::from_millis(300));
+    wait_for_sounds(&mut m, &audio);
+    render_peak(&mut dev, 30);
+    assert_eq!((audio.stats().active_loops, render_peak(&mut dev, 60)), (0, 0.0), "the pause loop stays silent after a retry");
+    // the next pause has it: no worker, and it plays
+    m.show_pause(0, info);
+    let _ = m.frame(&audio);
+    assert!(!m.loading_sound());
+    render_peak(&mut dev, 1);
+    assert_eq!(audio.stats().active_loops, 1);
+
+    // unpaused before the loop was there: even inside the 200 ms fade-out window, nothing starts playing
+    let (mut m, audio, mut dev) = menus().unwrap();
+    m.show_pause(0, info);
+    let _ = m.frame(&audio);
+    m.hide_all();
+    wait_for_sounds(&mut m, &audio);
+    render_peak(&mut dev, 30);
+    assert_eq!((audio.stats().active_loops, render_peak(&mut dev, 60)), (0, 0.0), "the pause loop stays silent after an unpause");
+}
+
+/// lazer's order for the fail sound: the map's own file, the skin's (a silent one ends the search), then lazer's resource.
+#[test]
+fn the_fail_sound_is_the_first_skins_that_has_one() {
+    isolated_home("break_fail_oracle_audio::the_fail_sound_is_the_first_skins_that_has_one", |home| {
+        let wav = |level: u8| osu_app::wav_bytes(1, 44_100, 16, &[level; 4410]);
+        let skin = |name: &str, file: Option<Vec<u8>>| {
+            let dir = home.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("skin.ini"), "[General]\nName: x\n").unwrap();
+            if let Some(bytes) = file { std::fs::write(dir.join("FailSound.wav"), bytes).unwrap() }
+            dir.to_string_lossy().into_owned()
+        };
+        let (a, b) = (skin("a", Some(wav(1))), skin("b", Some(wav(2))));
+        let read = |skin: &str, map: Option<osu_app::sounds::FileReader<'_>>| fail_sound(Some(skin), map, false).map(|s| s.read().expect("its file"));
+        assert_eq!((read(&a, None), read(&b, None)), (Some(wav(1)), Some(wav(2))), "each skin has its own");
+        assert_eq!(read(&skin("silent", Some(osu_app::wav_bytes(1, 44_100, 16, &[]))), None), None, "a silent file fails without a sound");
+        let map = |name: &str| (name == "failsound.wav").then(|| wav(3));
+        assert_eq!((read(&a, Some(&map)), read("argon", Some(&map))), (Some(wav(3)), Some(wav(3))), "the map's file comes first");
+        let classic = std::fs::read(home_classic().join("failsound.mp3")).unwrap();
+        assert_eq!(read(&skin("none", None), None), Some(classic), "lazer's classic skin is behind a file skin");
+    });
+}
+
+fn home_classic() -> std::path::PathBuf {
+    std::env::var_os("OSU_RS_CLASSIC").unwrap().into()
 }
 
 #[test]
@@ -207,6 +304,7 @@ fn the_pause_loop_starts_and_stops_with_the_menu_overlays() {
     m.show_pause(0, PlayInfo { progress: None, accuracy: None });
     // The fade-in (InQuint over the probe's 200 ms) is nearly silent at first, then the loop is audible.
     let _ = m.frame(&audio);
+    wait_for_sounds(&mut m, &audio);
     let early = render_peak(&mut dev, 20);
     std::thread::sleep(std::time::Duration::from_millis(260));
     let _ = m.frame(&audio);

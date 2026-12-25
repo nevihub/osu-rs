@@ -17,7 +17,7 @@ use crate::skin::Assets;
 use crate::ui_assets::UiAssets;
 use crate::offscreen::{load_replay_checked, Replay};
 use crate::timed::{Button, Feeder, InputKind, TimedInput};
-use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
+use crate::sounds::{AudioSettings, SoundPlan, SoundPlayer, TimedSound};
 use crate::music_gate::{MusicGate, Poll};
 use osu_audio::{AudioEngine, Clock, SpeedMode};
 use osu_core::{Mods, PlayableBeatmap};
@@ -339,8 +339,8 @@ pub(crate) struct App {
     legacy: Option<crate::legacy::Legacy>,
     /// The map's own skin files (lazer: `LegacyBeatmapSkin`), when `BeatmapSkins` or `BeatmapColours` is on and the user's skin is a file skin.
     map_skin: Option<Arc<crate::legacy::beatmap::MapSkin>>,
-    /// The map's own `failsound` files (`BeatmapHitsounds` on).
-    map_fail_sound: Vec<(String, Vec<u8>)>,
+    /// The sound of a fail; `None` plays nothing.
+    fail_sound: Option<Arc<crate::sounds::FailSound>>,
     /// The three beatmap toggles this play was made with (`BeatmapSkins`, `BeatmapColours`, effective `BeatmapHitsounds`):
     /// lazer binds them live to the play's skin container, so the window owner rebuilds a prepared play when they moved
     /// after `Prepare` (see [`App::loader_toggles_changed`]).
@@ -353,6 +353,8 @@ pub(crate) struct App {
     lazer_field: Option<crate::lazer_field::LazerField>,
     /// lazer's pause, fail and click-to-resume overlays, built when the first one is wanted (see [`crate::lazer_play`]).
     lazer_play: Option<crate::lazer_play::PlayMenus>,
+    /// The same overlays built behind the loader, until the first one is wanted.
+    overlays_ahead: Option<crate::lazer_play::PlayMenus>,
     play_menu_events: Vec<crate::lazer_play::PlayMenuEvent>,
     /// The fail animation of a Presentation=Lazer play started at this moment (`FailAnimationContainer.Start`).
     fail_started: Option<Instant>,
@@ -948,22 +950,8 @@ impl App {
             if self.lazer_overlays() {
                 // lazer: FailAnimationContainer.Start (2.5 s of effects and the fail sound), then the FailOverlay
                 self.fail_started = Some(Instant::now());
-                // lazer: `SampleInfo("Gameplay/failsound")` through the skin chain: Argon has its own (`Gameplay/Argon/failsound`).
-                // A folder skin's own `failsound` file answers first (`Skin.GetSample`); the built-in skins play lazer's resource by name.
-                let file = crate::sounds::fail_sound_file(self.args.skin.as_deref(), &self.map_fail_sound, self.map_skin.as_deref().is_some_and(|m| m.classic)).and_then(|b| self.audio.load_sample(b).ok());
-                if let Some(id) = file {
-                    self.audio.play_sample_pitched(id, 1.0, 0.0, 1.0);
-                } else {
-                    let name = crate::skin::asset_dir()
-                        .map(crate::sounds::plan::Resources::Dir)
-                        .and_then(|res| {
-                            let b = crate::legacy::chosen_class(self.args.skin.as_deref()).as_deref().and_then(crate::sounds::plan::Builtin::of_class)?;
-                            b.resource_names("Gameplay/failsound").into_iter().find(|n| res.get(n).is_some())
-                        })
-                        .unwrap_or_else(|| "Gameplay/failsound".to_string());
-                    if let Some(m) = self.lazer_play.as_mut() {
-                        m.play_sample(&self.audio, &name);
-                    }
+                if let (Some(m), Some(sound)) = (self.lazer_play.as_mut(), &self.fail_sound) {
+                    m.play_fail_sound(&self.audio, sound);
                 }
             }
             if self.lazer_results()
@@ -2244,7 +2232,7 @@ fn stop_overlay_loops(
     menus: Option<&mut crate::lazer_play::PlayMenus>,
 ) {
     if let Some(menus) = menus {
-        menus.stop_pause_loop(audio);
+        menus.stop_sounds(audio);
     }
 }
 

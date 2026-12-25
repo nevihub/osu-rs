@@ -216,10 +216,10 @@ impl AudioEngine {
         queued
     }
 
-    /// Stop this UI sample's one-shots, including earlier plays queued in the same buffer.
-    /// Returns false for a map sample, a stale id or a full trigger queue.
-    pub fn stop_ui_sample(&self, id: SampleId) -> bool {
-        id.slot() >= MAX_SAMPLES && sample_is_loaded(&self.shared.sample_ids, id)
+    /// Stop this sample's one-shots, including earlier plays queued in the same buffer.
+    /// Returns false for a stale id or a full trigger queue.
+    pub fn stop_sample(&self, id: SampleId) -> bool {
+        sample_is_loaded(&self.shared.sample_ids, id)
             && self.shared.triggers.push(Trigger { sample: id.0, kind: TriggerKind::Stop, ..Trigger::default() })
     }
 

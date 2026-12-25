@@ -4,6 +4,7 @@
 use super::*;
 use crate::legacy::beatmap::MapSkin;
 use crate::settings::Presentation;
+use crate::sounds::make_plan;
 
 const MAP: &[u8] = include_bytes!("../../../../reference/maps/stacks.osu");
 const WHOLE: usize = 100_000;
@@ -251,6 +252,8 @@ fn a_second_play_with_the_same_file_skin_is_built_behind_the_loader() {
         app.attach(None, r, &mut kit).unwrap();
         assert!(app.lazer_hud.as_ref().is_some_and(|h| h.is_built()) && app.lazer_field.as_ref().is_some_and(|f| f.is_built()), "play {round}: used as built");
         assert!(kit.skin_opened.is_none(), "play {round}: the opened skin goes with the attach");
+        assert!(app.overlays_ahead.is_some() && app.lazer_play.is_none(), "play {round}: the pause and fail overlays wait");
+        assert!(app.lazer_overlays() && app.lazer_play.is_some() && app.overlays_ahead.is_none(), "play {round}: and are the ones shown");
         // (what `detach` does, which needs a window)
         osu_render::restore_font_pages();
         r = app.renderer.take().unwrap();

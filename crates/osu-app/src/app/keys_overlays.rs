@@ -362,29 +362,17 @@ impl App {
         }
     }
 
-    /// Presentation=Lazer with the menu's lazer screens: the pause, fail and resume overlays are lazer's (built on first use).
+    /// Presentation=Lazer with the menu's lazer screens: the pause, fail and resume overlays are lazer's (built behind the loader, else on first use).
     pub(super) fn lazer_overlays(&mut self) -> bool {
         if !self.lazer_results() {
             return false;
         }
         if self.lazer_play.is_none() {
-            let (Some(assets), Some(r)) = (crate::skin::asset_dir(), self.renderer.as_ref()) else { return false };
-            let (w, h) = r.size();
-            let started = Instant::now();
-            let fonts = match crate::lazer_select::read_fonts(&assets) {
-                Ok(f) => f,
-                Err(e) => {
-                    crate::diag_warn!("lazer overlays: {e}");
-                    return false;
-                }
-            };
-            // FontAwesome.Solid.Download: the glyph of the fail overlay's save button
-            let icon = osu_ui::icons::IconStore::load(&assets).ok().and_then(|mut s| s.solid('\u{f019}'));
-            let cursor_skin = self.lazer_field.as_ref().map(|f| (f.skin_is_triangles(), f.legacy_skin()));
-            self.lazer_play = Some(crate::lazer_play::PlayMenus::new(fonts, &assets, [w as f32, h as f32], icon, cursor_skin));
-            crate::say!("timing: lazer pause and fail overlays built in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+            let Some(size) = self.renderer.as_ref().map(|r| r.size()) else { return false };
+            self.lazer_play = self.overlays_ahead.take().or_else(|| build_overlays(size, self.lazer_field.as_ref()));
+            if let Some(m) = self.lazer_play.as_mut() { m.begin(size) }
         }
-        true
+        self.lazer_play.is_some()
     }
 
     /// A lazer overlay owns the keys and the pointer now (the pause, fail or resume overlay, or the fail animation before the overlay).
@@ -755,4 +743,18 @@ impl App {
             self.next_frame = if now >= due { now + cost } else { due };
         }
     }
+}
+
+/// lazer's overlays of a play over `field`, whose skin the resume cursor wears.
+pub(super) fn build_overlays((w, h): (u32, u32), field: Option<&crate::lazer_field::LazerField>) -> Option<crate::lazer_play::PlayMenus> {
+    let assets = crate::skin::asset_dir()?;
+    let started = Instant::now();
+    let fonts = crate::lazer_select::read_fonts(&assets).inspect_err(|e| crate::diag_warn!("lazer overlays: {e}")).ok()?;
+    // FontAwesome.Solid.Download: the glyph of the fail overlay's save button (one for the run: a registered picture stays)
+    static ICON: std::sync::OnceLock<Option<osu_ui::Texture>> = std::sync::OnceLock::new();
+    let icon = ICON.get_or_init(|| osu_ui::icons::IconStore::load(&assets).ok().and_then(|mut s| s.solid('\u{f019}'))).clone();
+    let cursor_skin = field.map(|f| (f.skin_is_triangles(), f.legacy_skin()));
+    let menus = crate::lazer_play::PlayMenus::new(fonts, &assets, [w as f32, h as f32], icon, cursor_skin);
+    crate::say!("timing: lazer pause and fail overlays built in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    Some(menus)
 }

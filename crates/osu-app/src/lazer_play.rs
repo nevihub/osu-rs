@@ -10,7 +10,8 @@
 use crate::lazer_menu::ui_key;
 use crate::lazer_select::SampleBank;
 use crate::timed::Button;
-use osu_audio::{AudioEngine, LoopHandle, SampleId};
+use crate::sounds::FailSound;
+use osu_audio::{AudioEngine, DecodedSample, LoopHandle, PreparedUiSample, SampleId};
 use osu_lazer::actions::global_action_bindings;
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::overlay::{add_fail_overlay, add_pause_overlay, GameplayMenuOverlay, MenuActions, PlayInfo};
@@ -23,6 +24,7 @@ use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{mpsc::{Receiver, TryRecvError}, Arc};
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
@@ -122,6 +124,26 @@ pub fn route_overlay_key(
     OverlayKeyAction::Consumed
 }
 
+/// A sound a worker decodes; `None` comes back for one that cannot be played. Dropping it drops the sound.
+type Decoding<T> = Receiver<Option<T>>;
+
+fn decode_on_worker<T: Send + 'static>(name: &str, decode: impl FnOnce() -> Option<T> + Send + 'static) -> Decoding<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // (a thread that cannot start drops `tx`, which reads as a sound that cannot be played)
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || { let _ = tx.send(decode()); });
+    rx
+}
+
+/// The worker's answer, once: `None` while it still decodes.
+fn take_decoded<T>(loading: &mut Option<Decoding<T>>) -> Option<Option<T>> {
+    let answer = match loading.as_ref()?.try_recv() {
+        Err(TryRecvError::Empty) => return None,
+        answer => answer.ok().flatten(),
+    };
+    *loading = None;
+    Some(answer)
+}
+
 enum PlayInput {
     Ui(Input),
 }
@@ -153,7 +175,13 @@ pub struct PlayMenus {
     key_x: bool,
     samples: SampleBank,
     assets: PathBuf,
-    loop_sample: Option<(Option<SampleId>, Option<LoopHandle>)>,
+    /// The pause loop: on its way from the worker, then its id (`Some(None)`: it cannot be played), and the running loop.
+    loop_loading: Option<Decoding<(PathBuf, PreparedUiSample)>>,
+    loop_sample: Option<Option<SampleId>>,
+    loop_handle: Option<LoopHandle>,
+    /// The fail sound: on its way from the worker, then kept for the play's next fail.
+    fail_loading: Option<Decoding<DecodedSample>>,
+    fail_sample: Option<SampleId>,
     /// A pause loop that was started (`Gameplay/pause-loop`).
     loop_playing: bool,
     /// Escape/pause held during a resume overlay (`HoldButton.BeginConfirm` with `AlwaysRequireHoldingForPause`):
@@ -206,10 +234,13 @@ impl PlayMenus {
             let events = events.clone();
             Box::new(move |_: &mut Tree, _: &mut dyn osu_lazer::report::Reporter| events.borrow_mut().push(e)) as osu_lazer::button::ButtonAction
         };
-        let mut textures = TextureStore::new(assets, "resources", 2.0);
-        let trail_texture = textures
-            .get("Cursor/cursortrail")
-            .unwrap_or_else(osu_lazer::resume::resume_no_trail);
+        // one of each for the run: a registered picture stays, and every play builds these overlays
+        static CURSORS: std::sync::OnceLock<[Option<Texture>; 2]> = std::sync::OnceLock::new();
+        let [trail, menu_cursor] = CURSORS.get_or_init(|| {
+            let mut textures = TextureStore::new(assets, "resources", 2.0);
+            ["Cursor/cursortrail", "Cursor/menu-cursor"].map(|name| textures.get(name))
+        });
+        let trail_texture = trail.clone().unwrap_or_else(osu_lazer::resume::resume_no_trail);
         let (triangles, legacy) = cursor_skin.unwrap_or((false, None));
         // Player.load: the resume overlay is in the ruleset, below the pause and fail overlays
         let adjust = tree.add(root, Kind::Container);
@@ -241,7 +272,7 @@ impl PlayMenus {
             hover,
             play_info(&info),
         );
-        let menu_cursor = crate::menu_cursor::Sprite::new(&mut tree, content, textures.get("Cursor/menu-cursor"));
+        let menu_cursor = crate::menu_cursor::Sprite::new(&mut tree, content, menu_cursor.clone());
         let mut p = Pending::default();
         pause.load_complete(&mut tree, &mut p);
         fail.load_complete(&mut tree, &mut p);
@@ -272,7 +303,11 @@ impl PlayMenus {
             key_x: false,
             samples: SampleBank::new(Some(assets.to_path_buf())),
             assets: assets.to_path_buf(),
+            loop_loading: None,
             loop_sample: None,
+            loop_handle: None,
+            fail_loading: None,
+            fail_sample: None,
             loop_playing: false,
             resume_cancel_hold: crate::play_keys::RetryHold::default(),
             loop_started_at: None,
@@ -286,6 +321,12 @@ impl PlayMenus {
 
     fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// The first overlay is about to show, maybe long after `new`: the overlays' clock starts here, in the window as it is now.
+    pub(crate) fn begin(&mut self, (w, h): (u32, u32)) {
+        self.started = Instant::now();
+        self.resize(w as f32, h as f32);
     }
 
     pub fn resize(&mut self, w: f32, h: f32) {
@@ -307,7 +348,12 @@ impl PlayMenus {
 
     /// An overlay is up or still fading out, or the pause loop plays, or inputs (e.g. a button release) are queued: the frame has work.
     pub fn needs_frame(&self) -> bool {
-        self.is_active() || self.loop_playing || self.now() - self.last_active <= 700.0 || !self.inputs.is_empty()
+        self.is_active() || self.loop_playing || self.now() - self.last_active <= 700.0 || !self.inputs.is_empty() || self.loading_sound()
+    }
+
+    /// A worker still decodes the pause loop or the fail sound.
+    pub fn loading_sound(&self) -> bool {
+        self.loop_loading.is_some() || self.fail_loading.is_some()
     }
 
     pub fn fail_visible(&self) -> bool {
@@ -599,6 +645,10 @@ impl PlayMenus {
             self.samples.play(audio, &self.pending_samples_scratch[i]);
         }
         self.pending_samples_scratch.clear();
+        if let Some(sample) = take_decoded(&mut self.fail_loading) {
+            self.fail_sample = sample.and_then(|s| audio.load_decoded_sample(s).ok());
+            self.start_fail_sound(audio);
+        }
         self.update_pause_loop(audio);
         out.extend(self.events.borrow_mut().drain(..));
     }
@@ -610,30 +660,42 @@ impl PlayMenus {
     fn update_pause_loop(&mut self, audio: &AudioEngine) {
         const TRANSITION_MS: f64 = 200.0;
         let want = self.pause.pause_loop_playing() || self.fail.pause_loop_playing();
+        let visible = self.pause.is_visible() || self.fail.is_visible();
         let now = self.now();
-        let (id, handle) = self.loop_sample.get_or_insert_with(|| {
-            let id = ["mp3", "wav"].iter()
-                .find_map(|ext| audio.load_ui_sample(&self.assets.join(format!("Samples.Gameplay.pause-loop.{ext}"))).ok());
-            (id, None)
-        });
+        let mut start = false;
+        if let Some(sample) = take_decoded(&mut self.loop_loading) {
+            self.loop_sample = Some(sample.and_then(|(key, s)| audio.register_ui_sample(&key, s).ok()));
+            // (the overlay may be gone by now)
+            start = self.loop_playing;
+        }
         if want && !self.loop_playing {
             self.loop_playing = true;
             self.loop_started_at = Some(now);
             self.loop_hiding = None;
-            if let (Some(id), None) = (*id, handle.as_ref()) {
-                *handle = audio.start_loop(id, 0.0, 0.0, 1.0);
+            start = true;
+            if self.loop_sample.is_none() && self.loop_loading.is_none() {
+                let (assets, decode) = (self.assets.clone(), audio.ui_sample_decoder());
+                self.loop_loading = Some(decode_on_worker("pause-loop", move || {
+                    ["mp3", "wav"].iter().find_map(|ext| {
+                        let path = assets.join(format!("Samples.Gameplay.pause-loop.{ext}"));
+                        let sample = decode(std::fs::read(&path).ok()?).ok()?;
+                        Some((path, sample))
+                    })
+                }));
             }
         } else if !want && self.loop_playing {
             self.loop_playing = false;
             self.loop_started_at = None;
             self.loop_hiding = None;
-            if let Some(h) = handle.take() {
+            if let Some(h) = self.loop_handle.take() {
                 audio.stop_loop(h);
             }
             return;
         }
-        let Some(h) = handle.as_ref() else { return };
-        let visible = self.pause.is_visible() || self.fail.is_visible();
+        if start && visible && self.loop_handle.is_none() && let Some(Some(id)) = self.loop_sample {
+            self.loop_handle = audio.start_loop(id, 0.0, 0.0, 1.0);
+        }
+        let Some(h) = self.loop_handle.as_ref() else { return };
         if visible {
             self.loop_hiding = None;
             let from = self.loop_started_at.unwrap_or(now);
@@ -648,20 +710,31 @@ impl PlayMenus {
         }
     }
 
-    pub(crate) fn stop_pause_loop(&mut self, audio: &AudioEngine) {
+    /// The play goes on, restarts or is left: the pause loop and the fail sound end, and one still being decoded never starts.
+    // lazer: Player.OnExiting (`failAnimationContainer?.Stop()`, `PauseOverlay?.StopAllSamples()`, `FailOverlay?.StopAllSamples()`)
+    pub fn stop_sounds(&mut self, audio: &AudioEngine) {
+        self.fail_loading = None;
+        if let Some(id) = self.fail_sample { audio.stop_sample(id); }
         self.loop_playing = false;
         self.loop_started_at = None;
         self.loop_hiding = None;
-        if let Some((_, handle)) = self.loop_sample.as_mut()
-            && let Some(handle) = handle.take()
-        {
+        if let Some(handle) = self.loop_handle.take() {
             audio.stop_loop(handle);
         }
     }
 
-    /// Plays one named sample of lazer's resources now (the fail sound).
-    pub fn play_sample(&mut self, audio: &AudioEngine, name: &str) {
-        self.samples.play(audio, &HostSample { name: name.to_string(), frequency: 1.0, volume: 1.0, balance: 0.0 });
+    /// Plays the fail sound; the first time as soon as a worker has decoded it.
+    // lazer: FailAnimationContainer.Start (`failSample.Play()`)
+    pub fn play_fail_sound(&mut self, audio: &AudioEngine, sound: &Arc<FailSound>) {
+        if self.fail_sample.is_some() {
+            return self.start_fail_sound(audio);
+        }
+        let (sound, decode) = (Arc::clone(sound), audio.sample_decoder());
+        self.fail_loading = Some(decode_on_worker("fail-sound", move || decode(sound.read()?).ok()));
+    }
+
+    fn start_fail_sound(&self, audio: &AudioEngine) {
+        if let Some(id) = self.fail_sample { audio.play_sample_pitched(id, 1.0, 0.0, 1.0); }
     }
 
     // lazer: Player.cs Player.fadeOut. Leave the screen's last overlay visible under

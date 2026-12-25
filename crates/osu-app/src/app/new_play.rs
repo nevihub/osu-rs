@@ -27,7 +27,7 @@ pub(crate) struct Ahead {
     music: osu_audio::DecodedMusic,
     music_load_started: Instant,
     map_skin: Option<Arc<crate::legacy::beatmap::MapSkin>>,
-    map_fail_sound: Vec<(String, Vec<u8>)>,
+    fail_sound: Option<Arc<crate::sounds::FailSound>>,
     plan: Option<Arc<SoundPlan>>,
     /// The beatmap toggles it was made with, for the loader's `Start` rebuild check (see `App::built_skins`).
     built: (bool, bool, bool),
@@ -97,24 +97,23 @@ impl Ahead {
             music.duration_ms() / 1000.0
         );
         let map_skin = set_files.as_deref().and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &osu_bytes, &set_names, read)).map(Arc::new);
-        let map_fail_sound = match set_files.as_deref() {
-            Some(read) if settings.beatmap_hitsounds => crate::sounds::map_fail_sound_files(read),
-            _ => Vec::new(),
-        };
         if let Some(m) = &map_skin {
             crate::say!("map skin: {} pictures of the map's own (skins {}, colours {})", m.pictures(), if m.skins { "on" } else { "off" }, if m.colours { "on" } else { "off" });
         }
-        let plan = if args.no_hitsounds {
-            None
+        let classic = map_skin.as_deref().is_some_and(|m| m.classic);
+        let (plan, fail_sound) = if args.no_hitsounds {
+            (None, crate::sounds::fail_sound(args.skin.as_deref(), set_files.as_deref().filter(|_| settings.beatmap_hitsounds), classic))
         } else {
             let started = Instant::now();
-            let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings.unscaled_samples(), &osu_bytes, set_files.as_deref(), map_skin.as_deref().is_some_and(|m| m.classic))?);
+            let (plan, fail_sound) = crate::sounds::make_plan_and_fail_sound(&map, args.skin.as_deref(), &settings.unscaled_samples(), &osu_bytes, set_files.as_deref(), classic)?;
+            let plan = Arc::new(plan);
             crate::say!("hit sounds: looked up in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
             play_mode = play_mode.with_sounds(Arc::clone(&plan));
-            Some(plan)
+            (Some(plan), fail_sound)
         };
+        let fail_sound = fail_sound.map(Arc::new);
         crate::diag::load_stage("read_ms", started.elapsed().as_secs_f64() * 1000.0);
-        Ok(Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, play_mode, section, map, lead_in, offset_store, md5, replay, offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, map_fail_sound, plan, built })
+        Ok(Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, play_mode, section, map, lead_in, offset_store, md5, replay, offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, fail_sound, plan, built })
     }
 }
 
@@ -126,7 +125,7 @@ impl Ahead {
 /// lazer: PlayerLoader.cs prepareNewPlayer (loads the player beside the still-playing preview track), OnSuspending.
 pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool, kit: &mut Kit, defer_music: bool) -> Result<Box<App>, String> {
     let started = Instant::now();
-    let Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, mut play_mode, section, map, lead_in, offset_store, md5, mut replay, mut offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, map_fail_sound, plan, built: (built_skins, built_colours, built_hitsounds) } = ahead;
+    let Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, mut play_mode, section, map, lead_in, offset_store, md5, mut replay, mut offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, fail_sound, plan, built: (built_skins, built_colours, built_hitsounds) } = ahead;
     // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
     // Behind the loader none of that may touch the engine yet (reset pauses it): it all happens at attach.
     let audio = kit.engine(&args)?;
@@ -333,7 +332,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         assets: Assets::default(),
         legacy: None,
         map_skin,
-        map_fail_sound,
+        fail_sound,
         built_skins,
         built_colours,
         built_hitsounds,
@@ -366,6 +365,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         ui: None,
         sel: None,
         lazer_play: None,
+        overlays_ahead: None,
         play_menu_events: Vec::new(),
         fail_started: None,
         resume_wait: false,

@@ -17,41 +17,59 @@ use plan::{PlanSettings, SkinLayers};
 /// Where the map's own files come from, for lazer's `BeatmapHitsounds` setting when it is on.
 pub type FileReader<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 
-/// lazer: the fail sound, `SampleInfo("Gameplay/failsound")` through the skin chain (`FailAnimationContainer`): the file of a folder skin
-/// (or of lazer's classic skin behind it) that answers `Gameplay/failsound`, with its bytes. `None` for a built-in skin (its samples are
-/// lazer's resources, played by name) or when no layer has the file.
-/// `map_files` are the map's own `failsound` files ([`map_fail_sound_files`], empty when `BeatmapHitsounds` is off): lazer's
-/// `LegacyBeatmapSkin` answers first (`BeatmapSkinProvidingContainer.AllowSampleLookup`).
-// shortcut: the fail sound plays at full volume on the sample channel.
-pub fn fail_sound_file(skin: Option<&str>, map_files: &[(String, Vec<u8>)], classic_behind_map: bool) -> Option<Vec<u8>> {
-    use plan::Layers;
-    // A built-in skin has no file of its own: the map's `failsound` still answers first, then lazer's classic skin when it sits behind
-    // the map's pictures (`BeatmapSkinProvidingContainer`), then the skin's own resource by name (the caller).
-    let (user, fallback) = match crate::legacy::pick(skin).ok()? {
-        Some(p) => (Some(p.user), p.fallback),
-        None => (None, if classic_behind_map { crate::legacy::classic_skin() } else { None }),
-    };
-    if user.is_none() && fallback.is_none() && map_files.is_empty() {
-        return None;
+/// What answers `Gameplay/failsound` in a play, found while it loads. The sound itself is read and decoded when the play fails: a skin's can
+/// be a whole song (3 MB, 46 MB decoded).
+pub enum FailSound {
+    /// The skin with the file: the map's own files, the user's skin or lazer's classic one.
+    Skin(Box<osu_skin::Skin>),
+    /// One of lazer's resources.
+    Resource(std::path::PathBuf),
+}
+
+impl FailSound {
+    pub fn read(&self) -> Option<Vec<u8>> {
+        match self {
+            FailSound::Skin(skin) => skin.sample(&[FAIL_SOUND]).ok()?.map(|s| s.bytes),
+            FailSound::Resource(path) => std::fs::read(path).ok(),
+        }
     }
-    let beatmap = (!map_files.is_empty()).then(|| {
+}
+
+const FAIL_SOUND: &str = "Gameplay/failsound";
+
+/// lazer: FailAnimationContainer.load (`SampleInfo("Gameplay/failsound")` through the skin chain): the map's own files (`set_files`: `None`
+/// with `BeatmapHitsounds` off) answer first (`BeatmapSkinProvidingContainer.AllowSampleLookup`), then `layers`. A silent file ends the
+/// search: that skin fails without a sound.
+// shortcut: the fail sound plays at full volume on the sample channel.
+fn find_fail_sound(mut layers: SkinLayers, set_files: Option<FileReader<'_>>) -> Option<FailSound> {
+    use plan::Layers;
+    let map_files = set_files.map(map_fail_sound_files).unwrap_or_default();
+    layers.beatmap = (!map_files.is_empty()).then(|| {
         let mut files = osu_skin::FileSet::new();
         for (n, b) in map_files {
-            files.insert_memory(n, b.clone());
+            files.insert_memory(&n, b);
         }
         osu_skin::Skin::from_files("beatmap", files, osu_skin::SkinOptions { use_custom_sample_banks: true, allow_high_resolution_sprites: false, allow_default_combo_colours: false, ..Default::default() })
             .expect("a skin made of files in memory always opens")
     });
-    let layers = SkinLayers { beatmap, user, fallback, builtin: None, resources: None, map_config: None };
-    let r = layers.plain("Gameplay/failsound").ok()?;
-    match r.outcome {
-        Outcome::Found(Layer::Beatmap | Layer::Skin | Layer::Fallback) => r.file.map(|(_, bytes)| bytes),
+    let found = layers.plain(FAIL_SOUND).ok()?;
+    let skin = match found.outcome {
+        Outcome::Found(Layer::Beatmap) => layers.beatmap,
+        Outcome::Found(Layer::Skin) => layers.user,
+        Outcome::Found(Layer::Fallback) => layers.fallback,
+        Outcome::Found(Layer::Resources) => return Some(FailSound::Resource(crate::skin::asset_dir()?.join(found.file?.0))),
         _ => None,
-    }
+    };
+    skin.map(|s| FailSound::Skin(Box::new(s)))
+}
+
+/// The fail sound alone, for a play without hit sounds (see [`make_plan_and_fail_sound`]).
+pub fn fail_sound(skin: Option<&str>, set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Option<FailSound> {
+    find_fail_sound(open_layers(skin, classic_behind_map).ok()?, set_files)
 }
 
 /// The map's own `failsound` files, by the names a `Gameplay/failsound` lookup may find them under (with each sound extension).
-pub fn map_fail_sound_files(read: FileReader<'_>) -> Vec<(String, Vec<u8>)> {
+fn map_fail_sound_files(read: FileReader<'_>) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for base in ["Gameplay/failsound", "failsound"] {
         let names = std::iter::once(base.to_string()).chain(osu_skin::SAMPLE_EXTENSIONS.iter().map(|e| format!("{base}.{e}")));
@@ -64,10 +82,8 @@ pub fn map_fail_sound_files(read: FileReader<'_>) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// Works out every sound of `map`: the layers of lazer's lookup (the map's own files only when
-/// `settings.beatmap_hitsounds` and `set_files` are given, then the user's skin chosen by `skin`, then the classic
-/// fall-back) and the plan over them.
-pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Result<SoundPlan, String> {
+/// Opens the skins of a play, without the map's own files: the user's skin chosen by `skin`, then the classic fall-back.
+fn open_layers(skin: Option<&str>, classic_behind_map: bool) -> Result<SkinLayers, String> {
     let picked = crate::legacy::pick(skin)?;
     // lazer: SkinManager.AllSources: the selected skin, lazer's classic skin behind a folder skin, the Triangles resources last.
     let resources = crate::skin::asset_dir().map(plan::Resources::Dir);
@@ -84,13 +100,22 @@ pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSett
             (None, if classic_behind_map { crate::legacy::classic_skin() } else { None }, builtin)
         }
     };
-    let beatmap = match (settings.beatmap_hitsounds, set_files) {
-        (true, Some(read)) => Some(plan::beatmap_skin(map, osu, read)),
-        _ => None,
-    };
-    let map_config = crate::settings::beatmap_skins().then(|| osu_skin::SkinConfig::parse(osu));
-    let layers = SkinLayers { beatmap, user, fallback, builtin, resources, map_config };
-    plan::build(
+    Ok(SkinLayers { beatmap: None, user, fallback, builtin, resources, map_config: None })
+}
+
+/// Works out every sound of `map`: the layers of lazer's lookup (the map's own files only when
+/// `settings.beatmap_hitsounds` and `set_files` are given, then [`open_layers`]) and the plan over them.
+pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Result<SoundPlan, String> {
+    make_plan_and_fail_sound(map, skin, settings, osu, set_files, classic_behind_map).map(|(plan, _)| plan)
+}
+
+/// [`make_plan`] and the play's fail sound, from the same opened skins.
+pub fn make_plan_and_fail_sound(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Result<(SoundPlan, Option<FailSound>), String> {
+    let set_files = set_files.filter(|_| settings.beatmap_hitsounds);
+    let mut layers = open_layers(skin, classic_behind_map)?;
+    layers.beatmap = set_files.map(|read| plan::beatmap_skin(map, osu, read));
+    layers.map_config = crate::settings::beatmap_skins().then(|| osu_skin::SkinConfig::parse(osu));
+    let plan = plan::build(
         map,
         &layers,
         PlanSettings {
@@ -99,7 +124,8 @@ pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSett
             positional: settings.positional,
             always_play_first_combo_break: settings.always_play_first_combo_break,
         },
-    )
+    )?;
+    Ok((plan, find_fail_sound(layers, set_files)))
 }
 
 #[cfg(test)]

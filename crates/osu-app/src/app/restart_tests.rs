@@ -14,6 +14,7 @@ fn detach_audio_cleanup_stops_pause_loop() {
     let mut menus = crate::lazer_play::PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None, None);
     menus.show_pause(0, PlayInfo { progress: None, accuracy: None });
     menus.frame(&audio);
+    while menus.loading_sound() { menus.frame(&audio); }
     dev.step();
     assert_eq!(audio.stats().active_loops, 1);
 
