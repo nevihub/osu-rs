@@ -300,6 +300,8 @@ pub(crate) struct App {
     shift: bool,
     /// lazer's replay overlay (see [`crate::lazer_replay`]), built when a replay is watched under Presentation=Lazer.
     replay_menus: Option<crate::lazer_replay::ReplayMenus>,
+    /// The overlay of the play to come, loaded behind the loader.
+    replay_ahead: Option<crate::lazer_replay::ReplayMenus>,
     replay_message: Option<osu_lazer::replay_overlay::ReplayMessage>,
     /// The watched replay's shared analysis (see [`crate::replay_stats`]); empty when there
     /// is no replay with an analysis.
@@ -1798,6 +1800,7 @@ impl App {
             if self.warmed_for.take().is_some_and(|w| w == (crate::settings::current(), r.size())) {
                 (self.lazer_hud, self.lazer_field) = (kit.lazer_hud.take(), kit.lazer_field.take());
             } else {
+                self.replay_ahead = None;
                 self.attach_pieces(kit, r, opened_for_play.as_ref());
             }
             crate::legacy::widen(r, &mut self.legacy, crate::legacy::LoadScope { field: self.lazer_field.is_none(), hud: self.lazer_hud.is_none() }, opened_for_play.as_ref());

@@ -3,7 +3,7 @@
 //! lazer: osu.Game/Skinning/LegacySpriteText.cs LegacySpriteText + LegacyGlyphStore, osu.Game/Skinning/LegacySkinExtensions.cs
 //! GetFontPrefix / GetFontOverlap
 //!
-//! The skin supplies a separate picture per glyph. Keep each picture's `ScaleAdjust` and load its texture on first use.
+//! The skin supplies a separate picture per glyph. Keep each picture's `ScaleAdjust` and make its texture with the store.
 
 use super::skin::LegacySkinSource;
 use osu_render::{FontError, FontStore, TextureGlyph};
@@ -75,6 +75,9 @@ impl LegacyFontStore {
         }).collect();
         let mut store = FontStore::new(glyphs.first().map_or(1.0, |g| g.scale));
         store.add_texture_font(prefix, glyphs)?;
+        // All made with the skin, so that the loader uploads them: a digit first drawn in a play cost its frame up to 0.4 ms. Their
+        // atlas places then do not depend on which digits the score shows first.
+        store.prewarm_chars(prefix, GLYPHS, &mut Vec::new());
         // Skin.Dispose releases the leased glyphs when a new skin replaces this slot.
         Ok(LegacyFontStore { store: tree.put(slot as u32, store), family: prefix.to_string(), overlap })
     }

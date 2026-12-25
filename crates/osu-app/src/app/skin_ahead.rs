@@ -184,10 +184,18 @@ impl App {
         let built = self.lazer_hud.is_some() && self.lazer_field.is_some();
         self.warmed_for = Some((crate::settings::current(), if built { (w, h) } else { (0, 0) }));
         // the HUD's own clock stands at 0 until the play draws (`PracticeEntry::hud_time`), so its entry animations do not start here
-        self.update_pieces(start, [w as f32, h as f32], crate::frame::PlayerTransform::IDENTITY, None, Some(0.0));
+        // every picture made here is uploaded, also what is still faded out: it cost the frame it first showed in up to 1 ms
+        r.prewarm_new_ui_images(|_| self.update_pieces(start, [w as f32, h as f32], crate::frame::PlayerTransform::IDENTITY, None, Some(0.0)));
         let mut scene = Scene::new();
         if let Some(f) = self.lazer_field.as_mut() { f.draw(&mut scene) }
         if let Some(h) = self.lazer_hud.as_mut() { h.draw(&mut scene) }
+        // (an error comes again, and is reported, in the play)
+        if self.replay.is_some() && let Some(message) = &self.replay_message && let Ok(mut m) = crate::lazer_replay::ReplayMenus::load((w, h), message) {
+            let hud_bottom = self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom());
+            let held = r.prewarm_new_ui_images(|_| m.draw_first(&mut scene, self.rate, hud_bottom));
+            r.prewarm_ui_images(&held);
+            self.replay_ahead = Some(m);
+        }
         r.prewarm_scene(&scene);
         kit.skin = Some(self.legacy.take());
         kit.lazer_hud = self.lazer_hud.take().or(kit.lazer_hud.take());

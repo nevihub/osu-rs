@@ -312,3 +312,65 @@ fn nested_sets_and_a_second_install_merge_by_hash() {
     fs::remove_dir_all(songs.join("Pack/Disc")).unwrap();
     assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().removed, 1);
 }
+
+/// Each kind of change is seen on its own, also when the scan is paused in its folder list, and the cache file ends as a scan of
+/// everything writes it.
+#[test]
+fn every_kind_of_change_is_reread_after_a_pause() {
+    use osu_library::{refresh_stable_cache_with, ScanProgress};
+    use std::time::{Duration, SystemTime};
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    let stamp = |p: &Path, t: SystemTime| {
+        let mut o = fs::OpenOptions::new();
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0200_0000); // FILE_FLAG_BACKUP_SEMANTICS: opens a folder
+        if cfg!(windows) { o.write(true) } else { o.read(true) };
+        o.open(p).unwrap().set_modified(t).unwrap();
+    };
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    let names = ["added", "removed", "renamed", "resized", "saved", "folder", "pack/nested", "same", "gone"];
+    for n in names {
+        set(&songs, n, &[("a.osu", osu(n, "A", 0, 2000)), ("b.osu", osu(n, "B", 0, 3000))]);
+    }
+    let settle = |n: &str| {
+        let d = songs.join(n);
+        for f in ["a.osu", "b.osu", "c.osu"].map(|f| d.join(f)).iter().filter(|f| f.exists()) { stamp(f, old) }
+        stamp(&d, old);
+    };
+    names.iter().for_each(|n| settle(n));
+    assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 10, "nine sets and the pack folder");
+    assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0);
+
+    // The folder times are put back, so only the files tell (but for "folder", where only its own time does).
+    let file = |n: &str, f: &str| songs.join(n).join(f);
+    fs::write(file("added", "c.osu"), osu("added", "C", 0, 4000)).unwrap();
+    fs::remove_file(file("removed", "b.osu")).unwrap();
+    fs::rename(file("renamed", "b.osu"), file("renamed", "c.osu")).unwrap();
+    fs::write(file("resized", "b.osu"), osu("resized", "Longer", 0, 3000)).unwrap();
+    fs::write(file("pack/nested", "b.osu"), osu("pack/nested", "Longer", 0, 3000)).unwrap();
+    ["added", "removed", "renamed", "resized", "pack/nested"].iter().for_each(|n| settle(n));
+    stamp(&file("saved", "b.osu"), old + Duration::from_secs(1));
+    stamp(&songs.join("folder"), old + Duration::from_secs(1));
+    fs::remove_dir_all(songs.join("gone")).unwrap();
+    fs::remove_dir_all(songs.join("same")).unwrap();
+    set(&songs, "same", &[("a.osu", osu("same", "A", 0, 2000)), ("b.osu", osu("same", "B", 0, 3000))]);
+    settle("same");
+    stamp(&songs.join("pack"), old);
+    refresh_stable_cache(&songs, &tmp.path().join("fresh")).unwrap();
+
+    let p = ScanProgress::new();
+    p.set_paused(true);
+    let s = std::thread::scope(|t| {
+        let run = t.spawn(|| refresh_stable_cache_with(&songs, &cache, &p).unwrap());
+        while p.counts().1 == 0 { std::thread::sleep(Duration::from_millis(2)) }
+        assert!(!p.is_finished());
+        p.set_paused(false);
+        run.join().unwrap()
+    });
+    // added, removed, renamed, resized, saved, folder, nested; and the pack folder's own time was set here
+    assert_eq!((s.rescanned, s.removed, s.written), (8, 1, true));
+    let bytes = |c: &str| fs::read(osu_library::stable_cache_file(&tmp.path().join(c))).unwrap();
+    assert!(bytes("cache") == bytes("fresh"), "the refreshed cache is the one a cold scan writes");
+    assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0);
+}

@@ -167,6 +167,23 @@ fn a_play_loaded_behind_the_loader_draws_the_same_pixels() {
     }
 }
 
+/// The frames of a play make no picture the loader has not: each would be uploaded in the frame that first shows it.
+#[test]
+fn a_play_behind_the_loader_makes_no_picture_in_its_frames() {
+    if std::env::var_os(CASE).is_none() {
+        run_alone("a_play_behind_the_loader_makes_no_picture_in_its_frames", "alone");
+        return;
+    }
+    look(Presentation::Lazer);
+    let mut r = renderer();
+    let (mut kit, mut app) = (kit(&mut r), app(&asset("lazer-classic")));
+    load(&mut app, &mut kit, &mut r, WHOLE);
+    r.release_dropped_ui_images();
+    let (pictures, places) = (osu_render::ui_registry_stats().0, osu_render::ui_places_taken());
+    play(&mut app, &mut kit, r);
+    assert_eq!((osu_render::ui_registry_stats().0, osu_render::ui_places_taken()), (pictures, places));
+}
+
 /// Pictures on the renderer's image pages, and UI pictures alive. A dropped read ends on its thread, so the second is asked again
 /// until it is `want`.
 fn held(r: &mut Renderer, want: Option<(u32, usize)>) -> (u32, usize) {

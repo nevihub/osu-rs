@@ -124,11 +124,11 @@ pub fn stable_cache_file(cache_dir: &Path) -> PathBuf {
 }
 
 /// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
-fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: &[OsuStamp]) -> FolderRec {
+fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: Vec<OsuStamp>) -> FolderRec {
     let dir = songs.join(name);
-    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: files.to_vec(), info: SongSet::default(), osu_files: OsuFiles::default() };
+    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), info: SongSet::default(), osu_files: OsuFiles::default() };
     let (mut rows, mut kept) = (Vec::new(), Vec::new());
-    for stamp in files {
+    for stamp in &files {
         let Ok(Some(bytes)) = crate::import::read_capped(&dir.join(&stamp.name), crate::import::MAX_OSU_BYTES) else { continue };
         let h = osu_header::parse(&bytes);
         if h.mode != 0 {
@@ -142,13 +142,27 @@ fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: &[OsuStamp
     }
     rec.info.difficulties = rows.into();
     rec.osu_files = kept.into_iter().collect();
+    rec.osu_stamps = files;
     rec
 }
 
 struct Folder {
     name: String,
     modified: u64,
-    files: Vec<OsuStamp>,
+    /// [`digest`] of its `.osu` file stamps.
+    digest: md5::Digest,
+    /// The stamps, on a cold scan only: a play can hold the scan paused for its whole length, and for 20k folders they are over
+    /// 10 MB. `None` for a list compared with a cache: the few folders that changed are listed again when they are read.
+    files: Option<Vec<OsuStamp>>,
+}
+
+/// Changes with any file added, removed, renamed, resized or saved again.
+fn digest(files: &[OsuStamp]) -> md5::Digest {
+    let mut all = md5::Context::new();
+    for f in files {
+        for part in [&(f.name.len() as u64).to_le_bytes(), f.name.as_bytes(), &f.len.to_le_bytes(), &f.mtime_ns.to_le_bytes()] { all.consume(part); }
+    }
+    all.finalize()
 }
 
 fn linked(m: &std::fs::Metadata) -> bool {
@@ -160,39 +174,44 @@ fn linked(m: &std::fs::Metadata) -> bool {
     m.is_symlink()
 }
 
-/// Visit each directory once, including sets inside packs. Reuse file stamps on a cold scan.
-fn list_folders(songs: &Path, progress: &ScanProgress) -> Result<Vec<Folder>, LibraryError> {
+/// The `.osu` files directly in `dir`, by name; `on_dir` gets the name and modified time of each folder in it.
+fn list_files(dir: &Path, mut on_dir: impl FnMut(String, u64)) -> std::io::Result<Vec<OsuStamp>> {
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        let Ok(name) = e.file_name().into_string() else { continue };
+        if !kind.is_dir() && !(kind.is_file() && name.to_ascii_lowercase().ends_with(".osu")) { continue; }
+        // NTFS directory enumeration can return stale timestamps.
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if linked(&m) { continue; }
+        if m.is_dir() {
+            on_dir(name, mtime_ns(&m));
+        } else if m.is_file() {
+            files.push(OsuStamp { name, len: m.len(), mtime_ns: mtime_ns(&m) });
+        }
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
+}
+
+/// Visit each directory once, including sets inside packs. A `cold` scan reads every folder, so it keeps the file stamps.
+fn list_folders(songs: &Path, cold: bool, progress: &ScanProgress) -> Result<Vec<Folder>, LibraryError> {
     let mut pending = vec![(PathBuf::new(), 0)];
     let mut folders = Vec::new();
     while let Some((relative, modified)) = pending.pop() {
         if !relative.as_os_str().is_empty() { progress.wait_while_paused(); }
         let dir = songs.join(&relative);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
+        let files = match list_files(&dir, |name, modified| pending.push((relative.join(name), modified))) {
+            Ok(files) => files,
             Err(e) if relative.as_os_str().is_empty() => return Err(LibraryError::io(songs, e)),
             Err(_) => continue,
         };
-        let mut files = Vec::new();
-        for e in entries.flatten() {
-            let Ok(kind) = e.file_type() else { continue };
-            let Ok(name) = e.file_name().into_string() else { continue };
-            if !kind.is_dir() && !(kind.is_file() && name.to_ascii_lowercase().ends_with(".osu")) { continue; }
-            // NTFS directory enumeration can return stale timestamps.
-            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
-            if linked(&m) { continue; }
-            if m.is_dir() {
-                pending.push((relative.join(name), mtime_ns(&m)));
-            } else if m.is_file() {
-                files.push(OsuStamp { name, len: m.len(), mtime_ns: mtime_ns(&m) });
-            }
-        }
         if relative.as_os_str().is_empty() {
             // Report the top-level count while the scan is paused. The exact number of
             // changed folders (including nested sets) replaces it after comparison.
             progress.total.store(pending.len(), Ordering::Relaxed);
         } else if relative.components().count() == 1 || !files.is_empty() {
-            files.sort_by(|a, b| a.name.cmp(&b.name));
-            folders.push(Folder { name: relative.to_string_lossy().into_owned(), modified, files });
+            folders.push(Folder { name: relative.to_string_lossy().into_owned(), modified, digest: digest(&files), files: cold.then_some(files) });
         }
     }
     folders.sort_by(|a, b| a.name.cmp(&b.name));
@@ -213,7 +232,8 @@ fn scan_many(songs: &Path, todo: &[Folder], progress: &ScanProgress) -> Vec<Fold
                         progress.wait_while_paused();
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(folder) = todo.get(i) else { break };
-                        out.push((i, scan_folder(songs, &folder.name, folder.modified, &folder.files)));
+                        let files = folder.files.clone().unwrap_or_else(|| list_files(&songs.join(&folder.name), |_, _| {}).unwrap_or_default());
+                        out.push((i, scan_folder(songs, &folder.name, folder.modified, files)));
                         progress.done.fetch_add(1, Ordering::Relaxed);
                     }
                     out
@@ -245,8 +265,8 @@ pub fn refresh_stable_cache_with(songs: &Path, cache_dir: &Path, progress: &Scan
 }
 
 fn refresh_inner(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Result<StableRefresh, LibraryError> {
-    let listed = list_folders(songs, progress)?;
     let file = stable_cache_file(cache_dir);
+    let listed = list_folders(songs, !file.exists(), progress)?;
     let cached = std::fs::read(&file).ok().and_then(|b| decode(&b, songs, true));
     let had_cache = cached.is_some();
     let mut old: HashMap<String, FolderRec> = cached.unwrap_or_default().into_iter().map(|r| (r.name.clone(), r)).collect();
@@ -254,7 +274,7 @@ fn refresh_inner(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Res
     let mut todo = Vec::new();
     for folder in listed {
         match old.remove(&folder.name) {
-            Some(r) if r.mtime_ns == folder.modified && r.osu_stamps == folder.files => keep.push(Some(r)),
+            Some(r) if r.mtime_ns == folder.modified && digest(&r.osu_stamps) == folder.digest => keep.push(Some(r)),
             _ => {
                 keep.push(None);
                 todo.push(folder);

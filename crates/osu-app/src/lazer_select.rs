@@ -1645,7 +1645,7 @@ impl LazerSelect {
     }
 
     /// A play takes the window: what only the menus draw leaves the GPU and memory until [`wake`](Self::wake).
-    pub(crate) fn rest(&mut self, host: &mut Renderer) { self.resting = true; self.menu_bg.rest(host, &self.lib, &self.assets); self.panel_pics.begin_play(); self.host.screen.view.release_panel_pictures(&mut self.host.tree); host.release_dropped_ui_images(); crate::menu_bg::MenuBackground::rest_ui_images(); }
+    pub(crate) fn rest(&mut self, host: &mut Renderer) { self.resting = true; self.menu_bg.rest(host, &self.lib, &self.assets); self.panel_pics.begin_play(); self.host.screen.view.release_panel_pictures(&mut self.host.tree); self.host.tree.shrink_to_fit(); host.release_dropped_ui_images(); crate::menu_bg::MenuBackground::rest_ui_images(); }
     #[cfg(test)] pub(crate) fn is_resting(&self) -> bool { self.resting }
     pub(crate) fn wake(&mut self) { if std::mem::take(&mut self.resting) { self.menu_bg.wake(); crate::menu_bg::MenuBackground::wake_ui_images(); } }
 

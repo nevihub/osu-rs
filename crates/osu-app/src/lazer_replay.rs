@@ -128,6 +128,22 @@ impl ReplayMenus {
         ReplayMenus { tree, cursor, pointer_state: ReplayPointer { from: (0.0, 0.6), ..Default::default() }, input, emitter: Emitter::new(), content, size, started: Instant::now(), overlay, inputs: Vec::new() }
     }
 
+    /// The overlay's frame 0 (for the glyphs of its texts), and the pictures it holds, also those still faded out.
+    pub(crate) fn draw_first(&mut self, scene: &mut Scene, rate: f64, hud_bottom: Option<f32>) -> Vec<osu_render::UiImage> {
+        self.sync(rate, false);
+        self.frame_at(0.0, hud_bottom);
+        self.draw(scene, false);
+        let sprites = (0..self.tree.slot_count() as u32).filter_map(|n| self.tree.node(osu_ui::NodeId(n)).sprite.as_ref());
+        sprites.filter_map(|s| s.texture.as_ref()).map(|t| t.image()).collect()
+    }
+
+    /// An overlay loaded ahead starts now.
+    pub(crate) fn begin(mut self, (w, h): (u32, u32)) -> Self {
+        self.resize(w as f32, h as f32);
+        self.started = Instant::now();
+        self
+    }
+
     pub fn draws_menu_cursor(&self) -> bool {
         self.cursor.loaded(&self.tree)
     }

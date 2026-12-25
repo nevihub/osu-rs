@@ -17,6 +17,7 @@ use osu_library::{Library, SetId};
 use osu_ui::{Texture, Tree};
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// The widest a panel picture is kept (see the module shortcut).
@@ -80,14 +81,18 @@ fn decode_panel(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 
 /// Spawns the decode worker; `None` when the thread could not be made (the caller keeps the requests queued
 /// and retries on a later request, rather than wedging the queue on a channel nobody drains).
-fn spawn_worker() -> Option<(Sender<Job>, Receiver<Done>)> {
+///
+/// A job of a generation before `live` is not decoded: a play that starts under a scroll would hold up to
+/// [`MAX_IN_FLIGHT`] finished pictures until song select is back.
+fn spawn_worker(live: Arc<AtomicU64>) -> Option<(Sender<Job>, Receiver<Done>)> {
     let (tx, jobs) = channel::<Job>();
     let (done_tx, rx) = channel::<Done>();
     std::thread::Builder::new()
         .name("osu-rs panel pictures".into())
         .spawn(move || {
             while let Ok(job) = jobs.recv() {
-                let pixels = job.lib.read_file(SetId(job.key.set as usize), &job.key.file).ok().and_then(|b| decode_panel(&b));
+                let wanted = || live.load(Ordering::Acquire) == job.generation;
+                let pixels = wanted().then(|| job.lib.read_file(SetId(job.key.set as usize), &job.key.file).ok()).flatten().and_then(|b| decode_panel(&b)).filter(|_| wanted());
                 if done_tx.send(Done { generation: job.generation, key: job.key, pixels }).is_err() {
                     return;
                 }
@@ -105,6 +110,8 @@ pub struct PanelPictures {
     /// (a poison picture that kills it again must not loop restarts forever)
     restart_tried: bool,
     generation: u64,
+    /// `generation`, as the worker sees it
+    live: Arc<AtomicU64>,
     cache: std::collections::HashMap<BgKey, Texture>,
     /// the cache's keys, oldest first (eviction order)
     order: VecDeque<BgKey>,
@@ -123,8 +130,9 @@ pub struct PanelPictures {
 
 impl PanelPictures {
     pub fn new() -> PanelPictures {
-        let (tx, rx) = spawn_worker().map(|(tx, rx)| (Some(tx), Some(rx))).unwrap_or((None, None));
-        PanelPictures { tx, rx, restart_tried: false, generation: 0, cache: Default::default(), order: VecDeque::new(), in_flight: HashSet::new(), failed: HashSet::new(), pending: VecDeque::new(), queued: HashSet::new(), fresh_tail: 0 }
+        let live = Arc::new(AtomicU64::new(0));
+        let (tx, rx) = spawn_worker(Arc::clone(&live)).map(|(tx, rx)| (Some(tx), Some(rx))).unwrap_or((None, None));
+        PanelPictures { tx, rx, restart_tried: false, generation: 0, live, cache: Default::default(), order: VecDeque::new(), in_flight: HashSet::new(), failed: HashSet::new(), pending: VecDeque::new(), queued: HashSet::new(), fresh_tail: 0 }
     }
 
     /// The worker is gone (its result channel disconnected, or a job send was refused): drop the channels and
@@ -151,7 +159,7 @@ impl PanelPictures {
             return false;
         }
         self.restart_tried = true;
-        match spawn_worker() {
+        match spawn_worker(Arc::clone(&self.live)) {
             Some((tx, rx)) => {
                 self.tx = Some(tx);
                 self.rx = Some(rx);
@@ -164,7 +172,7 @@ impl PanelPictures {
     /// Entering gameplay: drop cached panel textures and cancel queued/in-flight decodes so strip textures leave GPU
     /// memory for the play (panels re-request lazily when song select returns; the failed set is kept for this session).
     pub fn begin_play(&mut self) {
-        self.generation += 1;
+        self.next_generation();
         self.cache.clear();
         self.order.clear();
         self.in_flight.clear();
@@ -175,7 +183,7 @@ impl PanelPictures {
 
     /// The library's sets were replaced: cached pictures (keyed by set index) and queued jobs no longer mean the same thing.
     pub fn clear(&mut self) {
-        self.generation += 1;
+        self.next_generation();
         self.restart_tried = false;
         self.cache.clear();
         self.order.clear();
@@ -196,6 +204,13 @@ impl PanelPictures {
             let k = self.order.remove(i).unwrap();
             self.order.push_back(k);
         }
+    }
+
+    /// What is asked for so far is not wanted any more: finished pictures go now, the worker skips the rest.
+    fn next_generation(&mut self) {
+        self.generation += 1;
+        self.live.store(self.generation, Ordering::Release);
+        while self.rx.as_ref().is_some_and(|rx| rx.try_recv().is_ok()) { self.restart_tried = false }
     }
 
     fn insert(&mut self, key: BgKey, texture: Texture) {
@@ -433,6 +448,33 @@ mod tests {
         assert_eq!((w, h), (100, 16));
         // not a picture at all
         assert!(decode_panel(b"this is not an image").is_none());
+    }
+
+    /// A play that starts while pictures decode holds none of them, and song select's next requests are decoded as before.
+    #[test]
+    fn a_play_drops_finished_and_running_decodes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(64, 64).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let songs = tmp.path().join("Songs");
+        std::fs::create_dir_all(songs.join("set")).unwrap();
+        std::fs::write(songs.join("set/bg.png"), png).unwrap();
+        std::fs::write(songs.join("set/a.osu"), include_bytes!("../../../reference/maps/stacks.osu")).unwrap();
+        let cache = tmp.path().join("cache");
+        osu_library::refresh_stable_cache(&songs, &cache).unwrap();
+        let lib = Arc::new(Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap());
+        let mut pp = PanelPictures::new();
+        let send = |pp: &PanelPictures| pp.tx.as_ref().unwrap().send(Job { generation: pp.generation, key: BgKey { set: 0, file: "bg.png".into() }, lib: Arc::clone(&lib) }).unwrap();
+        let next = |pp: &PanelPictures| pp.rx.as_ref().unwrap().recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        for _ in 0..MAX_IN_FLIGHT { send(&pp) }
+        assert!(next(&pp).pixels.is_some());
+        pp.begin_play();
+        // whatever the worker had not finished by then ends without pixels (one send can already be under way)
+        send(&pp);
+        let held = std::iter::from_fn(|| Some(next(&pp)).filter(|d| d.generation != pp.generation)).filter(|d| d.pixels.is_some()).count();
+        assert!(held <= 1, "{held} old pictures still waiting");
+        send(&pp);
+        assert!(next(&pp).pixels.is_some(), "the next generation is decoded");
     }
 
     /// A request for an already-cached picture is answered at once, even with every decode slot busy

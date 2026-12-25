@@ -503,7 +503,8 @@ impl App {
         }
         if self.replay_menus.is_none() {
             let (Some(r), Some(message)) = (self.renderer.as_ref(), self.replay_message.as_ref()) else { return };
-            let mut menus = match crate::lazer_replay::ReplayMenus::load(r.size(), message) {
+            let ahead = self.replay_ahead.take().map(|m| m.begin(r.size()));
+            let mut menus = match ahead.map_or_else(|| crate::lazer_replay::ReplayMenus::load(r.size(), message), Ok) {
                 Ok(m) => m,
                 Err(e) => {
                     crate::diag_warn!("replay overlay: {e}");

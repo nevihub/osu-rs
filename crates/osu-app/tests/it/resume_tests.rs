@@ -70,6 +70,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         ctrl: false,
         shift: false,
         replay_menus: None,
+        replay_ahead: None,
         replay_message: None,
         replay_stats: crate::replay_stats::ReplayStatsHolder::empty(),
         music_ms: 60_000.0,

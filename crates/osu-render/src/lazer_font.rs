@@ -661,7 +661,7 @@ impl FontStore {
         self.push_font(Font {
             name: name.to_string(),
             scales: scales.into(),
-            source: Arc::new(FontSource { files: None, loaded, glyph_images: Arc::default(), leased: true.into(), leases: Default::default(), warming: Default::default() }),
+            source: Arc::new(FontSource { files: None, loaded, glyph_images: Arc::default(), leased: true.into(), leases: Default::default(), warming: true.into() /* no pages to decode */ }),
             texture_name: None,
         });
         Ok(())
