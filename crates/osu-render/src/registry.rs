@@ -7,6 +7,7 @@
 //!   the way osu! stable does: glyphs at a small "base" pixel size with the font's own hinted advance widths (`hdmx`
 //!   table), then the whole line scaled up by the window scale.
 
+use crate::lazer_font::GlyphCut;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -66,6 +67,14 @@ pub(crate) struct UiImageData {
     /// The PNG file the pixels came from. Such a picture can rest: `rgba` is empty (as after its upload) and [`ui_image_data`]
     /// reads the file again.
     pub file: Option<Arc<Path>>,
+    /// A font glyph that waits on its decoded page: `rgba` is empty, and [`ui_image_data`] cuts the pixels for the upload.
+    pub glyph: Option<GlyphCut>,
+}
+
+impl UiImageData {
+    fn held(&self) -> bool {
+        !self.rgba.is_empty() || self.glyph.is_some()
+    }
 }
 
 /// Pictures for [`Scene::ui_quad`](crate::Scene::ui_quad), kept the same way as [`register_image`]'s: each renderer
@@ -140,7 +149,14 @@ pub fn register_ui_image_shared(
         return None;
     }
     let place = crate::ui_place::place(store, name, w, h)?;
-    push_ui_image(UiImageData { rgba, w, h, wrap_s, wrap_t, place, file: None })
+    push_ui_image(UiImageData { rgba, w, h, wrap_s, wrap_t, place, file: None, glyph: None })
+}
+
+/// [`register_ui_image_in`] (no wrap) for a glyph of a font page. Its pixels are cut when a renderer uploads it, or now with `cut_now`.
+pub(crate) fn register_ui_glyph(store: crate::UiStore, name: &str, glyph: GlyphCut, w: u32, h: u32, cut_now: bool) -> Option<crate::UiImage> {
+    let place = crate::ui_place::place(store, Some(name), w, h)?;
+    let (rgba, glyph) = if cut_now { (glyph.pixels(w, h), None) } else { (Arc::from([]), Some(glyph)) };
+    push_ui_image(UiImageData { rgba, w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place, file: None, glyph })
 }
 
 /// The straight RGBA pixels of a picture file.
@@ -157,7 +173,7 @@ pub fn register_ui_image_file(name: &str, file: Arc<Path>, rgba: Arc<[u8]>, w: u
         return None;
     }
     let place = crate::ui_place::place(crate::UiStore::Textures, Some(name), w, h)?;
-    push_ui_image(UiImageData { rgba, w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place, file: Some(file) })
+    push_ui_image(UiImageData { rgba, w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place, file: Some(file), glyph: None })
 }
 
 /// Whether `img` has a texture of its own instead of a place in the atlas (more than 976 pixels on a side).
@@ -170,7 +186,7 @@ static RESTING: Mutex<(u32, Vec<u32>)> = Mutex::new((0, Vec::new()));
 
 /// `d` over other pixels: none for a resting picture.
 fn over(d: &UiImageData, rgba: Arc<[u8]>) -> Arc<UiImageData> {
-    Arc::new(UiImageData { rgba, w: d.w, h: d.h, wrap_s: d.wrap_s, wrap_t: d.wrap_t, place: d.place, file: d.file.clone() })
+    Arc::new(UiImageData { rgba, w: d.w, h: d.h, wrap_s: d.wrap_s, wrap_t: d.wrap_t, place: d.place, file: d.file.clone(), glyph: None })
 }
 
 /// Drops the decoded pixels of the file pictures `which` (their file) picks that no renderer has uploaded yet. One that is
@@ -264,7 +280,7 @@ fn push_ui_image(data: UiImageData) -> Option<crate::UiImage> {
 /// lazer: `TextureWithRefCount` / `LargeTextureStore` (a texture is purged when every consumer let go), `Skin.Dispose` (a skin's
 /// texture store is disposed with the skin).
 #[derive(Debug)]
-pub struct UiImageLease(crate::UiImage);
+pub struct UiImageLease(pub(crate) crate::UiImage);
 
 impl UiImageLease {
     pub fn image(&self) -> crate::UiImage {
@@ -334,13 +350,13 @@ pub fn register_ui_image_large(rgba: Vec<u8>, w: u32, h: u32) -> Option<UiImageL
         return None;
     }
     let place = crate::ui_place::Placement { page: crate::ui_place::STANDALONE, x: 0, y: 0 };
-    push_ui_image(UiImageData { rgba: Arc::from(rgba.into_boxed_slice()), w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place, file: None }).map(UiImageLease)
+    push_ui_image(UiImageData { rgba: Arc::from(rgba.into_boxed_slice()), w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place, file: None, glyph: None }).map(UiImageLease)
 }
 
-/// What the registry holds: pictures with pixels still kept, and their bytes.
+/// What the registry holds: pictures still kept for an upload, and the bytes of their pixels (a glyph not cut yet has none).
 pub fn ui_registry_stats() -> (usize, usize) {
     let g = ui_images().lock().expect("ui images");
-    let live = g.iter().flatten().filter(|d| !d.rgba.is_empty());
+    let live = g.iter().flatten().filter(|d| d.held());
     (live.clone().count(), live.map(|d| d.rgba.len()).sum())
 }
 
@@ -373,9 +389,16 @@ pub(crate) fn ui_image_uploaded(i: u32) {
     }
 }
 
+/// Picture `i` with its pixels; a glyph's are cut here, for this one use.
 pub(crate) fn ui_image_data(i: u32) -> Option<Arc<UiImageData>> {
+    let d = ui_image_entry(i)?;
+    Some(match &d.glyph { Some(glyph) => over(&d, glyph.pixels(d.w, d.h)), None => d })
+}
+
+/// Picture `i` as it is kept, for its size and place: a glyph may not be cut yet.
+pub(crate) fn ui_image_entry(i: u32) -> Option<Arc<UiImageData>> {
     if let Some(file) = resting_file(i) { fill(i, &read_ui_file(&file)?.0) }
-    ui_images().lock().ok()?.get(i as usize).cloned().flatten().filter(|d| !d.rgba.is_empty())
+    ui_images().lock().ok()?.get(i as usize).cloned().flatten().filter(|d| d.held())
 }
 
 /// The pixels and size of a registered UI picture while the registry still has them (see [`release_ui_pixels_after_upload`]), to

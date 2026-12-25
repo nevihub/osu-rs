@@ -11,7 +11,6 @@
 //! kerning of the framework's kind or the texture per glyph, so this is a separate reader.
 
 use crate::packed_alpha::PackedAlpha;
-use crate::registry::{register_ui_image_in, register_ui_image_leased};
 use crate::ui::Wrap;
 use crate::ui_place::UiStore;
 use crate::ui::UiImage;
@@ -839,7 +838,49 @@ impl FontStore {
     }
 }
 
-/// framework: GlyphStore.LoadCharacter: the character's rectangle of its page; pixels past the page's edge are transparent white.
+/// A glyph's rectangle of its decoded page, for the registry to cut when a renderer uploads it. Most glyphs a game registers are
+/// never drawn (every icon a screen may show), and the font keeps its pages anyway.
+pub(crate) struct GlyphCut {
+    page: Arc<PageImage>,
+    x: u16,
+    y: u16,
+    /// Only the page's alpha counts.
+    white: bool,
+}
+
+impl GlyphCut {
+    /// framework: GlyphStore.LoadCharacter: the character's rectangle of its page; pixels past the page's edge are transparent white.
+    pub(crate) fn pixels(&self, w: u32, h: u32) -> Arc<[u8]> {
+        let (page, x0, y0) = (&*self.page, self.x as usize, self.y as usize);
+        let (w, h) = (w as usize, h as usize);
+        let readable_h = (h as i64).min(page.h as i64 - y0 as i64);
+        let readable_w = (w as i64).min(page.w as i64 - x0 as i64);
+        // outside the page: white, fully transparent
+        let mut rgba = [255, 255, 255, 0].repeat(w * h);
+        let (readable_w, readable_h) = (readable_w.max(0) as usize, readable_h.max(0) as usize);
+        let mut scratch = Vec::new();
+        if readable_w > 0 {
+            for (y, line) in rgba.chunks_exact_mut(w * 4).take(readable_h).enumerate() {
+                let line = &mut line[..readable_w * 4];
+                page.px.row(page.w as usize, y0 + y, x0, line, &mut scratch);
+                // lazer: framework RawCachingGlyphStore.createCachedPageInfo / createTextureUpload (the glyph store `Game.AddFont` makes for every
+                // font of the game's `FontStore`): a page is cached as its alpha bytes alone and each glyph pixel is rebuilt as
+                // `Rgba32(255, 255, 255, alpha)`, whatever colours the PNG holds. Venera's and Noto's pages hold black under their transparent
+                // pixels, which the atlas' mip chain would otherwise average into the glyph edges (PROVEN: with this the rank and badge letters of
+                // the results screen match the oracle to 1/255, without it they differ by up to 21/255). A font with its own texture naming
+                // (the counter fonts of the Argon HUD, `GlyphStore` subclasses reading a texture store) keeps the page's colours.
+                if self.white {
+                    for px in line.as_chunks_mut::<4>().0 {
+                        px[..3].copy_from_slice(&[255, 255, 255]);
+                    }
+                }
+            }
+        }
+        rgba.into()
+    }
+}
+
+/// framework: GlyphStore.LoadCharacter: registers the character's picture.
 fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name: &str, character: char, c: &RawGlyph, leased: bool) -> (Option<UiImage>, Option<crate::UiImageLease>) {
     if c.w == 0 || c.h == 0 {
         return (None, None);
@@ -855,42 +896,15 @@ fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name:
         }
     };
     let Some(page) = pages.get(c.page as usize) else { return (None, None) };
-    let page = page.image();
-    let (w, h) = (c.w as usize, c.h as usize);
-    let readable_h = (h as i64).min(page.h as i64 - c.y as i64);
-    let readable_w = (w as i64).min(page.w as i64 - c.x as i64);
-    // outside the page: white, fully transparent
-    let mut rgba = [255, 255, 255, 0].repeat(w * h);
-    let (readable_w, readable_h) = (readable_w.max(0) as usize, readable_h.max(0) as usize);
-    let mut scratch = Vec::new();
-    if readable_w > 0 {
-        for (y, line) in rgba.chunks_exact_mut(w * 4).take(readable_h).enumerate() {
-            let line = &mut line[..readable_w * 4];
-            page.px.row(page.w as usize, c.y as usize + y, c.x as usize, line, &mut scratch);
-            // lazer: framework RawCachingGlyphStore.createCachedPageInfo / createTextureUpload (the glyph store `Game.AddFont` makes for every
-            // font of the game's `FontStore`): a page is cached as its alpha bytes alone and each glyph pixel is rebuilt as
-            // `Rgba32(255, 255, 255, alpha)`, whatever colours the PNG holds. Venera's and Noto's pages hold black under their transparent
-            // pixels, which the atlas' mip chain would otherwise average into the glyph edges (PROVEN: with this the rank and badge letters of
-            // the results screen match the oracle to 1/255, without it they differ by up to 21/255). A font with its own texture naming
-            // (the counter fonts of the Argon HUD, `GlyphStore` subclasses reading a texture store) keeps the page's colours.
-            if texture_name.is_none() {
-                for px in line.as_chunks_mut::<4>().0 {
-                    px[..3].copy_from_slice(&[255, 255, 255]);
-                }
-            }
-        }
-    }
+    // Decoded here, never by the upload. A big font's page rests during a play, so its glyph is cut now and does not keep the page.
+    let glyph = GlyphCut { page: page.image(), x: c.x, y: c.y, white: texture_name.is_none() };
     // framework: FontStore.Get(fontName, character): the texture is `Get("{store.FontName}/{character}")`, in the font store's atlas
     let (store, name) = match texture_name {
         Some((store, namer)) => (store, namer(character)),
         None => (UiStore::Fonts, format!("{font_name}/{character}")),
     };
-    if leased {
-        let lease = register_ui_image_leased(store, Some(&name), rgba, w as u32, h as u32, Wrap::None, Wrap::None);
-        (lease.as_ref().map(crate::UiImageLease::image), lease)
-    } else {
-        (register_ui_image_in(store, Some(&name), rgba, w as u32, h as u32, Wrap::None, Wrap::None), None)
-    }
+    let image = crate::registry::register_ui_glyph(store, &name, glyph, c.w.into(), c.h.into(), font.big());
+    (image, image.filter(|_| leased).map(crate::UiImageLease))
 }
 
 #[cfg(test)]
@@ -957,6 +971,30 @@ mod tests {
         assert_eq!((parsed.line_height, parsed.base, parsed.page_count), (16, 12, 1));
     }
 
+    fn pixels(img: UiImage) -> Vec<u8> {
+        crate::registry::ui_image_data(img.0).unwrap().rgba.to_vec()
+    }
+
+    /// White under the page's alpha, transparent white past its edge, the page's own colours for a font with its own texture names; an
+    /// upload leaves no copy, and the pixels outlive the font.
+    #[test]
+    fn a_glyph_is_cut_at_its_upload_with_the_pixels_of_its_page() {
+        let bin = [&b"BMF\x03\x02\x0f\0\0\0\x10\0\x0c\0\x03\0\x02\0\x01\0\0\0\0\0\0\x04\x14\0\0\0a\0\0\0"[..], &[1, 0, 1, 0, 3, 0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 15]].concat();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, y as u8, 9, (10 * y + x) as u8])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut store = FontStore::new(100.0);
+        store.add_font("Fonts/Cut-White", &bin, &[png.get_ref()]).unwrap();
+        store.add_font("Fonts/Cut-Coloured", &bin, &[png.get_ref()]).unwrap();
+        store.name_last_font_textures(UiStore::Textures, |c| format!("cut-{c}"));
+        let made = ["Cut-White", "Cut-Coloured"].map(|f| store.get(f, 'a').unwrap().texture.unwrap());
+        drop(store);
+        pollster::block_on(crate::Renderer::new_offscreen(8, 8, crate::RenderConfig::default())).expect("offscreen renderer").prewarm_ui_images(&made);
+        for (img, ink) in made.into_iter().zip([[[255, 255, 255, 11], [255, 255, 255, 12]], [[1, 1, 9, 11], [2, 1, 9, 12]]]) {
+            assert!(crate::registry::ui_image_entry(img.0).unwrap().rgba.is_empty());
+            assert_eq!(pixels(img), [ink.as_flattened(), &[255, 255, 255, 0].repeat(4)].concat());
+        }
+    }
+
     /// During a play a big font's pages are gone and stay gone, small fonts keep theirs, glyphs already cut need no page and a new one
     /// still draws; afterwards the pages come back.
     #[test]
@@ -993,6 +1031,8 @@ mod tests {
         let warmed = vec![vec![true, false, true, false, false, false, false, false, false], vec![true]];
         assert_eq!(decoded(&store), warmed, "page 0 and the symbols; jamo and ideographs wait for a glyph");
         let cut = store.get("Rest-Big", big[0]).unwrap().texture.unwrap();
+        let entry = |img: UiImage| crate::registry::ui_image_entry(img.0).unwrap();
+        assert!(entry(cut).glyph.is_none() && entry(cut).rgba.len() == 64, "a glyph of a page that will rest is cut at once");
         rest_font_pages();
         store.add_font("Fonts/Rest-Icons", &bin, &[&png[..]; 9]).unwrap();
         store.warm();
@@ -1000,8 +1040,13 @@ mod tests {
         assert_eq!(decoded(&store), resting, "an icon font never waits for the play's end");
         let mut other = store.downgrade().upgrade().unwrap();
         assert_eq!(other.get("Rest-Big", big[0]).unwrap().texture, Some(cut));
-        assert!(other.get("Rest-Small", 'a').is_some_and(|g| g.texture.is_some()));
-        assert_eq!(decoded(&store), resting, "a glyph cut before needs no page");
+        let small = other.get("Rest-Small", 'a').unwrap().texture.unwrap();
+        for _ in 0..2 {
+            assert!(entry(small).glyph.is_some() && entry(small).rgba.is_empty(), "a small font's glyph keeps no pixels, before and after a use");
+            assert_eq!(pixels(small), [255, 255, 255, 10].repeat(16));
+        }
+        assert_eq!(pixels(cut), [255, 255, 255, 10].repeat(16));
+        assert_eq!(decoded(&store), resting, "a glyph registered before needs no page");
         assert!(store.get("Rest-Big", big[3]).is_some_and(|g| g.texture.is_some()), "a new glyph decodes its page");
         restore_font_pages();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
