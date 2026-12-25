@@ -554,26 +554,35 @@ def prepare_client(name, args, sc, run_dir):
         if not os.path.isfile(exe):
             raise Skip(f"osu-rs exe not found: {exe} (build with cargo build --release -p osu-app, or pass --osu-rs)")
         settings = os.path.join(run_dir, "osu-rs-settings.json")
+        pure = os.path.basename(exe).lower() == "osu-pure.exe"
+        if pure and args.osu_rs_pick != 1:
+            raise Skip("Pure only supports the first search result")
         config = {"schema": 2, "display_mode": "fullscreen" if mode == "exclusive" else "borderless",
                   "frame_limit": cap, "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}
         if cap == "1000":
             config.update(core.fullscreen_1000_settings(name, mode))
+        if pure and args.osu_rs_skin:
+            config["skin"] = args.osu_rs_skin
         with open(settings, "w") as f:
             json.dump(config, f)
         env["OSU_RS_SETTINGS"] = settings
         env["OSU_RS_DIAG_DIR"] = os.path.join(run_dir, "osu-rs-diag")
         cmd = [exe]
         if sc["kind"] == "play":
-            cmd += args.map_search.split() + ["--pick", str(args.osu_rs_pick), "--auto"]  # no --exit-after: it forces a window
+            cmd += args.map_search.split()
+            if not pure:
+                cmd += ["--pick", str(args.osu_rs_pick)]
+            cmd.append("--auto")
         if args.backend:
-            cmd += ["--backend", args.backend]
+            if not pure:
+                cmd += ["--backend", args.backend]
             # A shell override takes precedence over the CLI. Scope the selection to this child.
             if args.backend == "auto":
                 env.pop("WGPU_BACKEND", None)
             else:
                 env["WGPU_BACKEND"] = args.backend
         notes["backend_requested"] = args.backend or env.get("WGPU_BACKEND", "auto")
-        if args.osu_rs_skin:
+        if args.osu_rs_skin and not pure:
             cmd += ["--skin", args.osu_rs_skin]
         if not args.osu_rs_sound:
             cmd.append("--mute")

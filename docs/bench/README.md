@@ -2,6 +2,8 @@
 
 [Back to osu-rs](../../README.md) · [1,000 FPS](#1000-fps) · [macOS](#macos-gameplay)
 
+[Fresh Pure vs lazer comparison and all eight rounds](#matched-borderless-runs)
+
 ## Pure playtest
 
 On December 25, 2026, [Pure f10e239e](https://github.com/nevihub/osu-rs/commit/f10e239eb2) logged **21,017 frames in 21.030 seconds** across six short plays on Windows (RTX 2060, DX12 Immediate, 280 Hz monitor). That works out to **999.4 FPS** and **44.4% of one logical core** across active play. The highest sampled working set was **274.0 MiB**.
@@ -26,7 +28,7 @@ On December 25, 2026, [Pure f10e239e](https://github.com/nevihub/osu-rs/commit/f
 
 ## Windows
 
-For the closest comparison, start with the [matched 1,000 FPS runs](#matched-borderless-runs). The results below predate Pure.
+For the closest comparison, start with the [matched 1,000 FPS runs](#matched-borderless-runs). The uncapped and limiter sweep results predate Pure.
 
 We played *Gaster Blaster* on autoplay at 1920×1080 on a 280 Hz display. The PC ran Windows 11 with a Ryzen 5 5600X and a GeForce RTX 2060.
 
@@ -82,36 +84,36 @@ Both used the new default of zero microseconds of busy waiting. The [six recorde
 
 ### Matched borderless runs
 
-**December 13** · In the last complete comparison at the 1,000 FPS cap, Windows composited both clients. We alternated eight 60-second runs per client on the same PC. These numbers use the earlier build and show average memory use.
+**December 25, 2026** · Pure and lazer alternated starting order over eight rounds of 60 seconds each. PresentMon recorded Hardware Composed: Independent Flip throughout all 16 measured windows. Each table value is the median of eight runs. Pure averaged 1,000.0 FPS at the median and lazer 994.9 FPS.
 
 <p align="center">
   <picture>
     <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-1000-dark-narrow.svg">
     <source media="(max-width: 700px)" srcset="bench-1000-light-narrow.svg">
     <source media="(prefers-color-scheme: dark)" srcset="bench-1000-dark.svg">
-    <img alt="Frame timing, CPU use and memory for osu-rs and osu!lazer. The table below gives the measurements." src="bench-1000-light.svg" width="100%">
+    <img alt="Frame timing, CPU use and memory for Pure and osu!lazer. The table below gives the measurements." src="bench-1000-light.svg" width="100%">
   </picture>
 </p>
 
-| During gameplay (lower is better) | osu-rs | osu!lazer |
+| During gameplay (lower is better) | osu-pure | osu!lazer |
 | --- | ---: | ---: |
-| Present → display (P99) | 8.81 ms | 8.90 ms |
-| Frame submission interval (P99) | 1.69 ms | 1.52 ms |
-| Tail frame interval (P99.9) | 2.08 ms | 1.98 ms |
-| Worst 0.1% frame gap (mean) | 2.42 ms | 2.41 ms |
-| CPU consumption (% of one logical core) | 55.5% | 170.0% |
-| Memory consumption (working set) | 194.4 MiB | 882.5 MiB |
+| Present → display (P99) | 0.72 ms | 1.61 ms |
+| Frame submission interval (P99) | 1.13 ms | 1.44 ms |
+| Tail frame interval (P99.9) | 1.38 ms | 1.98 ms |
+| Worst 0.1% frame gap (mean) | 1.47 ms | 2.41 ms |
+| CPU consumption (% of one logical core) | 42.6% | 168.3% |
+| Memory consumption (working set) | 185.5 MiB | 886.8 MiB |
 
-In a typical run, 99.9% of frames arrived within 2.08 ms of the previous submission for osu-rs and 1.98 ms for lazer, with zero late frames (> 1.5 refreshes) on either client. The test didn't measure how long it took a keypress to appear on screen or produce a hitsound.
+Pure had a shorter P99 frame gap in all eight rounds. PresentMon measures presentation timing. These results do not measure tap-to-pixel or hitsound latency.
 
 <details>
 <summary>Test setup and limits</summary>
 
-- These results cover one map on one PC. The harness requested DX12 for osu-rs. PresentMon confirmed the presentation mode but couldn't identify the Direct3D version independently.
-- osu-rs opened the map directly with the Argon skin. Lazer went through its menus, and the test didn't verify its skin. This can affect memory use.
+- These results cover one map on one PC. The harness requested DX12 for Pure. PresentMon confirmed the presentation mode but couldn't identify the Direct3D version independently.
+- Pure requested Argon in temporary settings and opened the map directly. Lazer went through its menus, and the test didn't verify its skin. This can affect memory use.
 - The clients handled muting differently, and the measured sections of the map could differ by a few seconds.
 
-We used PresentMon 2.6.1, [this osu-rs build](https://github.com/nevihub/osu-rs/commit/4e4c0c19d7a8904b8292542c99776551e7eaa7fc), [benchmark harness](https://github.com/nevihub/osu-rs/commit/1caf166134917c8f93a18e0b603f83690569fa5f) and osu!lazer 2026.1204.0-tachyon. [All 16 capped runs](windows-1000.json) · [Run the same benchmark](../../tools/bench/README.md#match-the-presentation-path).
+We used PresentMon 2.6.1, [Pure f10e239e](https://github.com/nevihub/osu-rs/commit/f10e239eb2) and portable osu!lazer 2026.1204.0-tachyon. The Pure executable SHA-256 was `de74cfaf481794710e7717d32759dce1c088f1f759fa46a619516ad97b019871`. The public JSON uses the harness key `osu-rs` for Pure. [All 16 capped runs](windows-1000.json) · [Run the same benchmark](../../tools/bench/README.md#match-the-presentation-path).
 
 The [earlier fullscreen runs](windows-exclusive-1000.json) used different presentation modes. osu-rs got exclusive fullscreen while Windows composited lazer. We kept those results separate.
 

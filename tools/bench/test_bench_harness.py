@@ -138,6 +138,23 @@ class FullscreenPair(unittest.TestCase):
             with self.subTest(option=option):
                 self.assertTrue(rb.validate(parser.parse_args(base + option.split())))
 
+    def test_pure_uses_supported_flags_and_temporary_settings(self):
+        import json
+        import run_bench as rb
+        sc = {"window_mode": "borderless", "cap": "1000", "kind": "play"}
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "osu-pure.exe")
+            open(exe, "wb").close()
+            args = rb.build_parser().parse_args(["--osu-rs", exe, "--backend", "dx12"])
+            cmd, _, env, _, _ = rb.prepare_client("osu-rs", args, sc, d)
+            self.assertEqual(cmd, [exe, *args.map_search.split(), "--auto", "--mute"])
+            self.assertEqual(env["WGPU_BACKEND"], "dx12")
+            with open(env["OSU_RS_SETTINGS"]) as settings:
+                self.assertEqual(json.load(settings)["skin"], "argon")
+            args.osu_rs_pick = 2
+            with self.assertRaises(rb.Skip):
+                rb.prepare_client("osu-rs", args, sc, d)
+
     def test_borderless_backend_is_applied_only_to_the_game(self):
         import run_bench as rb
         sc = {"window_mode": "borderless", "cap": "1000", "kind": "play"}

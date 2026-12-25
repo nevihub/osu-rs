@@ -28,27 +28,18 @@ Pick a map from your library, choose your mods and play for a local score. Pure 
 
 ## How much lighter?
 
-In a matched Windows test at a 1,000 FPS cap, osu-rs used **67% less CPU and 78% less memory** than osu!lazer. Lazer had the shorter P99 frame gap.
+At a 1,000 FPS cap, Pure used **75% less CPU and 79% less memory** than osu!lazer on this PC. Pure had a shorter P99 frame gap in all eight rounds.
 
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-1000-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="docs/bench/bench-1000-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-1000-dark.svg">
-  <img src="docs/bench/bench-1000-light.svg" alt="At the 1,000 FPS cap, osu-rs averaged 194.4 MiB and 55.5% of one core versus 882.5 MiB and 170% for lazer. P99 frame gaps were 1.69 and 1.52 ms." width="100%">
+  <img src="docs/bench/bench-1000-light.svg" alt="Pure used 185.5 MiB and 42.6% of one core versus 886.8 MiB and 168.3% for lazer. Median P99 frame gaps were 1.13 and 1.44 ms." width="100%">
 </picture>
 
-Median average FPS was 999.5 for osu-rs and 973.6 for lazer.
+Across eight runs per client, median FPS was **1,000.0 for Pure** and **994.9 for lazer**. The chart shows medians above the individual rounds.
 
-December 13, 2026 · *Gaster Blaster* on autoplay · 60 seconds per run · 1080p borderless at 280 Hz · Ryzen 5 5600X and RTX 2060. This comparison used an earlier osu-rs build. Skin and startup paths could differ. [Setup and all 16 runs](docs/bench/README.md#matched-borderless-runs)
-
-**Pure playtest, December 25** · Build `f10e239e` averaged **999.4 FPS** across six short plays totaling 21 seconds. Peak working set reached **274 MiB**. These are in-game diagnostics with no paired lazer run. [See the six samples](docs/bench/README.md#pure-playtest)
-
-<picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/pure-dark-narrow.svg">
-  <source media="(max-width: 700px)" srcset="docs/bench/pure-light-narrow.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/bench/pure-dark.svg">
-  <img src="docs/bench/pure-light.svg" alt="Pure averaged 999.4 FPS and 44.4% of one core. Peak working set was 274 MiB. P99 frame intervals ranged from 1.151 to 1.343 ms." width="100%">
-</picture>
+December 25, 2026 · *Gaster Blaster* on autoplay · 60 seconds per run · 1080p borderless at 280 Hz · Ryzen 5 5600X and RTX 2060. Pure `f10e239e` and lazer `2026.1204.0-tachyon` used the same presentation mode. Skin and startup paths could differ. [Setup and all 16 runs](docs/bench/README.md#matched-borderless-runs)
 
 ## Play Pure
 

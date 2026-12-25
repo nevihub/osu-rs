@@ -1,6 +1,7 @@
 """The muted 1080p pair. Publish only the chart inputs, never local paths or process records."""
 from html import escape
 from math import isfinite
+from pathlib import PureWindowsPath
 from statistics import median
 
 CLIENTS = ("osu-rs", "lazer")
@@ -68,7 +69,13 @@ def extract(play, date, digest):
     if len(rates) != 1:
         raise ValueError("refresh rate changed")
     cols = COLUMNS if rows and len(rows[0]) == len(COLUMNS) else LEGACY_COLUMNS
-    return dict(source_sha256=digest, scenario=play["id"], date=date, map_search=play["map_search"],
+    binaries = [r["setup"].get("exe") for r in play["runs"] if r["client"] == "osu-rs"]
+    editions = {isinstance(b, dict) and PureWindowsPath(b.get("path", "")).name.lower() == "osu-pure.exe"
+                for b in binaries}
+    if len(editions) != 1:
+        raise ValueError("mixed editions")
+    metadata = {"edition": "Pure"} if True in editions else {}
+    return dict(**metadata, source_sha256=digest, scenario=play["id"], date=date, map_search=play["map_search"],
                 seconds=play["seconds"], rounds=play["rounds_requested"], refresh_hz=rates.pop(),
                 modes=modes, columns=cols, runs=rows)
 
@@ -104,6 +111,8 @@ def medians(data):
 def render(data, theme, wide):
     pure = data.get("scenario") == "pure-playtest"
     unlimited = data["scenario"] == UNLIMITED
+    matched_pure = data.get("edition") == "Pure" and data["scenario"] == "borderless-1000"
+    client_name = "osu-pure" if matched_pure else "osu-rs"
     dark = theme["bg"].lower() != "#ffffff"
     bg, fg, muted, pink, blue, rail = (
         ("#201c27", "#fff8fd", "#c8bed0", "#ff93bf", "#8ed9eb", "#393342") if dark else
@@ -126,6 +135,8 @@ def render(data, theme, wide):
         step = 68 if wide else 92
         height = 130 + step * len(rows) + (78 if wide else 94)
 
+    if matched_pure:
+        height += 240
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" font-family="Segoe UI, Arial, sans-serif" role="img">',
@@ -166,7 +177,7 @@ def render(data, theme, wide):
             text(x, 309, i+1, 14, muted, 400, "middle")
     else:
         text(pad, 88, f'1080p · {data["refresh_hz"]} Hz · median of {data["rounds"]} runs × {data["seconds"]:g} s', 14, muted)
-        for x, color, label in [(pad+5, pink, "osu-rs"), (pad+106, blue, "osu!lazer" + (" (cap lifted)" if unlimited else ""))]:
+        for x, color, label in [(pad+5, pink, client_name), (pad+106, blue, "osu!lazer" + (" (cap lifted)" if unlimited else ""))]:
             dot(x, 111, color)
             text(x+12, 116, label, 15, color, 600)
         for i, (key, label, unit, fmt) in enumerate(rows):
@@ -187,11 +198,28 @@ def render(data, theme, wide):
                 text(end, cy+5, format(value, fmt), 16, color, 700, "end")
         y = 130 + len(rows)*step
         line(pad, y, end)
+        if matched_pure:
+            text(pad, y+30, "P99 frame gap by round (ms)", 17, fg, 700)
+            column = data["columns"].index("frame_ms_p99")
+            gaps = {(r[0], r[1]): r[column] for r in data["runs"]}
+            lo, hi = min(gaps.values()), max(gaps.values())
+            stride = (end-pad) / data["rounds"]
+            for rnd in range(1, data["rounds"]+1):
+                x = pad + (rnd-.5)*stride
+                points = [y+174-91*(gaps[rnd,c]-lo)/(hi-lo or 1) for c in CLIENTS]
+                parts.append(f'<path d="M{x} {points[0]:.2f}V{points[1]:.2f}" stroke="{rail}" stroke-width="4"/>')
+                for i, color in enumerate((pink, blue)):
+                    dot(x, round(points[i]), color, 6)
+                    offset = 22 if points[i] > points[1-i] or (points[0] == points[1] and i == 0) else -13
+                    text(x, round(points[i])+offset, f"{gaps[rnd,CLIENTS[i]]:.2f}", 14, color, 600, "middle")
+                text(x, y+222, rnd, 14, muted, 400, "middle")
+            y += 240
+            line(pad, y, end)
         mode = "Borderless" if data["scenario"] == "borderless-1000" else "Fullscreen"
         text(pad, y+25, f"{mode} requested in both clients", 14, fg, 600)
         names = {"Hardware: Legacy Flip": "Exclusive fullscreen", "Composed: Flip": "Composited by Windows"}
         for i, client in enumerate(CLIENTS):
             actual = data["modes"][client]
             text(pad + (i*385 if wide else 0), y+49+(0 if wide else i*21),
-                 ("osu-rs" if i == 0 else "osu!lazer") + " · " + names.get(actual, actual), 14, muted)
+                 (client_name if i == 0 else "osu!lazer") + " · " + names.get(actual, actual), 14, muted)
     return "\n".join(parts + ["</svg>", ""])

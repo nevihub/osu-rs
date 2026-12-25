@@ -54,11 +54,12 @@ This preset measures gameplay only. It does not measure speaker latency or repla
 The [matched borderless comparison](../../docs/bench/README.md#matched-borderless-runs) used this command with the desktop and portable client setup described above.
 
 ```powershell
-python tools/bench/run_bench.py --scenario borderless --backend dx12 --cap 1000 --clients osu-rs,lazer --rounds 8 --osu-rs V:/cargo-target/osu-rs-orch/release/osu-app.exe --out D:/bench-out-borderless-dx12-1000
+python tools/bench/run_bench.py --scenario borderless --backend dx12 --cap 1000 --clients osu-rs,lazer --rounds 8 --osu-rs "$PWD/osu-pure.exe" --out D:/bench-pure-new
 ```
 
-Both clients
-then request borderless mode at the same cap. PresentMon must report one identical presentation
+For `osu-pure.exe`, the harness uses the first search match, sets Argon in temporary settings and requests DX12 via `WGPU_BACKEND`. Pure rejects the practice-only CLI flags. Choose a fresh output directory.
+
+Both clients request borderless mode at the same cap. PresentMon must report one identical presentation
 mode for both clients throughout all measured windows. A mismatch marks the scenario incomplete.
 The harness stops after the first mismatched round and retains the measurements for diagnosis.
 The `--backend dx12` option sets the graphics backend only for the osu-rs process. PresentMon still has to confirm the
