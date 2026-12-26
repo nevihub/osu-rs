@@ -1,61 +1,120 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="548" viewBox="0 0 900 548" font-family="Segoe UI, Arial, sans-serif" role="img">
-<title>osu-rs · Uncapped gameplay</title>
-<rect width="900" height="548" rx="18" fill="#201c27"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="856" viewBox="0 0 900 856" font-family="Segoe UI, Arial, sans-serif" role="img">
+<title>osu-rs · Both frame caps lifted</title>
+<rect width="900" height="856" rx="18" fill="#201c27"/>
 <text x="32" y="30" font-size="14" fill="#ff93bf" font-weight="700" text-anchor="start">osu-rs  /  Windows</text>
-<text x="868" y="30" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="end">2026-12-14</text>
-<text x="32" y="64" font-size="29" fill="#fff8fd" font-weight="700" text-anchor="start">Uncapped gameplay</text>
+<text x="868" y="30" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="end">2026-12-25</text>
+<text x="32" y="64" font-size="29" fill="#fff8fd" font-weight="700" text-anchor="start">Both frame caps lifted</text>
 <text x="32" y="88" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">1080p · 280 Hz · median of 8 runs × 60 s</text>
 <circle cx="37.00" cy="111" r="5" fill="#ff93bf"/>
-<text x="49" y="116" font-size="15" fill="#ff93bf" font-weight="600" text-anchor="start">osu-rs</text>
+<text x="49" y="116" font-size="15" fill="#ff93bf" font-weight="600" text-anchor="start">osu-pure</text>
 <circle cx="138.00" cy="111" r="5" fill="#8ed9eb"/>
-<text x="150" y="116" font-size="15" fill="#8ed9eb" font-weight="600" text-anchor="start">osu!lazer (cap lifted)</text>
+<text x="150" y="116" font-size="15" fill="#8ed9eb" font-weight="600" text-anchor="start">osu!lazer</text>
 <path d="M32 130H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
-<text x="32" y="161" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">Worst stutter spike</text>
-<text x="32" y="181" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">ms in 60 s · lower is better</text>
+<text x="32" y="161" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">Average FPS</text>
+<text x="32" y="181" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">Higher is better</text>
 <path d="M292 152H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
-<path d="M292 152H363.89" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="157" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">2.16</text>
+<path d="M292 152H760.94" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
+<text x="868" y="157" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">1,747</text>
 <path d="M292 177H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
 <path d="M292 177H792.00" stroke="#8ed9eb" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="182" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">15.03</text>
+<text x="868" y="182" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">1,863</text>
 <path d="M32 198H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
 <text x="32" y="229" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">1% low FPS</text>
 <text x="32" y="249" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">Higher is better</text>
 <path d="M292 220H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
 <path d="M292 220H792.00" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="225" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">1,684</text>
+<text x="868" y="225" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">921</text>
 <path d="M292 245H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
-<path d="M292 245H498.04" stroke="#8ed9eb" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="250" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">694</text>
+<path d="M292 245H691.94" stroke="#8ed9eb" stroke-width="8" stroke-linecap="round"/>
+<text x="868" y="250" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">736</text>
 <path d="M32 266H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
 <text x="32" y="297" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">Frame time (P99.9)</text>
 <text x="32" y="317" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">ms · rare hiccups · lower is better</text>
 <path d="M292 288H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
-<path d="M292 288H514.53" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="293" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">0.70</text>
+<path d="M292 288H666.62" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
+<text x="868" y="293" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">1.17</text>
 <path d="M292 313H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
 <path d="M292 313H792.00" stroke="#8ed9eb" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="318" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">1.58</text>
+<text x="868" y="318" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">1.56</text>
 <path d="M32 334H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
 <text x="32" y="365" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">Frame time (P99)</text>
 <text x="32" y="385" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">ms · lower is better</text>
 <path d="M292 356H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
-<path d="M292 356H492.90" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="361" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">0.52</text>
+<path d="M292 356H723.49" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
+<text x="868" y="361" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">0.99</text>
 <path d="M292 381H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
 <path d="M292 381H792.00" stroke="#8ed9eb" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="386" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">1.29</text>
+<text x="868" y="386" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">1.14</text>
 <path d="M32 402H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
-<text x="32" y="433" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">Peak memory</text>
-<text x="32" y="453" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">MiB · lower is better</text>
+<text x="32" y="433" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">CPU use</text>
+<text x="32" y="453" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">% of one logical core</text>
 <path d="M292 424H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
-<path d="M292 424H408.22" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="429" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">209</text>
+<path d="M292 424H441.44" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
+<text x="868" y="429" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">65.2</text>
 <path d="M292 449H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
 <path d="M292 449H792.00" stroke="#8ed9eb" stroke-width="8" stroke-linecap="round"/>
-<text x="868" y="454" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">898</text>
+<text x="868" y="454" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">218.0</text>
 <path d="M32 470H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
-<text x="32" y="495" font-size="14" fill="#fff8fd" font-weight="600" text-anchor="start">Fullscreen requested in both clients</text>
-<text x="32" y="519" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">osu-rs · Exclusive fullscreen</text>
-<text x="417" y="519" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">osu!lazer · Composited by Windows</text>
+<text x="32" y="501" font-size="16" fill="#fff8fd" font-weight="600" text-anchor="start">Peak working set</text>
+<text x="32" y="521" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">MiB · lower is better</text>
+<path d="M292 492H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
+<path d="M292 492H420.91" stroke="#ff93bf" stroke-width="8" stroke-linecap="round"/>
+<text x="868" y="497" font-size="16" fill="#ff93bf" font-weight="700" text-anchor="end">233</text>
+<path d="M292 517H792.00" stroke="#393342" stroke-width="8" stroke-linecap="round"/>
+<path d="M292 517H792.00" stroke="#8ed9eb" stroke-width="8" stroke-linecap="round"/>
+<text x="868" y="522" font-size="16" fill="#8ed9eb" font-weight="700" text-anchor="end">905</text>
+<path d="M32 538H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
+<text x="32" y="568" font-size="17" fill="#fff8fd" font-weight="700" text-anchor="start">Average FPS by round</text>
+<path d="M84.25 697.39V654.85" stroke="#393342" stroke-width="4"/>
+<circle cx="84.25" cy="697" r="6" fill="#ff93bf"/>
+<text x="84.25" y="719" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,744</text>
+<circle cx="84.25" cy="655" r="6" fill="#8ed9eb"/>
+<text x="84.25" y="642" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,828</text>
+<text x="84.25" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">1</text>
+<path d="M188.75 692.22V621.00" stroke="#393342" stroke-width="4"/>
+<circle cx="188.75" cy="692" r="6" fill="#ff93bf"/>
+<text x="188.75" y="714" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,755</text>
+<circle cx="188.75" cy="621" r="6" fill="#8ed9eb"/>
+<text x="188.75" y="608" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,895</text>
+<text x="188.75" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">2</text>
+<path d="M293.25 712.00V642.80" stroke="#393342" stroke-width="4"/>
+<circle cx="293.25" cy="712" r="6" fill="#ff93bf"/>
+<text x="293.25" y="734" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,716</text>
+<circle cx="293.25" cy="643" r="6" fill="#8ed9eb"/>
+<text x="293.25" y="630" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,852</text>
+<text x="293.25" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">3</text>
+<path d="M397.75 690.90V644.51" stroke="#393342" stroke-width="4"/>
+<circle cx="397.75" cy="691" r="6" fill="#ff93bf"/>
+<text x="397.75" y="713" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,757</text>
+<circle cx="397.75" cy="645" r="6" fill="#8ed9eb"/>
+<text x="397.75" y="632" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,849</text>
+<text x="397.75" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">4</text>
+<path d="M502.25 694.89V629.20" stroke="#393342" stroke-width="4"/>
+<circle cx="502.25" cy="695" r="6" fill="#ff93bf"/>
+<text x="502.25" y="717" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,749</text>
+<circle cx="502.25" cy="629" r="6" fill="#8ed9eb"/>
+<text x="502.25" y="616" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,879</text>
+<text x="502.25" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">5</text>
+<path d="M606.75 707.42V635.51" stroke="#393342" stroke-width="4"/>
+<circle cx="606.75" cy="707" r="6" fill="#ff93bf"/>
+<text x="606.75" y="729" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,725</text>
+<circle cx="606.75" cy="636" r="6" fill="#8ed9eb"/>
+<text x="606.75" y="623" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,866</text>
+<text x="606.75" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">6</text>
+<path d="M711.25 697.38V639.30" stroke="#393342" stroke-width="4"/>
+<circle cx="711.25" cy="697" r="6" fill="#ff93bf"/>
+<text x="711.25" y="719" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,744</text>
+<circle cx="711.25" cy="639" r="6" fill="#8ed9eb"/>
+<text x="711.25" y="626" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,859</text>
+<text x="711.25" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">7</text>
+<path d="M815.75 692.36V623.76" stroke="#393342" stroke-width="4"/>
+<circle cx="815.75" cy="692" r="6" fill="#ff93bf"/>
+<text x="815.75" y="714" font-size="14" fill="#ff93bf" font-weight="600" text-anchor="middle">1,754</text>
+<circle cx="815.75" cy="624" r="6" fill="#8ed9eb"/>
+<text x="815.75" y="611" font-size="14" fill="#8ed9eb" font-weight="600" text-anchor="middle">1,889</text>
+<text x="815.75" y="760" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="middle">8</text>
+<path d="M32 778H868.00" stroke="#393342" stroke-width="1" stroke-linecap="round"/>
+<text x="32" y="803" font-size="14" fill="#fff8fd" font-weight="600" text-anchor="start">Borderless requested in both clients</text>
+<text x="32" y="827" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">osu-pure · Hardware Composed: Independent Flip</text>
+<text x="417" y="827" font-size="14" fill="#c8bed0" font-weight="400" text-anchor="start">osu!lazer · Hardware Composed: Independent Flip</text>
 </svg>
