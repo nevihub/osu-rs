@@ -42,11 +42,18 @@ def main(extra):
         settings.write_text("{}", encoding="utf-8")
         env["OSU_RS_SETTINGS"] = str(settings)
         config = pathlib.Path(tmp, "nextest.toml")  # the filter is too long for a Windows command line
-        config.write_text((ROOT / ".config/nextest.toml").read_text(encoding="utf-8").replace(
-            "[profile.default]\n", f"[profile.default]\ndefault-filter = {json.dumps(filterset(tests))}\n", 1), encoding="utf-8")
+        text = (ROOT / ".config/nextest.toml").read_text(encoding="utf-8")
+        for old, new in [
+            ("[profile.default]\n", f"[profile.default]\ndefault-filter = {json.dumps(filterset(tests))}\n"),
+            ("terminate-after = 5 ", "terminate-after = 15 "),  # the runners draw in software
+        ]:
+            if text.count(old) != 1:
+                sys.exit(f"error: .config/nextest.toml has no single {old!r}")
+            text = text.replace(old, new)
+        config.write_text(text, encoding="utf-8")
         command = ["cargo", "nextest", "run", "--config-file", str(config), "--cargo-profile", "fasttest", "--workspace", *extra]
         code = subprocess.run(command, cwd=ROOT, env=env).returncode
-    note = f"{sum(map(len, tests.values()))} tests are listed as needing private lazer data and are left out here. The merge check runs those of the crates a change touches."
+    note = f"{sum(map(len, tests.values()))} tests are listed as needing private lazer data or a quiet machine and are left out here. The merge check runs those of the crates a change touches."
     print(note)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as f:

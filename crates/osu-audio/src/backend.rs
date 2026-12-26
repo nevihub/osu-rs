@@ -629,8 +629,42 @@ mod tests {
     use std::hint::black_box;
     use std::time::Instant;
 
+    fn count_subnormals() -> usize {
+        let mut x = black_box(1.0e-36f32);
+        let d = black_box(0.95f32);
+        let mut n = 0usize;
+        for _ in 0..480 {
+            x *= d;
+            if x.is_subnormal() {
+                n += 1;
+            }
+        }
+        n
+    }
+
     #[test]
-    fn ftz_daz_flushes_subnormals_and_prevents_decaying_signal_slowdown() {
+    fn ftz_daz_flushes_subnormals() {
+        // Run on a dedicated thread so MXCSR/FPCR changes never leak to other tests.
+        std::thread::spawn(|| {
+            assert!((black_box(f32::MIN_POSITIVE) * black_box(0.5f32)).is_subnormal(), "expected subnormal before enable_ftz_daz()");
+            assert!(count_subnormals() > 0, "baseline block must hit subnormals");
+
+            // Same call made on WASAPI and cpal threads.
+            enable_ftz_daz_once();
+
+            // FTZ: subnormal result flushes to zero.
+            assert_eq!(black_box(f32::MIN_POSITIVE) * black_box(0.5f32), 0.0);
+            // DAZ: subnormal input treated as zero.
+            assert_eq!(black_box(f32::from_bits(1)) + black_box(0.0f32), 0.0);
+            assert_eq!(count_subnormals(), 0, "no subnormals may remain after FTZ/DAZ");
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Compares measured times, so it needs a quiet machine.
+    #[test]
+    fn ftz_daz_prevents_decaying_signal_slowdown() {
         // Run on a dedicated thread so MXCSR/FPCR changes never leak to other tests.
         std::thread::spawn(|| {
             // Pure decaying audio block (e.g. quiet fade/reverb tail crossing into subnormals)
@@ -649,19 +683,6 @@ mod tests {
                 (t0.elapsed(), black_box(acc))
             };
 
-            let count_subnormals = || -> usize {
-                let mut x = black_box(1.0e-36f32);
-                let d = black_box(0.95f32);
-                let mut n = 0usize;
-                for _ in 0..480 {
-                    x *= d;
-                    if x.is_subnormal() {
-                        n += 1;
-                    }
-                }
-                n
-            };
-
             // Warm up CPU frequency, then take best-of-3 to avoid scheduler jitter.
             let best_of_3 = |start: f32, decay: f32| -> Duration {
                 (0..3)
@@ -670,28 +691,12 @@ mod tests {
                     .unwrap()
             };
             let _ = time_decay_blocks(0.5, 0.9999, 1_000);
-            let min_pos = black_box(f32::MIN_POSITIVE);
-            let half = black_box(0.5f32);
-            assert!(
-                (min_pos * half).is_subnormal(),
-                "expected subnormal before enable_ftz_daz()"
-            );
             let off_subnormals = count_subnormals();
-            assert!(off_subnormals > 0, "baseline block must hit subnormals");
             let normal_dur = best_of_3(0.5, 0.9999);
             let off_dur = best_of_3(1.0e-36, 0.95);
 
-            // Enable FTZ/DAZ on this thread (same call made on WASAPI and cpal threads).
             enable_ftz_daz_once();
-
-            // FTZ: subnormal result flushes to zero.
-            assert_eq!(black_box(f32::MIN_POSITIVE) * black_box(0.5f32), 0.0);
-            // DAZ: subnormal input treated as zero.
-            let tiny = black_box(f32::from_bits(1));
-            assert_eq!(tiny + black_box(0.0f32), 0.0);
-
             let on_subnormals = count_subnormals();
-            assert_eq!(on_subnormals, 0, "no subnormals may remain after FTZ/DAZ");
             let on_dur = best_of_3(1.0e-36, 0.95);
 
             eprintln!(

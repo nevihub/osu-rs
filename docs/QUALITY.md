@@ -16,7 +16,7 @@ At most two review rounds per change. The brief asks for at most 5 findings a pl
 
 [checks.yml](../.github/workflows/checks.yml) runs Clippy, the tests and the doc tests on Windows, Linux and macOS for each push to main and each pull request. After pushing, look at the run and fix a red one in the same session.
 
-GitHub has no lazer reference data, so it leaves out the tests in [needs-reference-data.txt](../tools/ci/needs-reference-data.txt). A green run there never replaces `check-merge.sh`. When a new test reads `reference/` or `.assets`, add its name to that list. Never add a test because it fails. In unit tests read such files with `reference_file`, not `include_bytes!`, or a clean checkout stops compiling.
+GitHub downloads lazer's public resources ([get_lazer_resources.py](../tools/ci/get_lazer_resources.py)) and draws in software on Windows and Linux. It has no lazer reference data, so it leaves out the tests in [needs-reference-data.txt](../tools/ci/needs-reference-data.txt). A green run there never replaces `check-merge.sh`. When a new test reads `reference/` or a real lazer data folder, add its name to that list. Never add a test because it fails. In unit tests read such files with `reference_file`, not `include_bytes!`, or a clean checkout stops compiling.
 
 ## Orchestrator: speed watch
 

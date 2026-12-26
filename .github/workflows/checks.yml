@@ -31,6 +31,8 @@ jobs:
     env:
       # Runners differ in processor: the target-cpu=native of .cargo/config.toml would put code in the cache that the next one cannot run.
       RUSTFLAGS: ${{ matrix.rustflags }}
+      # The game refuses a software GPU unless it is asked for, and the Windows and Linux runners have nothing else. Never leave it empty.
+      OSU_RENDER_ADAPTER: ${{ matrix.adapter }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,10 +41,13 @@ jobs:
         include:
           - os: windows-latest
             rustflags: -C target-cpu=x86-64-v3
+            adapter: cpu
           - os: ubuntu-latest
             rustflags: -C target-cpu=x86-64-v3
+            adapter: cpu
           - os: macos-15
             rustflags: ""
+            adapter: apple
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +76,10 @@ jobs:
         if: matrix.task == 'tests'
         with:
           tool: nextest@0.9.152
+
+      - name: Lazer's public resources
+        if: matrix.task == 'tests'
+        run: python3 -I tools/ci/get_lazer_resources.py
 
       - name: Tests
         if: matrix.task == 'tests'
