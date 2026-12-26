@@ -35,8 +35,12 @@ fn present_preference_falls_back_through_supported_modes() {
     for (p, sup, want) in [(P::Vsync, &all[..], Fifo), (P::Immediate, &all[..], Immediate), (P::Immediate, &[Fifo, Mailbox][..], Mailbox), (P::Mailbox, &[Fifo, Immediate][..], Fifo), (P::LowestLatency, &[][..], Fifo), (P::Uncapped, &all[..], Immediate), (P::Uncapped, &[Mailbox, Fifo][..], Mailbox)] {
         assert_eq!(pick_present_mode(p, sup), want);
     }
-    assert_eq!(frame_latency(Vulkan, Immediate, P::Uncapped), if cfg!(windows) { 2 } else { 1 });
-    for (b, m, p) in [(Vulkan, Immediate, P::LowestLatency), (Vulkan, Fifo, P::Uncapped), (Vulkan, Mailbox, P::Uncapped), (Dx12, Immediate, P::Uncapped)] { assert_eq!(frame_latency(b, m, p), 1); }
+    for backend in [Vulkan, Dx12] {
+        assert_eq!(frame_latency(backend, Immediate, P::Uncapped), if cfg!(windows) { 2 } else { 1 });
+        for (mode, pref) in [(Immediate, P::LowestLatency), (Immediate, P::Immediate), (Fifo, P::Uncapped), (Mailbox, P::Uncapped)] {
+            assert_eq!(frame_latency(backend, mode, pref), 1);
+        }
+    }
 }
 
 #[test]

@@ -108,7 +108,16 @@ def app_args(tmp, size="1920x1080"):
             "--from", "20000", "--to", "40000", "--step", "500"]
 
 
-def group_renderer():
+def renderer_budget(budgets, backend):
+    # Only the two CPU metrics have DX12-specific thresholds. A fallback adapter
+    # must use its own limits, regardless of the requested WGPU_BACKEND.
+    if backend != "Dx12":
+        return budgets
+    return {key: entry.get("dx12", entry) if key in ("frame_off_cpu_ms", "frame_scaled_cpu_ms") else entry
+            for key, entry in budgets.items()}
+
+
+def group_renderer(backends):
     out = {}
     exe = BIN / f"osu-app{EXE}"
     for label, scaling in (("off", "Off"), ("scaled", "Everything")):
@@ -118,6 +127,12 @@ def group_renderer():
             m = re.search(r"median paint\+render\+idle ([0-9.]+) ms, median render cpu ([0-9.]+) ms", r.stdout)
             if r.returncode or not m:
                 raise SystemExit(f"osu-app renderer probe failed (exit {r.returncode}): " + r.stdout[-500:] + r.stderr[-500:])
+            backend = re.search(r"^bench backend: (\w+)$", r.stdout, re.MULTILINE)
+            if not backend:
+                raise SystemExit("renderer probe did not report its backend")
+            backends.add(backend.group(1))
+            if len(backends) != 1:
+                raise SystemExit("renderer backend changed during measurement")
             out[f"frame_{label}_total_ms"] = float(m.group(1))
             out[f"frame_{label}_cpu_ms"] = float(m.group(2))
     return out
@@ -199,11 +214,17 @@ def main():
     if not a.skip_build:
         build()
     runs = {}
+    backends = set()
     for i in range(a.runs):
         for g in selected:
-            for k, v in GROUPS[g]().items():
+            measurements = group_renderer(backends) if g == "renderer" else GROUPS[g]()
+            for k, v in measurements.items():
                 runs.setdefault(k, []).append(v)
         print(f"run {i + 1}/{a.runs} done", file=sys.stderr)
+    if backends:
+        backend = backends.pop()
+        print(f"renderer backend: {backend}", file=sys.stderr)
+        budgets = renderer_budget(budgets, backend)
     if a.calibrate:
         print(json.dumps({k: {"min": min(v), "median": sorted(v)[len(v) // 2], "max": max(v), "runs": len(v)} for k, v in runs.items()}, indent=1))
         return 0

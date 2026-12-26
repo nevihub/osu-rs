@@ -3,7 +3,7 @@
 //! never draws one pays nothing (no shader, no pipeline, no memory).
 
 use crate::builder::{PassParams, SpriteRunInst, UiInst, UiRect};
-use crate::renderer::GrowBuf;
+use crate::renderer::BlockGroups;
 use crate::ui_atlas::{UiAtlas, MIP_LEVELS};
 
 /// `ui.wgsl` with `pages` page textures declared and switched over: the count is the UI share of the device's
@@ -144,18 +144,11 @@ pub(crate) struct UiGpu {
     /// The eighteen pipelines, each made the first time it is asked for (see `UiPipes`).
     pub pipes: std::sync::Arc<UiPipes>,
     pass_bgl: wgpu::BindGroupLayout,
-    /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
-    pub pass_buf: GrowBuf,
-    pass_bg: Option<wgpu::BindGroup>,
-    /// Last uploaded pass params; when equal to `builder.passes` we skip re-uploading `pass_buf`.
-    pub last_passes: Vec<PassParams>,
+    /// `PassParams` slots (`builder::PASS_STRIDE` apart) of the frame block, read with a dynamic offset.
+    pass_groups: BlockGroups,
     sets: Vec<Option<wgpu::BindGroup>>,
-    pub inst_buf: GrowBuf,
-    pub sprite_run_buf: GrowBuf,
-    pub mask_buf: GrowBuf,
-    mask_bg: Option<wgpu::BindGroup>,
-    /// Length and 128-bit hash of the last uploaded `mask_buf` bytes; skips re-uploading when unchanged.
-    pub last_masks_sig: (usize, u64, u64),
+    /// The frame block from its start, where the masks are.
+    mask_groups: BlockGroups,
 }
 
 impl UiGpu {
@@ -241,15 +234,9 @@ impl UiGpu {
             dummy_view,
             pipes,
             pass_bgl,
-            pass_buf: GrowBuf::new(device, "ui pass params", wgpu::BufferUsages::UNIFORM),
-            pass_bg: None,
-            last_passes: Vec::new(),
+            pass_groups: BlockGroups::default(),
             sets: Vec::new(),
-            inst_buf: GrowBuf::new(device, "ui instances", wgpu::BufferUsages::VERTEX),
-            sprite_run_buf: GrowBuf::new(device, "ui sprite runs", wgpu::BufferUsages::VERTEX),
-            mask_buf: GrowBuf::new(device, "ui masks", wgpu::BufferUsages::STORAGE),
-            mask_bg: None,
-            last_masks_sig: (0, 0, 0),
+            mask_groups: BlockGroups::default(),
         }
     }
 
@@ -294,7 +281,7 @@ impl UiGpu {
         }
     }
 
-    /// The bind groups the frame needs, made when missing: one per set of pages, and the masks.
+    /// The bind groups of the sets of pages, made when missing.
     pub fn ensure_bind_groups(&mut self, device: &wgpu::Device, sets_needed: usize) {
         let want = self.atlas.page_count().div_ceil(self.pages_per_set as usize).max(sets_needed).max(1);
         if self.sets.len() < want {
@@ -311,23 +298,17 @@ impl UiGpu {
             entries.extend(views.iter().enumerate().map(|(j, v)| wgpu::BindGroupEntry { binding: 1 + j as u32, resource: wgpu::BindingResource::TextureView(v) }));
             self.sets[k] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("osu-render ui pages"), layout: &self.pages_bgl, entries: &entries }));
         }
-        if self.pass_bg.is_none() {
-            self.pass_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("osu-render ui pass"),
-                layout: &self.pass_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.pass_buf.buf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<crate::builder::PassParams>() as u64) }),
-                }],
-            }));
-        }
-        if self.mask_bg.is_none() {
-            self.mask_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("osu-render ui masks"),
-                layout: &self.masks_bgl,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.mask_buf.buf.as_entire_binding() }],
-            }));
-        }
+    }
+
+    /// The frame's masks and pass parameters are in `block`.
+    pub fn use_block(&mut self, device: &wgpu::Device, block: &wgpu::Buffer) {
+        let (pass_bgl, masks_bgl) = (&self.pass_bgl, &self.masks_bgl);
+        let group = |label, layout, resource| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource }] });
+        self.pass_groups.select(block, || {
+            let size = wgpu::BufferSize::new(std::mem::size_of::<PassParams>() as u64);
+            group("osu-render ui pass", pass_bgl, wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: block, offset: 0, size }))
+        });
+        self.mask_groups.select(block, || group("osu-render ui masks", masks_bgl, block.as_entire_binding()));
     }
 
     /// A bind group that shows `view` as the page of slot 0 (a frame buffer drawn as a quad).
@@ -340,18 +321,8 @@ impl UiGpu {
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("osu-render ui frame buffer"), layout: &self.pages_bgl, entries: &entries })
     }
 
-    /// The pass parameter buffer was replaced by a bigger one.
-    pub fn pass_replaced(&mut self) {
-        self.pass_bg = None;
-    }
-
     pub fn pass(&self) -> &wgpu::BindGroup {
-        self.pass_bg.as_ref().expect("ui pass made")
-    }
-
-    /// The mask buffer was replaced by a bigger one.
-    pub fn masks_replaced(&mut self) {
-        self.mask_bg = None;
+        self.pass_groups.current()
     }
 
     pub fn set(&self, k: u32) -> &wgpu::BindGroup {
@@ -359,7 +330,7 @@ impl UiGpu {
     }
 
     pub fn masks(&self) -> &wgpu::BindGroup {
-        self.mask_bg.as_ref().expect("ui masks made")
+        self.mask_groups.current()
     }
 }
 

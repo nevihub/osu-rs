@@ -247,6 +247,9 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     // one renderer in this process, as in the window: the registry's pixel copies go once uploaded (what the game holds)
     osu_render::release_ui_pixels_after_upload(true);
     crate::say!("adapter: {}", r.adapter_name());
+    if std::env::var_os("OSU_RS_BENCH").is_some() {
+        crate::say!("bench backend: {:?}", r.backend());
+    }
     r.set_fill_stats(true);
     // lazer's screen scaling (the settings file's): the frame is laid out for the rectangle, the picture shows the whole surface
     let _ = crate::settings::current();

@@ -21,7 +21,7 @@ pub fn start() -> ExitCode {
                 text = format!("osu-app: {msg}\n");
             }
             text.push_str(if osu_app::edition::pure() {
-                "usage: osu-pure [import files or search words] [--osz FILE] [--replay FILE] [--mods MODS] [--auto] [--lazer-input-timing] [--mute]"
+                "usage: osu-pure [import files or search words] [--osz FILE] [--replay FILE] [--mods MODS] [--auto] [--benchmark-uncapped] [--lazer-input-timing] [--mute]"
             } else {
                 args::USAGE
             });

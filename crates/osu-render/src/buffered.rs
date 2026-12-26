@@ -25,7 +25,7 @@
 //! Graphics/Containers/BufferedContainer.cs, BufferedContainer.DrawNode.cs, Resources/Shaders/sh_Blur.fs, sh_Grayscale.fs.
 
 use crate::builder::{EffectKind, EffectParams, Region};
-use crate::renderer::GrowBuf;
+use crate::renderer::BlockGroups;
 use crate::scene::{Blend, Cmd, Color, Scene};
 use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
 use std::{collections::{HashMap, VecDeque}, sync::{Arc, LazyLock}};
@@ -244,8 +244,10 @@ pub(crate) struct BufferGpu {
     params_bgl: wgpu::BindGroupLayout,
     src_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    pub params: GrowBuf,
-    params_bg: Option<wgpu::BindGroup>,
+    /// The effect parameter slots of the frame block.
+    params: BlockGroups,
+    /// Where the slots start in the block.
+    pub params_at: u32,
 }
 
 /// Dynamic-offset stride of the effect parameter slots (an `EffectParams` with its precomputed blur weights).
@@ -329,32 +331,29 @@ impl BufferGpu {
             params_bgl,
             src_bgl,
             sampler,
-            params: GrowBuf::new(device, "effect params", wgpu::BufferUsages::UNIFORM),
-            params_bg: None,
+            params: BlockGroups::default(),
+            params_at: 0,
         }
     }
 
-    pub fn params_replaced(&mut self) {
-        self.params_bg = None;
-    }
-
-    /// Makes the parameter bind group when it is missing (after the buffer grew).
-    pub fn ensure_params_group(&mut self, device: &wgpu::Device) {
-        let (bgl, buf) = (&self.params_bgl, &self.params.buf);
-        self.params_bg.get_or_insert_with(|| {
+    /// The frame's effect parameters are in `block`, from `at`.
+    pub fn use_block(&mut self, device: &wgpu::Device, block: &wgpu::Buffer, at: u32) {
+        self.params_at = at;
+        let bgl = &self.params_bgl;
+        self.params.select(block, || {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("osu-render effect params"),
                 layout: bgl,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<EffectParams>() as u64) }),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: block, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<EffectParams>() as u64) }),
                 }],
             })
         });
     }
 
     pub fn params_group(&self) -> &wgpu::BindGroup {
-        self.params_bg.as_ref().expect("effect params group made")
+        self.params.current()
     }
 
     /// Makes (or resizes) the textures a region needs, or frees the ones it no longer does (see [`SETTLED_FRAMES`]), and marks

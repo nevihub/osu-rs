@@ -372,7 +372,8 @@ fn keep_for_retry(w: Warm) {
 
 /// No wgpu default validation (its indirect-draw pipelines compile at every `request_device`), only `WGPU_*` env flags.
 fn instance_flags() -> wgpu::InstanceFlags {
-    wgpu::InstanceFlags::empty().with_env()
+    // Naming every pass and command list for a GPU debugger costs time each frame; `WGPU_DISCARD_HAL_LABELS=0` brings the names back.
+    wgpu::InstanceFlags::DISCARD_HAL_LABELS.with_env()
 }
 
 fn make_instance(backends: wgpu::Backends) -> wgpu::Instance {
@@ -661,7 +662,11 @@ impl Renderer {
         adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("osu-render"),
-                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                required_features: adapter.features() & if adapter.get_info().backend == wgpu::Backend::Dx12 {
+                    wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::MAPPABLE_PRIMARY_BUFFERS // see `FrameBlock`
+                } else {
+                    wgpu::Features::TIMESTAMP_QUERY
+                },
                 required_limits: required_limits(&adapter.limits()),
                 // The default `Performance` hint makes the NVIDIA driver commit ~500 MB of host-visible heap blocks
                 // up front (private bytes 808 MB in play); `MemoryUsage` keeps them small (536 MB) for the same scene.

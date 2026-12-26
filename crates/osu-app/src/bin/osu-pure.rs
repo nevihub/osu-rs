@@ -157,6 +157,13 @@ mod tests {
         assert_eq!(settings::frame_limit(), FrameLimit::Unlimited);
         let play = args::parse(["--auto".to_owned()].into_iter()).unwrap();
         assert_eq!(play.active_cap(), Some(1000.0));
+        let mut bench = args::parse(["--benchmark-uncapped".to_owned()].into_iter()).unwrap();
+        defaults.apply_to_args(&mut bench);
+        assert_eq!(bench.active_cap(), None);
+        if std::env::var_os("OSU_RS_SHORT_QUEUE").is_none() {
+            assert_eq!(bench.present_for(FrameLimit::Unlimited), osu_render::PresentPreference::Uncapped);
+        }
+        assert_eq!(settings::frame_limit(), FrameLimit::Unlimited);
         assert_eq!(play.present_for(FrameLimit::Unlimited), FrameLimit::Limit8x.present());
         assert_eq!(settings::update_live(|s| s.frame_limit = FrameLimit::Fps(240)).frame_limit, FrameLimit::Limit2x);
         use winit::keyboard::KeyCode;

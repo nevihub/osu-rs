@@ -6,7 +6,7 @@ pub enum PresentPreference {
     /// Lowest latency the surface supports: immediate, else mailbox, else vsync.
     #[default]
     LowestLatency,
-    /// Same present modes as LowestLatency, with CPU/GPU overlap for uncapped Vulkan on Windows.
+    /// Same present modes as LowestLatency, with CPU/GPU overlap for uncapped Vulkan and DX12 on Windows.
     Uncapped,
     /// No sync, may tear. Falls back to mailbox, then vsync.
     Immediate,

@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 mod image_pack;
 mod targets;
 use targets::*;
+mod frame_block;
+use frame_block::{FrameBlock, Globals, GlobalsSlots};
 mod rounded;
 use image_pack::*;
 mod pipelines;
@@ -28,10 +30,10 @@ mod dxgi_exclusive;
 mod startup;
 use startup::{Trace, pick_present_mode, ui_pipeline_thread};
 
-// Uncapped Windows Vulkan and macOS Metal Immediate use latency 2 (3 images) for CPU/GPU overlap.
+// Uncapped Windows Vulkan/DX12 and macOS Metal Immediate use latency 2 (3 images) for CPU/GPU overlap.
 fn frame_latency(backend: wgpu::Backend, mode: wgpu::PresentMode, pref: PresentPreference) -> u32 {
     let overlap = (cfg!(target_os = "macos") && backend == wgpu::Backend::Metal)
-        || (cfg!(windows) && backend == wgpu::Backend::Vulkan && pref == PresentPreference::Uncapped);
+        || (cfg!(windows) && matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) && pref == PresentPreference::Uncapped);
     if overlap && mode == wgpu::PresentMode::Immediate { 2 } else { 1 }
 }
 
@@ -134,13 +136,6 @@ const PAGE_LIMIT: u32 = 2048;
 /// page's growth divided by this.
 const PAGE_NEW_FACTOR: u64 = 2;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Globals {
-    vp_off: [f32; 4],
-    misc: [f32; 4],
-}
-
 /// A GPU buffer that grows (doubling) and never shrinks.
 pub(crate) struct GrowBuf {
     pub(crate) buf: wgpu::Buffer,
@@ -191,6 +186,32 @@ impl GrowBuf {
     }
 }
 
+/// The bind groups that show one kind of data of the frame block, one for each buffer the block uses in turn.
+#[derive(Default)]
+pub(crate) struct BlockGroups {
+    made: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    current: usize,
+}
+
+impl BlockGroups {
+    /// Buffers remembered: more than the frames in flight. An older one was replaced by a bigger one.
+    const KEEP: usize = 6;
+
+    pub fn select(&mut self, block: &wgpu::Buffer, make: impl FnOnce() -> wgpu::BindGroup) {
+        self.current = self.made.iter().position(|(b, _)| b == block).unwrap_or_else(|| {
+            if self.made.len() == Self::KEEP {
+                self.made.remove(0);
+            }
+            self.made.push((block.clone(), make()));
+            self.made.len() - 1
+        });
+    }
+
+    pub fn current(&self) -> &wgpu::BindGroup {
+        &self.made[self.current].1
+    }
+}
+
 /// One texture of pictures added with `Renderer::add_image`, packed on a skyline.
 struct ImagePage {
     _mem: Tracked,
@@ -221,22 +242,45 @@ pub struct ImageMemory {
     pub images: u32,
 }
 
-/// Which pass of a frame `render_pass` draws.
+/// One scene of a frame, in the order they are drawn.
 #[derive(Clone, Copy)]
-struct PassMode {
-    first: bool,
-    /// Only a direct pass can guarantee submission as soon as its scene builds successfully.
-    inline_ui_mips: bool,
-    /// the first pass clears the image, later ones draw over it
-    clear: bool,
+struct Part<'a> {
+    scene: &'a Scene,
     /// the scene's own view rectangle and playfield rectangle apply (the `under` and `over` scenes cover the whole surface)
     use_view: bool,
-    /// the frame is drawn into the frame texture (`frame_pic`) at its origin, not onto the surface at the view's corner
+    /// the scene is drawn into the frame texture (`frame_pic`) at its origin, not onto the surface at the view's corner
     offscreen: bool,
-    /// the clear colour is the view state's backdrop (a pass of an empty scene that clears behind a rounded frame)
+    /// the clear colour is the view state's backdrop (what shows behind a rounded frame)
     backdrop_clear: bool,
-    /// what the GPU timer calls this pass
+    /// what the GPU timer calls the pass this part begins
     kind: PassKind,
+}
+
+/// What a built [`Part`] is drawn with.
+#[derive(Clone, Default)]
+struct Segment {
+    /// its batches in `FrameBuilder::batches`
+    batches: std::ops::Range<usize>,
+    /// its window's slot in `FrameBuilder::passes`
+    slot: u32,
+    /// dynamic offset of its globals
+    globals: u32,
+    /// where it is drawn on its target (`None`: all of it)
+    view: Option<[f32; 4]>,
+}
+
+impl Segment {
+    /// Makes `pass`, over a target of `size` pixels, draw this segment.
+    fn set_view(&self, pass: &mut wgpu::RenderPass<'_>, size: [u32; 2]) {
+        let [tw, th] = size.map(|v| v as f32);
+        let v = self.view.unwrap_or([0.0, 0.0, tw, th]);
+        pass.set_viewport(v[0], v[1], v[2], v[3], 0.0, 1.0);
+        let (sx, sy) = (v[0].floor(), v[1].floor());
+        // The target's size is the limit, or a float rounding of the view's edge puts the scissor one row past it.
+        let sw = ((v[0] + v[2]).ceil() - sx).min(tw - sx);
+        let sh = ((v[1] + v[3]).ceil() - sy).min(th - sy);
+        pass.set_scissor_rect(sx as u32, sy as u32, sw as u32, sh as u32);
+    }
 }
 
 /// The image of one frame, from [`Renderer::acquire`]. Hand it to [`Renderer::render_to`].
@@ -266,8 +310,6 @@ pub struct Renderer {
     format: wgpu::TextureFormat,
     width: u32,
     height: u32,
-    /// The size `write_globals` last wrote (the surface, or `Scene::view`).
-    globals_size: [f32; 2],
     /// Surface-sized depth attachment, made by the first slider pass or prewarm: a menu holds none.
     depth_view: Option<(wgpu::TextureView, Tracked, [u32; 2])>,
     cfg: RenderConfig,
@@ -284,7 +326,7 @@ pub struct Renderer {
     /// [`Renderer::set_fill_sampling`]: measure every nth pass (0: never).
     fill_every: u32,
     fill_tick: u32,
-    /// This pass measures its fill (decided at the start of `record_pass`).
+    /// This pass measures its fill (decided at the start of `record_frame`).
     fill_stats: bool,
     /// A screenshot of the next drawn frame was asked for ([`Renderer::request_capture`]).
     capture_requested: bool,
@@ -300,7 +342,7 @@ pub struct Renderer {
     bad_since: std::sync::Mutex<Option<Instant>>,
     /// The copy of the last drawn frame, until [`Renderer::take_capture`].
     capture: Option<Capture>,
-    globals_buf: wgpu::Buffer,
+    globals: GlobalsSlots,
     /// Bind groups of the draw sets (the glyph atlas and up to `shape_pages_per_set` image pages each); `None`: to be made
     /// before the next draw, because a page of the set came or went.
     sets: Vec<Option<wgpu::BindGroup>>,
@@ -327,8 +369,8 @@ pub struct Renderer {
     shape_pipeline_flat: wgpu::RenderPipeline,
     slider_depth_pipeline: wgpu::RenderPipeline,
     slider_color_pipeline: wgpu::RenderPipeline,
-    shape_buf: GrowBuf,
-    slider_inst_buf: GrowBuf,
+    /// The instances, masks and parameters of the frame being drawn.
+    block: FrameBlock,
     mesh_vb: GrowBuf,
     mesh_ib: GrowBuf,
     builder: FrameBuilder,
@@ -346,11 +388,11 @@ pub struct Renderer {
     frame_pic: Option<(u32, [u32; 2])>,
     /// Depth attachment matching `frame_pic`'s size, for a rounded scene pass that draws sliders offscreen.
     frame_depth: Option<(wgpu::TextureView, Tracked, [u32; 2])>,
-    /// The empty scene that clears behind a rounded frame and the quad that puts the frame on the surface: kept between frames.
-    rounded_scratch: (Scene, Scene),
+    /// The quad that puts a rounded frame on the surface: kept between frames.
+    rounded_scratch: Scene,
     /// The containers whose content is being drawn (the pass targets above the window), and whether the pass of each was begun.
     target_stack: Vec<(u32, bool)>,
-    /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
+    /// Buffer copies of a frame (new slider meshes; the frame block where it is copied): reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
     /// size is 1 MiB: measured against 256 KiB and 64 KiB with the `bench` example (a frame uploads about 160 KiB), the
     /// bigger chunk was the same or faster (fast-half mean 89 - 102 us against 96 - 108 us).
     belt: wgpu::util::StagingBelt,
@@ -380,7 +422,7 @@ fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[E
             multiview_mask: None,
         });
         pass.set_pipeline(&fbs.effects[e.kind as usize]);
-        pass.set_bind_group(0, fbs.params_group(), &[index * PARAM_STRIDE as u32]);
+        pass.set_bind_group(0, fbs.params_group(), &[fbs.params_at + index * PARAM_STRIDE as u32]);
         pass.set_bind_group(1, &entry.tex[src].as_ref().expect("source buffer").src_group, &[]);
         pass.draw(0..3, 0..1);
         stats.draw_calls += 1;
@@ -448,12 +490,6 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("osu-render globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let threads = ui_pipeline_thread(info.backend, matches!(target, Target::Window { .. }));
         // The set started beside the device, unless the window wants another format than it was made for.
         let pipelines = early.filter(|e| threads && e.format == format).unwrap_or_else(|| Pipelines::start(&device, format, threads));
@@ -478,8 +514,8 @@ impl Renderer {
             && std::env::var_os("OSU_EXPERIMENTAL_VULKAN_INLINE_MIPS").is_some_and(|v| v == "1");
         let mut r = Self {
             depth_view: None,
-            shape_buf: GrowBuf::new(&device, "shape instances", wgpu::BufferUsages::VERTEX),
-            slider_inst_buf: GrowBuf::new(&device, "slider instances", wgpu::BufferUsages::VERTEX),
+            block: FrameBlock::new(&device, info.backend),
+            globals: GlobalsSlots::new(&device),
             mesh_vb: GrowBuf::new(&device, "slider mesh vertices", wgpu::BufferUsages::VERTEX),
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
             builder: FrameBuilder::new(layout, atlas, ui_pages_per_set, shape_pages_per_set),
@@ -490,7 +526,7 @@ impl Renderer {
             pictures: Vec::new(),
             frame_pic: None,
             frame_depth: None,
-            rounded_scratch: (Scene::new(), Scene::new()),
+            rounded_scratch: Scene::new(),
             target_stack: Vec::new(),
             belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
             device,
@@ -499,7 +535,6 @@ impl Renderer {
             format,
             width: w,
             height: h,
-            globals_size: [w as f32, h as f32],
             cfg,
             present_mode,
             adapter_driver: format!("{} {}", info.driver, info.driver_info).trim().to_string(),
@@ -518,7 +553,6 @@ impl Renderer {
             device_lost,
             bad_since: std::sync::Mutex::new(None),
             capture: None,
-            globals_buf,
             sets: Vec::new(),
             shape_pages_per_set,
             dummy_view,
@@ -536,33 +570,10 @@ impl Renderer {
         };
         r.builder.mesh_budget = (r.cfg.mesh_budget_mib as usize) << 20;
         r.max_page = r.device.limits().max_texture_dimension_2d.min(4096);
-        r.write_globals();
         let timing = r.cfg.gpu_timing;
         r.set_gpu_timing(timing);
         trace.lap("  buffers, gpu timer");
         r
-    }
-
-    fn write_globals(&mut self) {
-        let l = self.builder.layout;
-        let g = Globals {
-            vp_off: [self.globals_size[0], self.globals_size[1], l.offset[0], l.offset[1]],
-            misc: [l.scale, 0.0, 0.0, 0.0],
-        };
-        self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&g));
-    }
-
-    /// `write_globals` through the frame's encoder, so that a frame of several passes sees each pass's values in order.
-    fn write_globals_in(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let l = self.builder.layout;
-        let g = Globals {
-            vp_off: [self.globals_size[0], self.globals_size[1], l.offset[0], l.offset[1]],
-            misc: [l.scale, 0.0, 0.0, 0.0],
-        };
-        let bytes = bytemuck::bytes_of(&g);
-        if let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) {
-            self.belt.write_buffer(encoder, &self.globals_buf, 0, size).copy_from_slice(bytes);
-        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -590,8 +601,6 @@ impl Renderer {
         self.depth_view = None; // the next slider pass makes the new size's
         self.frame_depth = None;
         self.builder.layout = Layout::for_window(w as f32, h as f32);
-        self.globals_size = [w as f32, h as f32];
-        self.write_globals();
     }
 
     /// The size the screens lay out for: the frame's rectangle when screen scaling sets one (`set_view_state`), else the surface.
@@ -1156,7 +1165,7 @@ impl Renderer {
                 continue;
             }
             let mut entries = vec![
-                wgpu::BindGroupEntry { binding: 0, resource: self.globals_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.builder.atlas.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ];
@@ -1366,58 +1375,7 @@ impl Renderer {
             put(&self.mesh_ib.buf, off, bytemuck::cast_slice(&a.indices[a.uploaded_indices..]));
             a.uploaded_indices = a.indices.len();
         }
-        let shapes: &[u8] = bytemuck::cast_slice(&self.builder.shapes);
-        if !shapes.is_empty() {
-            self.shape_buf.reserve(&self.device, shapes.len() as u64);
-            put(&self.shape_buf.buf, 0, shapes);
-        }
-        let sliders: &[u8] = bytemuck::cast_slice(&self.builder.sliders);
-        if !sliders.is_empty() {
-            self.slider_inst_buf.reserve(&self.device, sliders.len() as u64);
-            put(&self.slider_inst_buf.buf, 0, sliders);
-        }
-        if let Some(ui) = &mut self.ui_gpu {
-            let (quads, runs): (&[u8], &[u8]) = (bytemuck::cast_slice(&self.builder.ui), bytemuck::cast_slice(&self.builder.sprite_runs));
-            if !quads.is_empty() { ui.inst_buf.reserve(&self.device, quads.len() as u64); put(&ui.inst_buf.buf, 0, quads); }
-            if !runs.is_empty() { ui.sprite_run_buf.reserve(&self.device, runs.len() as u64); put(&ui.sprite_run_buf.buf, 0, runs); }
-            if !quads.is_empty() || !runs.is_empty() {
-                let masks: &[u8] = bytemuck::cast_slice(&self.builder.masks);
-                let mask_replaced = ui.mask_buf.reserve(&self.device, masks.len() as u64);
-                if mask_replaced {
-                    ui.masks_replaced();
-                    ui.last_masks_sig = (0, 0, 0);
-                }
-                let sig = hash_bytes_128(masks);
-                if ui.last_masks_sig != sig {
-                    put(&ui.mask_buf.buf, 0, masks);
-                    ui.last_masks_sig = sig;
-                }
-                // the pass slots (the window and every buffered container's frame buffer); skip upload when unchanged
-                let pass_replaced = ui.pass_buf.reserve(&self.device, self.builder.passes.len() as u64 * PASS_STRIDE);
-                if pass_replaced {
-                    ui.pass_replaced();
-                    ui.last_passes.clear();
-                }
-                if ui.last_passes != self.builder.passes {
-                    for (k, p) in self.builder.passes.iter().enumerate() {
-                        put(&ui.pass_buf.buf, k as u64 * PASS_STRIDE, bytemuck::bytes_of(p));
-                    }
-                    ui.last_passes.clear();
-                    ui.last_passes.extend_from_slice(&self.builder.passes);
-                }
-            }
-        }
-        if let Some(fbs) = &mut self.fbs
-            && !self.builder.effects.is_empty()
-        {
-            if fbs.params.reserve(&self.device, self.builder.effects.len() as u64 * PARAM_STRIDE) {
-                fbs.params_replaced();
-            }
-            for (k, e) in self.builder.effects.iter().enumerate() {
-                put(&fbs.params.buf, k as u64 * PARAM_STRIDE, bytemuck::bytes_of(&e.params));
-            }
-        }
-        written
+        written + self.block.write(&self.device, &mut self.belt, encoder, &self.builder)
     }
 
     /// The start of the current run of surface failures, starting it at `now` when this failure is its first.
@@ -1532,20 +1490,10 @@ impl Renderer {
     /// Draws `scene` into `frame` (from [`acquire`](Self::acquire)) and presents it. `FrameStats::cpu_time` counts
     /// only this call; the wait is in `FrameStats::acquire_time`.
     ///
-    /// A scene with an `under` or `over` scene is drawn in up to three passes over the same image, one submit each: `under` over the
-    /// whole surface (clearing it), the scene itself in its view rectangle, `over` over the whole surface (see `Scene::under`).
+    /// A scene with an `under` or `over` scene is drawn in one pass and one submit with them: `under` over the whole surface (after its
+    /// clear), the scene itself in its view rectangle, `over` over the whole surface (see `Scene::under`).
     pub fn render_to(&mut self, frame: Frame, scene: &Scene) -> Result<FrameStats, RenderError> {
         let vs = crate::layout::view_state();
-        let (own_view, radius) = if scene.view.is_some() { (scene.view, scene.corner_radius) } else { (vs.view, vs.corner_radius) };
-        let round = radius > 0.0 && own_view.is_some();
-        if !round && scene.under.is_none() && scene.over.is_none() {
-            self.release_rounded_frame(); // scaling is off: the frame targets are obsolete
-            let mode = PassMode {
-                first: true, inline_ui_mips: self.inline_ui_mips, clear: true, use_view: true, offscreen: false,
-                backdrop_clear: false, kind: PassKind::Scene,
-            };
-            return self.render_pass(frame, scene, mode, &vs);
-        }
         let Frame { surface, view, acquire_time } = frame;
         let t0 = Instant::now();
         let Some(view) = view else {
@@ -1553,110 +1501,50 @@ impl Renderer {
         };
         // A rounded frame (lazer's `ScalingContainer` masking, `CornerRadius` 10) is drawn into a texture of its own and put on the surface
         // as a quad under the framework's masking, which is what rounds and smooths its corners.
-        let (mut blank, mut composite) = std::mem::take(&mut self.rounded_scratch);
-        blank.clear();
+        let (own_view, radius) = if scene.view.is_some() { (scene.view, scene.corner_radius) } else { (vs.view, vs.corner_radius) };
+        let mut composite = std::mem::take(&mut self.rounded_scratch);
         composite.clear();
         let frame_view = match own_view {
-            Some(v) if round => self.prepare_rounded_frame(&mut composite, v, radius),
+            Some(v) if radius > 0.0 => self.prepare_rounded_frame(&mut composite, v, radius),
             _ => None,
         };
         let rounded = frame_view.is_some();
-        if !rounded { self.release_rounded_frame(); }
-        // (scene, the scene's view applies, drawn into the frame texture, clears with the backdrop)
-        type PassSpec<'a> = (&'a Scene, bool, bool, bool, PassKind);
-        let mut passes: [Option<PassSpec>; 4] = [None; 4];
-        let mut n = 0;
-        macro_rules! add {
-            ($p:expr) => {{
-                passes[n] = Some($p);
-                n += 1;
-            }};
+        if !rounded {
+            self.release_rounded_frame(); // scaling is off: the frame targets are obsolete
         }
-        match scene.under.as_deref() {
-            Some(u) => add!((u, false, false, false, PassKind::Under)),
-            None if rounded => add!((&blank, false, false, true, PassKind::Compose)),
-            None => {}
-        }
-        if rounded {
-            add!((scene, true, true, false, PassKind::Scene));
-            add!((&composite, false, false, false, PassKind::Compose));
-        } else {
-            add!((scene, true, false, false, PassKind::Scene));
-        }
-        if let Some(o) = scene.over.as_deref() {
-            add!((o, false, false, false, PassKind::Over));
-        }
-        // one encoder and one submit for all of them: the copies and passes run in the order they were recorded
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let mut total = FrameStats { acquire_time, ..Default::default() };
-        let mut cleared = false;
-        let mut result = Ok(());
-        for (k, pass) in passes.iter().take(n).enumerate() {
-            let Some((sc, use_view, offscreen, backdrop_clear, kind)) = *pass else { unreachable!("the first n passes are set") };
-            let target = match (&frame_view, offscreen) {
-                (Some(fv), true) => fv,
-                _ => &view,
-            };
-            let clear = offscreen || !cleared;
-            if !offscreen {
-                cleared = true;
-            }
-            let mode = PassMode { first: k == 0, inline_ui_mips: false, clear, use_view, offscreen, backdrop_clear, kind };
-            match self.record_pass(&mut encoder, target, sc, mode, &vs, acquire_time) {
-                Ok(st) => {
-                    total.draw_calls += st.draw_calls;
-                    total.instances += st.instances;
-                    total.bytes_uploaded += st.bytes_uploaded;
-                    total.pipeline_switches += st.pipeline_switches;
-                    total.fb_reused += st.fb_reused;
-                    total.fb_redraws += st.fb_redraws;
-                    total.fill_px += st.fill_px;
-                    total.target_px = total.target_px.max(st.target_px);
-                    total.pass_px += st.pass_px;
-                    total.big_quads += st.big_quads;
-                    total.big_quad_px += st.big_quad_px;
-                    total.phases.build += st.phases.build;
-                    total.phases.upload += st.phases.upload;
-                    total.phases.encode += st.phases.encode;
-                    if k == 0 {
-                        total.gpu_time = st.gpu_time;
-                        total.gpu_pass_ns = st.gpu_pass_ns;
-                    }
-                }
-                Err(e) => {
-                    result = Err(e);
-                    break;
-                }
-            }
-        }
-        self.rounded_scratch = (blank, composite);
-        result?;
-        self.submit_frame(encoder, surface, &mut total);
-        total.cpu_time = t0.elapsed();
-        Ok(total)
-    }
-
-    /// One pass in its own encoder and submit: the direct path of a frame with no rounded corners, `under` or `over`.
-    fn render_pass(&mut self, frame: Frame, scene: &Scene, mode: PassMode, vs: &crate::layout::ViewState) -> Result<FrameStats, RenderError> {
-        let t0 = Instant::now();
-        let Frame { surface: surface_tex, view, acquire_time } = frame;
-        let Some(view) = view else {
-            return Ok(FrameStats { cpu_time: t0.elapsed(), acquire_time, ..Default::default() });
+        // The frame texture first, then everything on the surface, which is one render pass.
+        let surface_part = |scene, kind| Part { scene, use_view: false, offscreen: false, backdrop_clear: false, kind };
+        let main = Part { scene, use_view: true, offscreen: rounded, backdrop_clear: false, kind: PassKind::Scene };
+        let mut parts = [main; 4];
+        let mut n = usize::from(rounded);
+        let mut add = |p| {
+            parts[n] = p;
+            n += 1;
         };
+        if let Some(u) = scene.under.as_deref() {
+            add(surface_part(u, PassKind::Under));
+        }
+        add(if rounded { Part { backdrop_clear: scene.under.is_none(), ..surface_part(&composite, PassKind::Compose) } } else { main });
+        if let Some(o) = scene.over.as_deref() {
+            add(surface_part(o, PassKind::Over));
+        }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let mut stats = self.record_pass(&mut encoder, &view, scene, mode, vs, acquire_time)?;
-        self.submit_frame(encoder, surface_tex, &mut stats);
+        let recorded = self.record_frame(&mut encoder, &view, frame_view.as_ref(), &parts[..n], &vs, acquire_time);
+        self.rounded_scratch = composite;
+        let mut stats = recorded?;
+        self.submit_frame(encoder, surface, &mut stats);
         stats.cpu_time = t0.elapsed();
         Ok(stats)
     }
 
-    /// Builds `scene` and records its pass into `encoder`, drawing into `view`.
-    fn record_pass(
+    /// Builds the scenes of `parts`, uploads what their draws read and records one pass for each target: `frame_view` for the
+    /// offscreen parts, which come first, then `view`.
+    fn record_frame(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
-        scene: &Scene,
-        mode: PassMode,
+        frame_view: Option<&wgpu::TextureView>,
+        parts: &[Part<'_>],
         vs: &crate::layout::ViewState,
         acquire_time: std::time::Duration,
     ) -> Result<FrameStats, RenderError> {
@@ -1665,42 +1553,58 @@ impl Renderer {
             self.fill_tick = self.fill_tick.wrapping_add(1);
             self.fill_tick.is_multiple_of(self.fill_every)
         };
-        for &h in &scene.lazy_used {
+        for h in parts.iter().flat_map(|p| &p.scene.lazy_used).copied() {
             if self.builder.lazy.get(h as usize).is_none_or(|v| *v == u32::MAX) {
                 self.upload_lazy(h);
             }
         }
         self.release_dropped_ui_images();
-        if scene.ui.quads > 0 {
-            self.prepare_ui(scene, mode.inline_ui_mips);
+        // Only a frame of one scene is sure to be submitted once that scene is built.
+        let inline_ui_mips = self.inline_ui_mips && parts.len() == 1;
+        let ui_quads = parts.iter().any(|p| p.scene.ui.quads > 0);
+        // every part's pictures before any part is built: a page that grows changes the coordinates of what is on it
+        for p in parts.iter().filter(|p| p.scene.ui.quads > 0) {
+            self.prepare_ui(p.scene, inline_ui_mips);
         }
-        // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size. Its corner is not
-        // rounded to a whole pixel (lazer draws the sizable container's float rectangle): the viewport takes the fraction, the scissor the
-        // whole pixels that cover it.
-        let vrect = if mode.use_view { scene.view.or(vs.view) } else { None }.map(|v| {
-            let x = v[0].clamp(0.0, self.width as f32 - 1.0);
-            let y = v[1].clamp(0.0, self.height as f32 - 1.0);
-            [x, y, v[2].clamp(1.0, self.width as f32 - x), v[3].clamp(1.0, self.height as f32 - y)]
-        });
-        // drawn into a texture of its own, the frame sits at its fraction of the texture's first pixel
-        let vrect = if mode.offscreen { vrect.map(|v| [v[0].fract(), v[1].fract(), v[2], v[3]]) } else { vrect };
-        let (vw, vh) = vrect.map_or((self.width as f32, self.height as f32), |v| (v[2], v[3]));
-        self.builder.window = [vw, vh];
-        self.builder.view_origin = vrect.map_or([0.0; 2], |v| [v[0], v[1]]);
-        let layout = match (if mode.use_view { scene.play_rect.or(vs.play) } else { None }, vrect) {
-            (Some(r), _) => Layout::for_rect(r),
-            _ => Layout::for_window(vw, vh),
-        };
-        if layout != self.builder.layout || self.globals_size != [vw, vh] {
-            self.builder.layout = layout;
-            self.globals_size = [vw, vh];
-            // through the encoder: a frame of several passes (sizes) keeps each pass's values in order
-            self.write_globals_in(encoder);
+        self.builder.begin_frame(parts.iter().map(|p| p.scene), &self.queue);
+        let mut segments: [Segment; 4] = Default::default();
+        let mut clear = [[0.0f32; 4]; 2];
+        let mut built = Ok(());
+        for (k, p) in parts.iter().enumerate() {
+            // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size. Its corner is not
+            // rounded to a whole pixel (lazer draws the sizable container's float rectangle): the viewport takes the fraction, the scissor the
+            // whole pixels that cover it.
+            let vrect = if p.use_view { p.scene.view.or(vs.view) } else { None }.map(|v| {
+                let x = v[0].clamp(0.0, self.width as f32 - 1.0);
+                let y = v[1].clamp(0.0, self.height as f32 - 1.0);
+                [x, y, v[2].clamp(1.0, self.width as f32 - x), v[3].clamp(1.0, self.height as f32 - y)]
+            });
+            // drawn into a texture of its own, the frame sits at its fraction of the texture's first pixel
+            let vrect = if p.offscreen { vrect.map(|v| [v[0].fract(), v[1].fract(), v[2], v[3]]) } else { vrect };
+            if k == 0 || parts[k - 1].offscreen != p.offscreen {
+                let bg = if vrect.is_some() || p.backdrop_clear { p.scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
+                clear[usize::from(p.offscreen)] = bg;
+                self.builder.opaque_main_target = bg[3] >= 1.0;
+                self.builder.begin_target(parts[k..].iter().take_while(|q| q.offscreen == p.offscreen).map(|q| q.scene.slider_count).sum());
+            }
+            let (vw, vh) = vrect.map_or((self.width as f32, self.height as f32), |v| (v[2], v[3]));
+            self.builder.window = [vw, vh];
+            self.builder.view_origin = vrect.map_or([0.0; 2], |v| [v[0], v[1]]);
+            let l = match (if p.use_view { p.scene.play_rect.or(vs.play) } else { None }, vrect) {
+                (Some(r), _) => Layout::for_rect(r),
+                _ => Layout::for_window(vw, vh),
+            };
+            self.builder.layout = l;
+            let globals = self.globals.offset(&self.queue, Globals { vp_off: [vw, vh, l.offset[0], l.offset[1]], misc: [l.scale, 0.0, 0.0, 0.0] }, self.builder.frame);
+            match self.builder.append(p.scene, &self.queue) {
+                Ok((batches, slot)) => segments[k] = Segment { batches, slot, globals, view: vrect },
+                Err(e) => {
+                    built = Err(e);
+                    break;
+                }
+            }
         }
-        let bg = if vrect.is_some() || mode.backdrop_clear { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
-        self.builder.opaque_main_target = bg[3] >= 1.0;
-        let built = self.builder.build(scene, &self.queue);
-        if mode.inline_ui_mips && scene.ui.quads > 0 {
+        if inline_ui_mips && ui_quads {
             // New HUD digits need their smaller texture levels before this draw.
             // Avoid a separate submit on the input path. A failed frame drops
             // its encoder but retains uploaded images, so flush those separately.
@@ -1716,9 +1620,16 @@ impl Renderer {
         // A pass without a Sliders batch — menus, breaks, spinners, every buffered container frame — pays a
         // full-size depth+stencil clear for a buffer nothing reads, so it gets no depth attachment at all
         // and the flat (depth-less) shape/UI pipelines. Pixels are unchanged: nothing drawn then tests depth.
-        let has_sliders = self.builder.batches.iter().any(|b| matches!(b, Batch::Sliders { .. }));
-        // this pass's depth attachment, made at the first slider pass of this size (a menu keeps none)
-        if has_sliders { if mode.offscreen { self.ensure_frame_depth() } else { ensure_depth(&mut self.depth_view, &self.device, [self.width, self.height]) } }
+        let offscreen_parts = parts.iter().take_while(|p| p.offscreen).count();
+        let sliders_in = |segments: &[Segment]| segments.iter().any(|s| self.builder.batches[s.batches.clone()].iter().any(|b| matches!(b, Batch::Sliders { .. })));
+        let sliders = [sliders_in(&segments[offscreen_parts..parts.len()]), sliders_in(&segments[..offscreen_parts])];
+        // each pass's depth attachment, made at the first slider pass of this size (a menu keeps none)
+        if sliders[0] {
+            ensure_depth(&mut self.depth_view, &self.device, [self.width, self.height]);
+        }
+        if sliders[1] {
+            self.ensure_frame_depth();
+        }
         let has_regions = !self.builder.regions.is_empty();
         if has_regions {
             self.prepare_buffered();
@@ -1733,15 +1644,20 @@ impl Renderer {
         self.ensure_sets();
         let t_upload = Instant::now();
         let uploaded = self.upload(encoder);
-        // After the upload: it may have replaced the mask buffer.
-        if scene.ui.quads > 0
+        if ui_quads
             && let Some(ui) = &mut self.ui_gpu
         {
             ui.ensure_bind_groups(&self.device, 0);
+            if let Some(block) = &self.block.buf {
+                ui.use_block(&self.device, block);
+            }
         }
-        if let Some(fbs) = &mut self.fbs {
-            fbs.ensure_params_group(&self.device);
+        if !self.builder.effects.is_empty()
+            && let (Some(fbs), Some(block)) = (&mut self.fbs, &self.block.buf)
+        {
+            fbs.use_block(&self.device, block, self.block.at.effects as u32);
         }
+        let at = self.block.at;
         let mut stats = FrameStats { bytes_uploaded: uploaded, acquire_time, ..Default::default() };
         if self.fill_stats {
             stats.target_px = u64::from(self.width) * u64::from(self.height);
@@ -1749,19 +1665,28 @@ impl Renderer {
         let t_encode = Instant::now();
         stats.phases.build = t_upload - t_build;
         stats.phases.upload = t_encode - t_upload;
-        if mode.first
-            && let Some(t) = &mut self.gpu_timer
-        {
+        if let Some(t) = &mut self.gpu_timer {
             if let Some((total, per)) = t.collect(&self.device) {
                 stats.gpu_time = Some(total);
                 stats.gpu_pass_ns = per;
             }
             t.begin_frame();
         }
-        {
-            let n = self.builder.batches.len();
-            let mut i = 0usize;
-            let mut main_begun = !mode.clear;
+        for offscreen in [true, false] {
+            let (parts, segments) = if offscreen { (&parts[..offscreen_parts], &segments[..offscreen_parts]) } else { (&parts[offscreen_parts..], &segments[offscreen_parts..parts.len()]) };
+            let Some(last) = segments.last() else { continue };
+            let n = last.batches.end;
+            let mut i = segments[0].batches.start;
+            // the segment `i` is in
+            let mut seg = 0;
+            let target = if offscreen { frame_view.expect("an offscreen part has a frame texture") } else { view };
+            let target_size = match &self.frame_pic {
+                Some((_, size)) if offscreen => *size,
+                _ => [self.width, self.height],
+            };
+            let has_sliders = sliders[usize::from(offscreen)];
+            let bg = clear[usize::from(offscreen)];
+            let mut main_begun = false;
             self.target_stack.clear();
             loop {
                 {
@@ -1769,7 +1694,7 @@ impl Renderer {
                     let top = self.target_stack.last().copied();
                     let region = top.map(|(r, _)| self.builder.regions[r as usize]);
                     // depth matches the colour target (surface, or frame texture offscreen); absent without sliders or in a buffered region
-                    let main_depth_view: Option<&wgpu::TextureView> = if has_sliders && region.is_none() { Some(if mode.offscreen { &self.frame_depth.as_ref().expect("rounded frame depth ensured for a slider pass").0 } else { &self.depth_view.as_ref().expect("surface depth ensured for a slider pass").0 }) } else { None };
+                    let main_depth_view: Option<&wgpu::TextureView> = if has_sliders && region.is_none() { Some(if offscreen { &self.frame_depth.as_ref().expect("rounded frame depth ensured for a slider pass").0 } else { &self.depth_view.as_ref().expect("surface depth ensured for a slider pass").0 }) } else { None };
                     let depth_att = main_depth_view.map(|view| wgpu::RenderPassDepthStencilAttachment {
                         view,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
@@ -1777,13 +1702,13 @@ impl Renderer {
                     });
                     let (target_view, color_load, begun, depth_att) = match region {
                         None => (
-                            view,
+                            target,
                             wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg[3] as f64 },
                             main_begun,
                             depth_att,
                         ),
                         Some(r) => {
-                            let c = scene.buffered[r.scene_index as usize].background;
+                            let c = r.background;
                             let fbs = self.fbs.as_ref().expect("a container is being drawn");
                             let v = &fbs.entries[&r.id].tex[0].as_ref().expect("main buffer").view;
                             (v, wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: c[3] as f64 }, top.is_some_and(|t| t.1), None)
@@ -1809,7 +1734,7 @@ impl Renderer {
                             ops: wgpu::Operations { load: if begun { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(color_load) }, store: wgpu::StoreOp::Store },
                         })],
                         depth_stencil_attachment: depth_att,
-                        timestamp_writes: self.gpu_timer.as_mut().and_then(|t| t.pass_writes(if region.is_some() { PassKind::Container } else { mode.kind })),
+                        timestamp_writes: self.gpu_timer.as_mut().and_then(|t| t.pass_writes(if region.is_some() { PassKind::Container } else { parts[0].kind })),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -1817,32 +1742,39 @@ impl Renderer {
                         Some(t) => t.1 = true,
                         None => {
                             main_begun = true;
-                            if let Some(v) = vrect {
-                                pass.set_viewport(v[0], v[1], v[2], v[3], 0.0, 1.0);
-                                let (sx, sy) = (v[0].floor(), v[1].floor());
-                                // The target is the frame texture when drawn offscreen: its size is the limit,
-                                // or a float rounding of the view's edge puts the scissor one row past it.
-                                let [tw, th] = match (mode.offscreen, &self.frame_pic) {
-                                    (true, Some((_, size))) => *size,
-                                    _ => [self.width, self.height],
-                                };
-                                let sw = ((v[0] + v[2]).ceil() - sx).min(tw as f32 - sx);
-                                let sh = ((v[1] + v[3]).ceil() - sy).min(th as f32 - sy);
-                                pass.set_scissor_rect(sx as u32, sy as u32, sw as u32, sh as u32);
+                            while i >= segments[seg].batches.end && seg + 1 < segments.len() {
+                                seg += 1;
+                            }
+                            if segments[seg].view.is_some() {
+                                segments[seg].set_view(&mut pass, target_size);
                             }
                         }
                     }
-                    pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
+                    pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[segments[seg].globals]);
                     // Flat = no depth attachment in this segment: a buffered container's, or the main pass
                     // of a frame with no sliders (see `has_sliders`).
                     let flat = region.is_some() || !has_sliders;
-                    let slot = region.map_or(0, |r| r.slot);
+                    let mut slot = region.map_or(segments[seg].slot, |r| r.slot);
                     let mut cur_set = 0u32;
                     // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 to 8: UI quads (mixture, additive, none; then the same with the special-case shader)
                     let mut bound = 0u32;
                     // The set of UI atlas pages bound to group 1 while UI batches run.
                     let mut ui_set = 0u32;
                     while i < n {
+                        if region.is_none() && i >= segments[seg].batches.end {
+                            let before = segments[seg].view;
+                            while i >= segments[seg].batches.end {
+                                seg += 1;
+                            }
+                            if segments[seg].view != before {
+                                segments[seg].set_view(&mut pass, target_size);
+                            }
+                            // the same images and buffers, read with the new segment's globals and pass parameters
+                            slot = segments[seg].slot;
+                            pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[segments[seg].globals]);
+                            cur_set = 0;
+                            bound = 0;
+                        }
                         match self.builder.batches[i] {
                             Batch::Region { region: k, begin } => {
                                 if begin {
@@ -1859,7 +1791,7 @@ impl Renderer {
                             }
                     Batch::Shapes { first, count, set } => {
                         if set != cur_set {
-                            pass.set_bind_group(0, self.sets[set as usize].as_ref().expect("set made"), &[]);
+                            pass.set_bind_group(0, self.sets[set as usize].as_ref().expect("set made"), &[segments[seg].globals]);
                             cur_set = set;
                             stats.shape_set_switches += 1;
                         }
@@ -1868,7 +1800,7 @@ impl Renderer {
                             // Shapes only draw in the main pass (never inside a buffered container), so the
                             // flat pipeline is the one for a main pass with no depth attachment.
                             pass.set_pipeline(if has_sliders { &self.shape_pipeline } else { &self.shape_pipeline_flat });
-                            pass.set_vertex_buffer(0, self.shape_buf.buf.slice(..));
+                            pass.set_vertex_buffer(0, self.block.buffer().slice(at.shapes..));
                             bound = 1;
                         }
                         pass.draw(0..4, first..first + count);
@@ -1910,9 +1842,9 @@ impl Renderer {
                             ui.set(set)
                         };
                         if !was_ui {
-                            pass.set_vertex_buffer(0, ui.inst_buf.buf.slice(..));
+                            pass.set_vertex_buffer(0, self.block.buffer().slice(at.quads..));
                             pass.set_bind_group(2, ui.masks(), &[]);
-                            pass.set_bind_group(3, ui.pass(), &[slot * PASS_STRIDE as u32]);
+                            pass.set_bind_group(3, ui.pass(), &[at.passes as u32 + slot * PASS_STRIDE as u32]);
                             pass.set_bind_group(1, group, &[]);
                             ui_set = set;
                             stats.ui_set_switches += 1;
@@ -1941,10 +1873,10 @@ impl Renderer {
                         if bound != 3 + mode {
                             stats.pipeline_switches += 1;
                             pass.set_pipeline(ui.pipes.get(flat, mode as usize));
-                            pass.set_vertex_buffer(0, ui.sprite_run_buf.buf.slice(..));
+                            pass.set_vertex_buffer(0, self.block.buffer().slice(at.runs..));
                             if !(3..=14).contains(&bound) {
                                 pass.set_bind_group(2, ui.masks(), &[]);
-                                pass.set_bind_group(3, ui.pass(), &[slot * PASS_STRIDE as u32]);
+                                pass.set_bind_group(3, ui.pass(), &[at.passes as u32 + slot * PASS_STRIDE as u32]);
                                 ui_set = u32::MAX;
                             }
                             bound = 3 + mode;
@@ -1965,7 +1897,7 @@ impl Renderer {
                     Batch::Sliders { first, count } => {
                         if bound != 2 {
                             pass.set_vertex_buffer(0, self.mesh_vb.buf.slice(..));
-                            pass.set_vertex_buffer(1, self.slider_inst_buf.buf.slice(..));
+                            pass.set_vertex_buffer(1, self.block.buffer().slice(at.sliders..));
                             pass.set_index_buffer(self.mesh_ib.buf.slice(..), wgpu::IndexFormat::Uint32);
                             bound = 2;
                         }
@@ -2038,6 +1970,7 @@ impl Renderer {
             t.resolve(&mut encoder);
         }
         self.belt.finish_and_recall_on_submit(&encoder);
+        self.block.finish(&encoder);
         let t_submit = Instant::now();
         self.queue.submit([encoder.finish()]);
         stats.phases.submit = t_submit.elapsed();
@@ -2206,31 +2139,6 @@ impl Capture {
     }
 }
 
-/// Cheap two-lane 64-bit hash over `u64` words (zero-copy, zero-alloc) used to skip `mask_buf`
-/// GPU uploads when the mask records are identical to the previous frame.
-#[inline]
-fn hash_bytes_128(bytes: &[u8]) -> (usize, u64, u64) {
-    const K1: u64 = 0x517cc1b727220a95;
-    const K2: u64 = 0x9e3779b97f4a7c15;
-    let mut h1 = bytes.len() as u64 ^ 0xcbf29ce484222325;
-    let mut h2 = (bytes.len() as u64).wrapping_mul(K2) ^ 0x84222325cbf29ce4;
-    let (chunks, rem) = bytes.as_chunks::<16>();
-    for c in chunks {
-        let a = u64::from_le_bytes(c[0..8].try_into().expect("8 bytes"));
-        let b = u64::from_le_bytes(c[8..16].try_into().expect("8 bytes"));
-        h1 = (h1.rotate_left(5) ^ a).wrapping_mul(K1);
-        h2 = (h2.rotate_left(7) ^ b).wrapping_mul(K2);
-    }
-    if rem.len() >= 8 {
-        let a = u64::from_le_bytes(rem[0..8].try_into().expect("8 bytes"));
-        h1 = (h1.rotate_left(5) ^ a).wrapping_mul(K1);
-    }
-    for &byte in &rem[rem.len() & !7..] {
-        h2 = (h2.rotate_left(5) ^ byte as u64).wrapping_mul(K2);
-    }
-    (bytes.len(), h1 ^ h2.rotate_right(17), h2 ^ h1.rotate_right(29))
-}
-
 #[cfg(test)]
 mod timer_tests {
     use super::*;
@@ -2396,11 +2304,11 @@ mod configure_tests {
     #[test]
     fn a_validation_error_is_caught_not_fatal() {
         let r = pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())).expect("offscreen renderer");
-        let bad = wgpu::BufferDescriptor { label: None, size: 4, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE, mapped_at_creation: false };
+        let bad = wgpu::BufferDescriptor { label: None, size: 4, usage: wgpu::BufferUsages::empty(), mapped_at_creation: false };
         let err = catch_validation(&r.device, || {
             let _ = r.device.create_buffer(&bad);
         });
-        assert!(err.is_err(), "MAP_READ with MAP_WRITE is invalid and must be reported");
+        assert!(err.is_err(), "a buffer without a usage is invalid and must be reported");
         assert!(catch_validation(&r.device, || {}).is_ok());
     }
 }

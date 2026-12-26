@@ -30,23 +30,23 @@ On December 25, 2026, [Pure f10e239e](https://github.com/nevihub/osu-rs/commit/f
 
 ### Uncapped gameplay
 
-**December 25, 2026** · With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer. Lazer submitted more frames in every round. Pure had shorter gaps among the slowest 1% of frames in every round.
+**December 25, 2026** · With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer. Pure led on average FPS in 8 of 8 rounds and on 1% lows in 8 of 8.
 
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="bench-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="bench-dark.svg">
-  <img src="bench-light.svg" alt="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer." width="100%">
+  <img src="bench-light.svg" alt="With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer." width="100%">
 </picture>
 
 | Median of eight runs | osu-pure | osu!lazer |
 | --- | ---: | ---: |
-| Average FPS | 1,747 | 1,863 |
-| 1% low FPS | 921 | 736 |
-| Frame gap (P99) | 0.986 ms | 1.143 ms |
-| Frame gap (P99.9) | 1.169 ms | 1.561 ms |
-| CPU use (one logical core = 100%) | 65.2% | 218.0% |
-| Peak working set | 233 MiB | 905 MiB |
+| Average FPS | 2,915 | 1,852 |
+| 1% low FPS | 1,592 | 704 |
+| Frame gap (P99) | 0.569 ms | 1.228 ms |
+| Frame gap (P99.9) | 0.687 ms | 1.608 ms |
+| CPU use (one logical core = 100%) | 99.3% | 218.8% |
+| Peak working set | 241 MiB | 894 MiB |
 
 We alternated which client went first on *Gaster Blaster* in muted autoplay. Each run measured 60 seconds on Windows 11 with a Ryzen 5 5600X and GeForce RTX 2060. All 16 runs used 1920×1080 borderless at 280 Hz. PresentMon recorded hardware-composed independent flip throughout.
 
@@ -55,9 +55,9 @@ FPS counts frames submitted to Windows. The monitor still refreshed at 280 Hz. W
 <details>
 <summary>How we lifted both caps and verified the runs</summary>
 
-- We built [Pure 63f55bb9](https://github.com/nevihub/osu-rs/commit/63f55bb96ef6c7754b57bc2c2aafbc1a8aaed73b) with one change. We removed the 1,000 FPS ceiling for Unlimited in `FrameLimit::cap_at`. The [benchmark launcher](../../tools/bench/PaceBench.cs) enabled `AllowBenchmarkUnlimitedFrames` for portable lazer 2026.1204.0-tachyon. We checked its draw and update limits on each launch. These numbers apply to the benchmark builds.
+- Pure used `--benchmark-uncapped` with a two-frame DX12 queue. Ordinary Pure launches retain the 1,000 FPS ceiling. The [benchmark launcher](../../tools/bench/PaceBench.cs) enabled `AllowBenchmarkUnlimitedFrames` for portable lazer 2026.1204.0-tachyon. We checked its draw and update limits on each launch. These numbers apply to the benchmark builds.
 - Pure opened the map directly with Argon and DX12 requested. Lazer used its menus and automatic renderer selection. Its skin was unverified. Startup, muting and the exact section of the map could differ.
-- We rechecked 1,731,709 frame records against the measured process IDs and time windows. PresentMon warned about name lookup for short-lived or other users’ processes. We captured by PID and detected no lost events. CPU and working set came from one-second process samples.
+- We rechecked 2,289,814 frame records against the measured process IDs and time windows. PresentMon warned about name lookup for short-lived or other users’ processes. We captured by PID and detected no lost events. CPU and working set came from one-second process samples.
 
 </details>
 

@@ -283,6 +283,41 @@ fn rounded_masking_matches_the_shader_formula() {
     }
 }
 
+/// A few small quads without a mask join the masked quads drawn around them in one draw call, and look the same as in a draw of their own.
+#[test]
+fn small_unmasked_quads_join_the_masked_run_with_the_same_pixels() {
+    let mut r = renderer_sized(W, H);
+    let tilted = Corners { tl: [100.3, 20.6], tr: [130.8, 30.1], bl: [90.8, 51.1], br: [121.3, 60.6] };
+    let fractional = quad_rect(10.4, 15.7, 40.3, 30.2);
+    let colours = Corners { tl: [1.0, 0.2, 0.1, 0.35], tr: [0.1, 0.9, 0.3, 0.8], bl: [0.3, 0.1, 1.0, 0.6], br: [0.9, 0.9, 0.2, 0.15] };
+    let small = |s: &mut Scene, q| s.ui_quad(&UiQuad::new(UiTexture::White, q, colours));
+    // the masked quad covers neither of the small ones
+    let masked = |s: &mut Scene| {
+        s.composite_masking_begin(&composite(20.0, 90.0, 80.0, 50.0, 12.0, 2.5, 0.0, [0.0; 4]));
+        s.ui_quad(&white_quad(quad_rect(20.0, 90.0, 80.0, 50.0), [0.2, 0.7, 0.4, 0.9]));
+        s.composite_masking_end();
+    };
+    let mut alone = Scene::new();
+    small(&mut alone, fractional);
+    small(&mut alone, tilted);
+    let alone = draw(&mut r, &alone);
+    // the first small quad opens the run, the second joins it
+    let mut joined = Scene::new();
+    small(&mut joined, fractional);
+    masked(&mut joined);
+    small(&mut joined, tilted);
+    let stats = r.render(&joined).unwrap();
+    let joined = r.read_pixels().unwrap();
+    assert_eq!(stats.draw_calls, 1);
+    let mut drawn = 0;
+    for (x, y) in (0..80).flat_map(|y| (0..W).map(move |x| (x, y))) {
+        assert_eq!(rgb(&alone, x, y), rgb(&joined, x, y), "pixel {x}, {y}");
+        drawn += u32::from(rgb(&alone, x, y) != [0; 3]);
+    }
+    assert!(drawn > 2000, "only {drawn} pixels were drawn");
+    assert_ne!(rgb(&joined, 60, 115), [0; 3], "the masked quad is drawn");
+}
+
 #[test]
 fn border_is_drawn_inside_the_edge_with_its_colour() {
     let mut r = renderer_sized(W, H);

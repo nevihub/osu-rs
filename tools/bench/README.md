@@ -84,10 +84,13 @@ python -I -m unittest discover tools/bench -p test_paired_chart.py
 
 ### Uncapped Pure vs lazer
 
-Use isolated benchmark builds. At revision `63f55bb9`, remove only the
-`Self::Unlimited if crate::edition::pure() => 1000.0,` arm in `FrameLimit::cap_at`
-in a disposable checkout. Build with `cargo build --locked --release -p osu-app --bin osu-pure`.
-Keep the test executable separate from your installed game.
+Build Pure with `cargo build --locked --release -p osu-app --bin osu-pure`.
+The harness passes `--benchmark-uncapped` to bypass the frame limiter for this session.
+This replaces the manual removal of the 1,000 FPS guard in the original `63f55bb9` test.
+Windows DX12 and Vulkan request two frames in flight for uncapped Immediate presentation
+to overlap CPU and GPU work. Set `OSU_RS_SHORT_QUEUE=1` to compare with one frame in flight.
+Normal Pure launches keep the existing limiter and queue depth. An uncapped run can use
+more CPU and GPU and the deeper queue may add latency on other machines.
 
 For the portable copy of lazer 2026.1204.0-tachyon, use the [PaceBench entry point](PaceBench.cs)
 compiled against the portable osu.Framework and osu.Game assemblies with a Windows .NET apphost

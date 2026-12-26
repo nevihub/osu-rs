@@ -8,7 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
@@ -52,13 +52,36 @@ class TargetDir(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["env"]["CARGO_TARGET_DIR"], str(got))
 
     def test_a_unix_path_from_cargo_metadata_is_kept(self):
-        got = speed_budget.sane_metadata_target("/Users/x/osu-rs/target", is_windows=False)
+        with patch.object(speed_budget, "Path", PurePosixPath):
+            got = speed_budget.sane_metadata_target("/Users/x/osu-rs/target", is_windows=False)
         self.assertEqual(str(got), "/Users/x/osu-rs/target")
 
     def test_windows_keeps_the_v_drive_path_as_before(self):
         got = str(speed_budget.sane_metadata_target("V:/cargo-target/osu-rs", is_windows=True))
         self.assertIn("cargo-target", got)
         self.assertNotEqual(Path(got), speed_budget.ROOT / "target")
+
+
+class RendererBudgets(unittest.TestCase):
+    def test_only_dx12_cpu_limits_change(self):
+        data = json.loads(Path(speed_budget.__file__).with_name("speed-budgets.json").read_text())
+        dx = speed_budget.renderer_budget(data, "Dx12")
+        self.assertEqual([k for k in data if dx[k] != data[k]], ["frame_off_cpu_ms", "frame_scaled_cpu_ms"])
+        for backend in ("Vulkan", "Metal", None):
+            other = speed_budget.renderer_budget(data, backend)
+            self.assertEqual(other["frame_off_cpu_ms"]["budget"], 0.098)
+            self.assertEqual(other["frame_scaled_cpu_ms"]["budget"], 0.140)
+
+    def test_backend_must_be_reported_and_stable(self):
+        with patch.object(speed_budget.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            timing = "median paint+render+idle 0.3 ms, median render cpu 0.1 ms"
+            run.return_value.stdout = timing
+            with self.assertRaisesRegex(SystemExit, "did not report"):
+                speed_budget.group_renderer(set())
+            run.return_value.stdout = "bench backend: Vulkan\n" + timing
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                speed_budget.group_renderer({"Dx12"})
 
 
 class AppInvocation(unittest.TestCase):

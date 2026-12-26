@@ -28,16 +28,16 @@ Pick a map from your library, choose your mods and play for a local score. Pure 
 
 ## Uncapped gameplay
 
-With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer.
+With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer.
 
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-  <img src="docs/bench/bench-light.svg" alt="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer." width="100%">
+  <img src="docs/bench/bench-light.svg" alt="With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer." width="100%">
 </picture>
 
-These are medians of eight 60-second runs per client on one PC. Both benchmark builds bypassed the normal 1,000 FPS limit. [See the test setup and all 16 runs](docs/bench/README.md#uncapped-gameplay).
+December 25, 2026 · Medians of eight 60-second runs per client on one PC. Both clients bypassed the normal 1,000 FPS limit for this test. [See the test setup and all 16 runs](docs/bench/README.md#uncapped-gameplay).
 
 ## CPU and memory at 1,000 FPS
 

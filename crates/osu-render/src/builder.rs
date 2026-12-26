@@ -164,8 +164,8 @@ pub(crate) const PICTURE_SET_BASE: u32 = 1 << 25;
 /// One buffered container of the frame, as the builder lays it out.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Region {
-    /// Index into `Scene::buffered`.
-    pub scene_index: u32,
+    /// `BufferedBegin::background`: what the main buffer is cleared to.
+    pub background: Color,
     pub id: u64,
     /// The buffers' size in pixels.
     pub size: [u32; 2],
@@ -250,6 +250,9 @@ pub(crate) struct ImageRect {
     pub h: u32,
 }
 
+/// The share of the window a run of nomask quads may cover and still be drawn by the plain shader (see `push_ui_inner`).
+const SMALL_RUN: f32 = 1.0 / 16.0;
+
 pub(crate) struct FrameBuilder {
     pub layout: Layout,
     pub atlas: TextAtlas,
@@ -257,7 +260,7 @@ pub(crate) struct FrameBuilder {
     pub shapes: Vec<ShapeInst>,
     pub ui: Vec<UiInst>,
     pub sprite_runs: Vec<SpriteRunInst>,
-    /// The mask table of the frame: the root mask (the window), then the scene's masks.
+    /// The mask table of the frame: for each scene the root mask (its window), the scene's masks and its shader blocks.
     pub masks: Vec<MaskRecord>,
     /// Per mask record: whether it carries a border colour (rebuilt with `masks` in `build_masks`, so the
     /// per-quad invisible check does not rescan the border colours every quad).
@@ -273,8 +276,10 @@ pub(crate) struct FrameBuilder {
     pic_stack: Vec<usize>,
     /// the version of each picture (`Renderer::update_picture` makes it a new one): a cached container redraws when it changes
     pub picture_versions: Vec<u32>,
-    /// Index of the first shader block in `masks`.
-    pub shader_base: u32,
+    /// Where the scene being built starts in `masks` (its root mask), its first shader block, and its first region in `regions`.
+    mask_base: u32,
+    shader_base: u32,
+    region_base: u32,
     /// Where each registered UI picture the renderer holds sits (`None`: not uploaded).
     pub ui_rects: Vec<Option<UiRect>>,
     pub window: [f32; 2],
@@ -285,6 +290,8 @@ pub(crate) struct FrameBuilder {
     ui_run_start: usize,
     ui_run_set: u32,
     ui_run_add: u8,
+    /// Pixels the open run's quads cover (see [`SMALL_RUN`]).
+    ui_run_px: f32,
     pub sliders: Vec<SliderInst>,
     pub batches: Vec<Batch>,
     pub slider_draws: Vec<SliderDraw>,
@@ -332,7 +339,9 @@ impl FrameBuilder {
             pic_log: Vec::with_capacity(64),
             pic_stack: Vec::with_capacity(8),
             picture_versions: Vec::with_capacity(32),
+            mask_base: 0,
             shader_base: 0,
+            region_base: 0,
             ui_rects: Vec::with_capacity(512),
             window: [1.0, 1.0],
             view_origin: [0.0; 2],
@@ -340,6 +349,7 @@ impl FrameBuilder {
             ui_run_start: 0,
             ui_run_set: 0,
             ui_run_add: 0,
+            ui_run_px: 0.0,
             sliders: Vec::with_capacity(64),
             batches: Vec::with_capacity(128),
             slider_draws: Vec::with_capacity(64),
@@ -412,38 +422,54 @@ impl FrameBuilder {
         }
     }
 
-    pub fn build(&mut self, scene: &Scene, queue: &wgpu::Queue) -> Result<(), RenderError> {
+    /// Starts a frame of `scenes`: empties the frame's lists. Then, per render target, [`begin_target`](Self::begin_target) and an
+    /// [`append`](Self::append) for each scene drawn into it.
+    pub fn begin_frame<'a>(&mut self, scenes: impl Iterator<Item = &'a Scene>, queue: &wgpu::Queue) {
         self.frame += 1;
         self.shapes.clear();
         self.ui.clear();
         self.sprite_runs.clear();
-        self.ui_run_start = 0;
-        self.ui_run_set = 0;
-        self.ui_run_add = 0;
         self.sliders.clear();
         self.batches.clear();
         self.slider_draws.clear();
-        self.group_bounds.clear();
-        self.group_start = 0;
-        self.slider_index = 0;
-        self.run_start = 0;
-        self.run_set = 0;
-        self.slab = 1.0 / scene.slider_count.max(1) as f32;
+        self.masks.clear();
+        self.mask_borders.clear();
+        self.regions.clear();
+        self.effects.clear();
+        self.passes.clear();
+        self.pic_log.clear();
         if self.atlas.full {
             self.atlas.reset();
         }
         // Glyphs need the whole atlas texture: make it so before any sprite uv of this frame is divided by its height.
-        if !self.atlas.is_full_height() && scene.cmds.iter().any(|c| matches!(c, Cmd::Text { .. } | Cmd::Stable { .. })) {
+        if !self.atlas.is_full_height() && scenes.flat_map(|s| &s.cmds).any(|c| matches!(c, Cmd::Text { .. } | Cmd::Stable { .. })) {
             self.atlas.ensure_full_height(queue);
         }
         // Keep what the previous frame drew: callers may draw it by id alone.
         self.arena.evict_over_budget(self.frame - 1, self.mesh_budget);
-        self.regions.clear();
-        self.effects.clear();
+    }
+
+    /// The next scenes share one render target, and so one depth range for their `sliders` slider bodies.
+    pub fn begin_target(&mut self, sliders: u32) {
+        self.slider_index = 0;
+        self.slab = 1.0 / sliders.max(1) as f32;
+    }
+
+    /// Adds a scene, laid out by `layout`, `window` and `view_origin`. Returns its batches and its window's slot in `passes`.
+    pub fn append(&mut self, scene: &Scene, queue: &wgpu::Queue) -> Result<(std::ops::Range<usize>, u32), RenderError> {
+        self.ui_run_start = self.ui.len();
+        self.ui_run_set = 0;
+        self.ui_run_add = 0;
+        self.ui_run_px = 0.0;
+        self.group_bounds.clear();
+        self.group_start = self.slider_draws.len();
+        self.run_start = self.shapes.len();
+        self.run_set = 0;
         self.region_stack.clear();
-        self.pic_log.clear();
         self.pic_stack.clear();
-        self.passes.clear();
+        self.region_base = self.regions.len() as u32;
+        let first = self.batches.len();
+        let slot = self.passes.len() as u32;
         self.passes.push(PassParams { origin: [0.0; 2], scale: [1.0; 2], size: self.window, pad: self.view_origin });
         if scene.ui.quads > 0 {
             self.build_masks(scene);
@@ -460,7 +486,7 @@ impl FrameBuilder {
                     self.flush_ui();
                     self.flush();
                     self.close_group();
-                    self.end_region(scene);
+                    self.end_region();
                 }
                 Cmd::Ui(ref u) => {
                     self.flush();
@@ -491,7 +517,7 @@ impl FrameBuilder {
         self.flush_ui();
         self.flush();
         self.close_group();
-        Ok(())
+        Ok((first..self.batches.len(), slot))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -612,7 +638,7 @@ impl FrameBuilder {
             outer.2 = true;
         }
         self.regions.push(Region {
-            scene_index,
+            background: b.background,
             id: b.id,
             size,
             version: 0,
@@ -630,7 +656,7 @@ impl FrameBuilder {
         self.ui_run_start = self.ui.len();
     }
 
-    fn end_region(&mut self, scene: &Scene) {
+    fn end_region(&mut self) {
         let (region, start, nested) = self.region_stack.pop().expect("a region is open");
         let pic_start = self.pic_stack.pop().unwrap_or(0);
         let end_batch = self.batches.len();
@@ -639,7 +665,7 @@ impl FrameBuilder {
         let r = self.regions[region as usize];
         // an uncached container (and one that holds another) draws every frame
         let version = if r.cached && !nested {
-            self.region_version(scene, region, start, pic_start)
+            self.region_version(region, start, pic_start)
         } else {
             self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(region) ^ 0xD1B5_4A32_D192_ED03
         };
@@ -649,7 +675,7 @@ impl FrameBuilder {
 
     /// What a cached container's buffers hold, as a number: its effect settings and everything its content draws, relative to
     /// the container's top-left corner (so that moving the container is not a change).
-    fn region_version(&self, scene: &Scene, region: u32, start: usize, pic_start: usize) -> u64 {
+    fn region_version(&self, region: u32, start: usize, pic_start: usize) -> u64 {
         struct Fnv(u64);
         impl Fnv {
             // One multiply per word, not per byte: this runs over every quad of every cached container
@@ -677,7 +703,7 @@ impl FrameBuilder {
         for e in &self.effects[r.effect_first as usize..(r.effect_first + r.effect_count) as usize] {
             h.fs(bytemuck::cast_slice(std::slice::from_ref(&e.params)));
         }
-        h.fs(&scene.buffered[r.scene_index as usize].background);
+        h.fs(&r.background);
         // the masks of the content, made relative to the corner: a masking position is `[x y 1] * M`, so the translation row
         // becomes `row2 + ox * row0 + oy * row1`
         let mask_hash = |h: &mut Fnv, k: u32| {
@@ -740,13 +766,14 @@ impl FrameBuilder {
             });
         }
         self.ui_run_start = self.ui.len();
+        self.ui_run_px = 0.0;
     }
 
-    /// The mask table: the root mask the renderer starts a frame with, then the scene's.
+    /// The scene's part of the mask table: the root mask the renderer starts a frame with, then the scene's.
     /// framework: Renderer.cs Renderer.BeginFrame (the first `PushMaskingInfo`).
     fn build_masks(&mut self, scene: &Scene) {
         let (w, h) = (self.window[0], self.window[1]);
-        self.masks.clear();
+        self.mask_base = self.masks.len() as u32;
         self.masks.push(MaskRecord {
             rows: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
             rect: [0.0, 0.0, w, h],
@@ -760,8 +787,7 @@ impl FrameBuilder {
         // shader quads' blocks follow the masks
         self.shader_base = self.masks.len() as u32;
         self.masks.extend_from_slice(&scene.ui.shaders);
-        self.mask_borders.clear();
-        self.mask_borders.extend(self.masks.iter().map(|m| m.border.iter().any(|c| c.iter().any(|v| *v != 0.0))));
+        self.mask_borders.extend(self.masks[self.mask_base as usize..].iter().map(|m| m.border.iter().any(|c| c.iter().any(|v| *v != 0.0))));
     }
 
     /// A run of sprites (`Scene::ui_sprite_run`): the first becomes an instance the way `push_ui` makes it, the others copy that one and
@@ -900,9 +926,9 @@ impl FrameBuilder {
         self.push_ui_inner(u, true);
     }
 
-    /// Whether the mask record `mask` carries a border colour: such a quad can show pixels even at alpha 0.
+    /// Whether the scene's mask record `mask` carries a border colour: such a quad can show pixels even at alpha 0.
     fn masked_border(&self, mask: u32) -> bool {
-        self.mask_borders.get(mask as usize).copied().unwrap_or(false)
+        self.mask_borders.get((self.mask_base + mask) as usize).copied().unwrap_or(false)
     }
 
     fn push_ui_inner(&mut self, u: &UiCmd, skip_invisible: bool) {
@@ -933,7 +959,7 @@ impl FrameBuilder {
             return;
         }
         let set = match (u.fb, u.texture) {
-            (Some(f), _) => FB_SET_BASE + f.region * 3 + u32::from(f.which),
+            (Some(f), _) => FB_SET_BASE + (self.region_base + f.region) * 3 + u32::from(f.which),
             (None, UiTexture::Picture(p)) => PICTURE_SET_BASE + p.0,
             (None, _) => page / self.ui_pages_per_set,
         };
@@ -991,12 +1017,30 @@ impl FrameBuilder {
         } else {
             u.blend_mode + if special { 3 } else if nomask { 6 } else { 0 }
         };
+        // The plain shader draws a nomask quad to the same pixels (its masking against the root record is a no-op), so a few small
+        // ones join the masked quads around them: one draw instead of a pipeline switch each way. Big ones keep the leaner shader.
+        let px = ((c[1][0] - c[0][0]) * (c[3][1] - c[0][1]) - (c[1][1] - c[0][1]) * (c[3][0] - c[0][0])).abs();
+        let small = SMALL_RUN * self.window[0] * self.window[1];
+        let mode = if set == self.ui_run_set && self.ui.len() > self.ui_run_start {
+            if (6..9).contains(&mode) && mode - 6 == self.ui_run_add && px <= small {
+                mode - 6
+            } else {
+                if mode < 3 && mode + 6 == self.ui_run_add && self.ui_run_px <= small {
+                    self.ui_run_add = mode;
+                }
+                mode
+            }
+        } else {
+            mode
+        };
         if set != self.ui_run_set || mode != self.ui_run_add {
             self.flush_ui();
             self.ui_run_set = set;
             self.ui_run_add = mode;
         }
-        debug_assert!(u.mask <= 0xFFFF, "mask index {} exceeds u16", u.mask);
+        self.ui_run_px += px;
+        let mask = self.mask_base + u.mask;
+        debug_assert!(mask <= 0xFFFF, "mask index {mask} exceeds u16");
         let flags = if u.triangle.is_some() { 1u32 << 24 } else { 0 }
             | match u.shader {
                 Some((1, _)) => 1u32 << 25,
@@ -1008,7 +1052,7 @@ impl FrameBuilder {
                 _ => 0,
             }
             | if use_premul && u.blend_mode == 1 { 1u32 << 31 } else { 0 };
-        let ids = (u.mask & 0xFFFF) | (((u.wrap[0] as u32) & 3) << 20) | (((u.wrap[1] as u32) & 3) << 22) | flags;
+        let ids = (mask & 0xFFFF) | (((u.wrap[0] as u32) & 3) << 20) | (((u.wrap[1] as u32) & 3) << 22) | flags;
         // lazer: Triangles.Draw uses a hard edge (TriangleBorder, texelSize = 0).
         // Align its interpolated UVs with the Linux Vulkan raster grid (8 subpixel
         // bits on the reference device). Outlined triangles have their own smoothing.

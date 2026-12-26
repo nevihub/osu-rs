@@ -4,7 +4,7 @@ use super::*;
 impl Renderer {
     /// Makes the frame texture (a picture of the view rectangle's whole pixels and the surface's format that can be
     /// drawn into) and fills `composite` with the masked quad that puts the frame on the surface. Returns the
-    /// texture's view. The scene is drawn at the view's fraction (see `record_pass`), so the texture holds exactly
+    /// texture's view. The scene is drawn at the view's fraction (see `record_frame`), so the texture holds exactly
     /// the `aw` x `ah` pixels the composite quad shows — sizing it to the whole surface drew into and sampled from
     /// texels no pixel ever shows.
     // lazer: osu.Game/Graphics/Containers/ScalingContainer.cs (the sizable container's `Masking` and `CornerRadius`), osu.Framework sh_Masking.h

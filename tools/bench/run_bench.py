@@ -572,6 +572,8 @@ def prepare_client(name, args, sc, run_dir):
         env["OSU_RS_SETTINGS"] = settings
         env["OSU_RS_DIAG_DIR"] = os.path.join(run_dir, "osu-rs-diag")
         cmd = [exe]
+        if args.uncapped_pair:
+            cmd.append("--benchmark-uncapped")
         if sc["kind"] == "play":
             cmd += args.map_search.split()
             if not pure:

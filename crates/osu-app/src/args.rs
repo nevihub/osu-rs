@@ -296,7 +296,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
     while let Some(arg) = it.next() {
         match arg.to_str() {
             Some(flag) if crate::edition::pure() && flag.starts_with("--") && !matches!(flag,
-                "--osz" | "--mods" | "--auto" | "--lazer-input-timing" | "--replay" | "--mute" | "--exit-after" | "--help"
+                "--osz" | "--mods" | "--auto" | "--benchmark-uncapped" | "--lazer-input-timing" | "--replay" | "--mute" | "--exit-after" | "--help"
             ) => return Err(format!("{flag} is unavailable in osu-pure")),
             Some("--pick") => {
                 let n = number(&mut it, "--pick")?;
@@ -316,6 +316,11 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
             Some("--osz") => a.osz = Some(value(&mut it, "--osz")?.into()),
             Some("--osu") => a.osu = Some(value(&mut it, "--osu")?.into()),
             Some("--list") => a.list_only = true,
+            // Session-only equivalent of --fps-cap 0. Keep Pure's saved limiter and UI unchanged.
+            Some("--benchmark-uncapped") if crate::edition::pure() => {
+                a.fps_cap = Some(0.0);
+                a.fps_cap_cli = true;
+            }
             Some("--fps-cap") => {
                 a.fps_cap = Some(number(&mut it, "--fps-cap")?);
                 a.fps_cap_cli = true;
