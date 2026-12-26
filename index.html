@@ -22,14 +22,14 @@
 <p>Play osu!standard offline in Rust. We’re working toward a one-to-one match for osu!lazer’s solo experience while using less CPU and memory.</p>
 <a class="btn" href="#play">Try Pure</a> <a href="compare.html">See benchmarks</a></div>
 <figure><img fetchpriority="high" src="04-gameplay-argon-autoplay.png" alt="Argon hit circles and slider during autoplay in osu-rs"></figure></section>
-<section><h2>Uncapped gameplay</h2><p>With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer.</p>
+<section><h2>Uncapped gameplay</h2><p>With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer.</p>
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="bench-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="bench-dark.svg">
-  <img src="bench-light.svg" alt="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer." width="100%">
+  <img src="bench-light.svg" alt="With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer." width="100%">
 </picture>
-<p class="note">These are medians of eight 60-second runs per client on one PC. Both benchmark builds bypassed the normal 1,000 FPS limit. Gaster Blaster · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060.</p>
+<p class="note">December 25, 2026 · Medians of eight 60-second runs per client on one PC. Both clients bypassed the normal 1,000 FPS limit for this test. Gaster Blaster · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060.</p>
 <a href="compare.html">See how we tested both builds</a></section>
 <section><h2>CPU and memory at 1,000 FPS</h2><p>Both clients ran close to the 1,000 FPS cap. On this PC, Pure used 75% less CPU and 79% less memory than osu!lazer.</p><p>Pure also had a shorter P99 frame gap in all eight rounds. The median was 1.13 ms for Pure and 1.44 ms for lazer.</p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-1000-dark-narrow.svg">

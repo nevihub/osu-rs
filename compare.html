@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>osu-rs vs osu!lazer · Gameplay benchmarks</title>
-<meta name="description" content="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer.">
+<meta name="description" content="With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer.">
 <link rel="canonical" href="https://nevihub.github.io/osu-rs/compare.html">
 <link rel="icon" href="logo.png">
 <link rel="stylesheet" href="style.css">
 <meta property="og:title" content="osu-rs vs osu!lazer · Gameplay benchmarks">
-<meta property="og:description" content="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer.">
+<meta property="og:description" content="With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer.">
 <meta property="og:url" content="https://nevihub.github.io/osu-rs/compare.html">
 <meta property="og:image" content="https://nevihub.github.io/osu-rs/04-gameplay-argon-autoplay.png">
 </head>
@@ -17,17 +17,17 @@
 <header><a class="brand" href="./"><img src="logo.png" alt="" width="38" height="38">osu-rs</a>
 <nav><a href="compare.html">Benchmarks</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav></header>
 <main>
-<article><h1>Gameplay benchmarks</h1><h2>Uncapped gameplay</h2><p>With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer.</p>
+<article><h1>Gameplay benchmarks</h1><h2>Uncapped gameplay</h2><p>With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer.</p>
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="bench-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="bench-dark.svg">
-  <img src="bench-light.svg" alt="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer." width="100%">
+  <img src="bench-light.svg" alt="With both caps lifted, Pure averaged 2,915 FPS and lazer averaged 1,852 FPS. The 1% lows were 1,592 FPS for Pure and 704 FPS for lazer." width="100%">
 </picture>
-<p class="note">These are medians of eight 60-second runs per client on one PC. Both benchmark builds bypassed the normal 1,000 FPS limit. Gaster Blaster · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060.</p>
+<p class="note">December 25, 2026 · Medians of eight 60-second runs per client on one PC. Both clients bypassed the normal 1,000 FPS limit for this test. Gaster Blaster · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060.</p>
 
-<p>Lazer submitted more frames in every round. Pure had shorter gaps among the slowest 1% of frames in every round. The 1% low converts the mean of those long gaps back to FPS. It tells you about frame pacing, not how quickly a tap appears on screen.</p>
-<p>Pure ran with its Unlimited ceiling removed. Lazer’s benchmark host lifted the draw and update limits. Both used hardware-composed independent flip. Pure requested DX12 and Argon. Lazer used automatic renderer selection and its skin was unverified.</p>
+<p>Pure led on average FPS in 8 of 8 rounds and on 1% lows in 8 of 8. The 1% low converts the average of the longest 1% of frame gaps back to FPS. It tells you about frame pacing, not how quickly a tap appears on screen.</p>
+<p>Pure ran with <code>--benchmark-uncapped</code> and two frames in flight on DX12. Lazer’s benchmark host lifted the draw and update limits. Both used hardware-composed independent flip. Pure requested DX12 and Argon. Lazer used automatic renderer selection and its skin was unverified.</p>
 <p><a href="https://github.com/nevihub/osu-rs/tree/main/docs/bench#uncapped-gameplay">Test method and builds</a> · <a href="https://github.com/nevihub/osu-rs/blob/main/docs/bench/windows-unlimited.json">All 16 uncapped runs</a></p>
 <h2>CPU and memory at 1,000 FPS</h2><p>Both clients ran close to the 1,000 FPS cap. On this PC, Pure used 75% less CPU and 79% less memory than osu!lazer.</p><p>Pure also had a shorter P99 frame gap in all eight rounds. The median was 1.13 ms for Pure and 1.44 ms for lazer.</p>
 <picture>
