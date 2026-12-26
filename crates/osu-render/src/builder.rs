@@ -1010,10 +1010,14 @@ impl FrameBuilder {
         // nomask: under the `nomask` conditions above the plain shader's masking against the root record
         // is a no-op, so the pixels are the same, and one pipeline for both keeps masked and unmasked
         // quads in one batch instead of ping-ponging pipelines (each switch is replayed at `finish`).
-        // The leaner nomask entry (11) is no longer selected here; big sprite runs keep their own
-        // compact path (`Batch::SpriteRun`).
         let mode = if use_premul {
             if special { 10 } else { 9 }
+        } else if nomask && u.blend_mode == 0 && set >= PICTURE_SET_BASE
+            && self.view_origin == [0.0; 2] && self.window.iter().all(|v| v.fract() == 0.0)
+        {
+            // A standalone picture has one mip in slot zero. For an integral, origin-aligned
+            // view Segment::set_view already clips exactly to the root mask.
+            11
         } else {
             u.blend_mode + if special { 3 } else if nomask { 6 } else { 0 }
         };

@@ -29,7 +29,7 @@ fn ui_shader_source(pages: u32) -> String {
 /// `create_render_pipeline`; on the T480s (DX12) the twelve in a row took ~1.8 s, nearly all in the special shader's first
 /// pipeline, and the first menu frame waited for all of them. A frame asks for the ones it draws; helper threads (`warm`) make them all ahead of
 /// it. Slot = `flat * 14 + mode` (modes 0..3 plain masked, 3..6 with a special shader, 6..9 the root-mask
-/// fast path; each trio Mixture, Additive, None; 9 plain premul, 10 special premul, 11 nomask premul, 12 sprite-run premul or Windows mixture, 13 Windows sprite-run additive).
+/// fast path; each trio Mixture, Additive, None; 9 plain premul, 10 special premul, 11 unmasked picture (Mixture), 12 sprite-run premul or Windows mixture, 13 Windows sprite-run additive).
 pub(crate) struct UiPipes {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
@@ -83,16 +83,15 @@ impl UiPipes {
         let replace = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
         // Unified premultiplied Mixture + Additive for opaque main targets.
         let premul = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-        let (blend, name, vertex_entry, entry, special) = if mode >= 9 && !(cfg!(windows) && mode >= 12) {
+        let (blend, name, vertex_entry, entry, special) = if matches!(mode, 9 | 10) || (!cfg!(windows) && mode == 12) {
             let (vertex_entry, entry, special) = match mode {
                 12 => ("vs_sprite_run", "fs_nomask_pm", " sprite_run"),
-                11 => ("vs_nomask", "fs_nomask_pm", " nomask"),
                 10 => ("vs_main", "fs_main_pm", " special"),
                 _ => ("vs_main", "fs_plain_pm", ""),
             };
             (wgpu::BlendState { color: premul, alpha: premul }, "premul", vertex_entry, entry, special)
         } else {
-            let (dst, name) = match mode % 3 {
+            let (dst, name) = match if mode == 11 { 0 } else { mode % 3 } {
                 0 => (wgpu::BlendFactor::OneMinusSrcAlpha, "mixture"),
                 1 => (wgpu::BlendFactor::One, "additive"),
                 _ => (wgpu::BlendFactor::Zero, "none"),
@@ -104,6 +103,7 @@ impl UiPipes {
             let (vertex_entry, entry, special) = match mode {
                 // Keep compact runs on the same fixed-function blend as their individual Windows quads.
                 12 | 13 => ("vs_sprite_run", "fs_nomask", " sprite_run"),
+                11 => ("vs_nomask", "fs_picture", " picture"),
                 6.. => ("vs_nomask", "fs_nomask", " nomask"),
                 3.. => ("vs_main", "fs_main", " special"),
                 _ => ("vs_main", "fs_plain", ""),

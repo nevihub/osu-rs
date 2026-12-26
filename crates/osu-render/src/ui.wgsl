@@ -869,6 +869,13 @@ fn eval_nomask(i: VOutNomask) -> vec4<f32> {
     return i.colour * sample_ui(slot, i.uv, i.lod);
 }
 
+// lazer: sh_Texture.fs main, LargeTextureStore pictures without wrapping or masks.
+// view_group binds the only image at ui0. Keep the same interpolated UVs, tint and sampler.
+@fragment
+fn fs_picture(i: VOutNomask) -> @location(0) vec4<f32> {
+    return i.colour * textureSampleLevel(ui0, ui_sampler, i.uv, 0.0);
+}
+
 @fragment
 fn fs_nomask(i: VOutNomask) -> @location(0) vec4<f32> {
     return eval_nomask(i);

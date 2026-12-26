@@ -34,6 +34,30 @@ fn grey(w: u32, h: u32, f: impl Fn(u32, u32) -> u8) -> Vec<u8> {
 }
 
 #[test]
+fn cropped_translucent_background_matches_the_general_shader() {
+    let mut r = crate::common::renderer_bg(W, H, [0.12, 0.25, 0.6, 1.0]);
+    let mut rgba = test_picture(37, 23);
+    for (i, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        texel[3] = (i * 13) as u8;
+    }
+    let pic = r.create_picture(&rgba, 37, 23).unwrap();
+    let mut q = picture_quad(pic, [-4.5, -7.25, 201.0, 178.5]);
+    q.texture_rect = Some([0.05, 0.1, 0.9, 0.8]);
+    q.colour = Corners::splat([0.3, 0.5, 0.7, 0.85]);
+    let mut draw = |quad: &UiQuad| {
+        let mut scene = Scene::new();
+        scene.ui_quad(quad);
+        r.render(&scene).unwrap();
+        r.read_pixels().unwrap()
+    };
+    let fast = draw(&q);
+    // In-bounds UVs make clamping a no-op, but wrapping forces the general shader.
+    q.wrap = [osu_render::Wrap::ClampToEdge; 2];
+    let general = draw(&q);
+    assert!(fast.as_raw() == general.as_raw(), "background colour or alpha changed");
+}
+
+#[test]
 fn a_picture_quad_shows_the_pixels_of_the_picture() {
     let mut r = renderer_sized(W, H);
     // 4 x 2 texels, each its own colour; drawn 1:1 pixel (the picture is bigger than the UI atlas's 976 px limit would allow too)
