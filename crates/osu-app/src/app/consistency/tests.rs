@@ -3,7 +3,7 @@ use super::*;
 fn player() -> (App, Box<dyn std::any::Any>) {
     let map = crate::manifest_dir().join("../../reference/maps/catmull.osu");
     let (mut app, dev) = super::super::resume_tests::test_app_with_map(&std::fs::read(map).unwrap());
-    app.paused = false;
+    app.pause.paused = false;
     app.key(KeyCode::ControlLeft, true, false);
     (app, dev)
 }
@@ -56,7 +56,7 @@ fn practice_history_round_trip_pins_previous_runs_and_recalls_the_section() {
     app.key(KeyCode::KeyJ, true, false);
     app.key(KeyCode::KeyG, true, false);
     assert_eq!(app.section.range(), Some(ab));
-    assert!(!app.scorable);
+    assert!(!app.score.scorable);
     assert!(app.checks.valid);
     app.rate = 1.1;
     assert_ne!(app.drill_key(), key);

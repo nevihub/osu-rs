@@ -10,8 +10,8 @@ mod prepare_play_tests {
         let dir = tempfile::tempdir().unwrap();
         let files = dir.path().join("files");
         let maps: [(&str, &[u8]); 2] = [
-            ("linear", include_bytes!("../../../../reference/maps/linear.osu")),
-            ("long_hard", include_bytes!("../../../../reference/maps/long_hard.osu")),
+            ("linear", crate::reference_file("maps/linear.osu")),
+            ("long_hard", crate::reference_file("maps/long_hard.osu")),
         ];
         let mut difficulties = Vec::new();
         let audio_hash = "a".repeat(64);
@@ -20,7 +20,7 @@ mod prepare_play_tests {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join(hash), bytes).unwrap();
         };
-        write_file(&audio_hash, include_bytes!("../../../../reference/maps/audio-samples/sample.mp3"));
+        write_file(&audio_hash, crate::reference_file("maps/audio-samples/sample.mp3"));
         for (i, (name, bytes)) in maps.iter().enumerate() {
             let hash = (i + 1).to_string().repeat(64);
             write_file(&hash, bytes);
@@ -77,7 +77,7 @@ mod prepare_play_tests {
     fn a_loader_prepared_play_leaves_the_preview_playing() {
         let dir = tempfile::tempdir().unwrap();
         let files = dir.path().join("files");
-        let bytes = include_bytes!("../../../../reference/maps/linear.osu").as_slice();
+        let bytes = crate::reference_file("maps/linear.osu");
         let audio_hash = "a".repeat(64);
         let hash = "1".repeat(64);
         let write_file = |hash: &str, bytes: &[u8]| {
@@ -85,7 +85,7 @@ mod prepare_play_tests {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join(hash), bytes).unwrap();
         };
-        write_file(&audio_hash, include_bytes!("../../../../reference/maps/audio-samples/sample.mp3"));
+        write_file(&audio_hash, crate::reference_file("maps/audio-samples/sample.mp3"));
         write_file(&hash, bytes);
         let index = serde_json::json!({"schema": 1, "files_root": files, "set_count": 1, "difficulty_count": 1, "sets": [{
             "online_id": 1, "title": "Fixture", "artist": "Tester", "creator": "Tester",
@@ -100,7 +100,7 @@ mod prepare_play_tests {
         let (engine, _device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
         let audio = Rc::new(engine);
         // The preview is playing on the shared engine, as song select left it.
-        audio.load_music(include_bytes!("../../../../reference/maps/audio-samples/sample.mp3").to_vec()).unwrap();
+        audio.load_music(crate::reference_file("maps/audio-samples/sample.mp3").to_vec()).unwrap();
         audio.play();
         let preview_ms = audio.music_progress().expect("preview installed").duration_ms;
         assert!(audio.is_playing(), "the preview is playing");
@@ -164,7 +164,7 @@ mod prepare_play_tests {
     fn a_loader_prepared_play_installs_its_music_at_attach() {
         let dir = tempfile::tempdir().unwrap();
         let files = dir.path().join("files");
-        let bytes = include_bytes!("../../../../reference/maps/linear.osu").as_slice();
+        let bytes = crate::reference_file("maps/linear.osu");
         let audio_hash = "a".repeat(64);
         let hash = "1".repeat(64);
         let write_file = |hash: &str, bytes: &[u8]| {
@@ -172,7 +172,7 @@ mod prepare_play_tests {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join(hash), bytes).unwrap();
         };
-        write_file(&audio_hash, include_bytes!("../../../../reference/maps/audio-samples/sample.mp3"));
+        write_file(&audio_hash, crate::reference_file("maps/audio-samples/sample.mp3"));
         write_file(&hash, bytes);
         let index = serde_json::json!({"schema": 1, "files_root": files, "set_count": 1, "difficulty_count": 1, "sets": [{
             "online_id": 1, "title": "Fixture", "artist": "Tester", "creator": "Tester",

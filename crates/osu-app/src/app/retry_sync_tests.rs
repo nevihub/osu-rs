@@ -45,16 +45,16 @@ fn retry_sync_fifty_in_place_retries_do_not_drift() {
     let mut dev = dev_any.downcast::<FakeAudioDevice>().expect("the harness device");
     let first = app.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
     let first_start = first.expect("one object").0;
-    assert!(app.offsets.total(app.rate) == 0.0 && app.rate == 1.0, "harness offsets/rate are zero/one");
+    assert!(app.timing.offsets.total(app.rate) == 0.0 && app.rate == 1.0, "harness offsets/rate are zero/one");
 
     // Baseline: the first play's start, as `new_play` does it (seek, then play).
-    let first_audio = app.offsets.audio_time(app.lead_in, app.rate);
+    let first_audio = app.timing.offsets.audio_time(app.lead_in, app.rate);
     app.audio.seek(first_audio);
     app.audio.play();
     let baseline = drift_after(&app, &mut dev, first_audio, 20);
     assert!(baseline.abs() < 1.0, "first-play clock drift {baseline:.3} ms");
     // The entry hold of a fresh play is long over by the time a player retries (frame() clears it).
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
 
     let samples_before = app.audio.sample_count();
     let mut walls: Vec<f64> = Vec::new();
@@ -70,7 +70,7 @@ fn retry_sync_fifty_in_place_retries_do_not_drift() {
         };
         if from_pause {
             app.audio.pause();
-            app.paused = true;
+            app.pause.paused = true;
             app.judge.set_paused(true);
             dev.step();
         }
@@ -81,12 +81,12 @@ fn retry_sync_fifty_in_place_retries_do_not_drift() {
         assert!(
             app.audio.is_playing(),
             "attempt {i}: audio must be running after a retry (holding={} waiting={} paused={} dropped={})",
-            app.practice_entry.holding,
-            app.gate.waiting(),
-            app.paused,
+            app.entry.practice.holding,
+            app.music.gate.waiting(),
+            app.pause.paused,
             app.audio.dropped_commands()
         );
-        let drift = drift_after(&app, &mut dev, app.offsets.audio_time(target, app.rate), 20);
+        let drift = drift_after(&app, &mut dev, app.timing.offsets.audio_time(target, app.rate), 20);
         drifts.push(drift);
         assert!(
             drift.abs() <= baseline.abs() + 1.0,

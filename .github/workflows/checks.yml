@@ -1,0 +1,81 @@
+# Lints and tests every push to main and every pull request, on the three systems osu-rs is released for.
+#
+# This is a public repository, so the lazer answers and maps (game content) are not here. The tests that need them are named in
+# tools/ci/needs-reference-data.txt and run in tools/orch/check-merge.sh. A green run here does not replace that check.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTC_WRAPPER: ""
+  CARGO_TERM_COLOR: never
+  # Raised by hand, so a new compiler's lints never turn an unrelated push red.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+jobs:
+  check:
+    name: ${{ matrix.task }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      # Runners differ in processor: the target-cpu=native of .cargo/config.toml would put code in the cache that the next one cannot run.
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-15]
+        task: [clippy, tests]
+        include:
+          - os: windows-latest
+            rustflags: -C target-cpu=x86-64-v3
+          - os: ubuntu-latest
+            rustflags: -C target-cpu=x86-64-v3
+          - os: macos-15
+            rustflags: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal --component clippy
+
+      # The libraries release.yml builds with, and a software Vulkan driver for the tests that draw.
+      - name: System packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwayland-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config mesa-vulkan-drivers
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.task }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        if: matrix.task == 'clippy'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        if: matrix.task == 'tests'
+        with:
+          tool: nextest@0.9.152
+
+      - name: Tests
+        if: matrix.task == 'tests'
+        run: python3 -I tools/ci/run_tests.py --locked --no-fail-fast
+
+      - name: Doc tests
+        if: matrix.task == 'tests'
+        run: cargo test --locked --doc --workspace

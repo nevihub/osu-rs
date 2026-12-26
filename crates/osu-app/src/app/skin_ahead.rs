@@ -166,34 +166,34 @@ impl App {
     /// The loader has this play: its skin and picture start loading.
     pub(crate) fn start_skin_ahead(&mut self, kit: &mut Kit) {
         self.decode_background();
-        kit.start_skin_ahead(self.args.skin.as_deref(), self.map_skin.as_ref());
+        kit.start_skin_ahead(self.args.skin.as_deref(), self.map_info.skin.as_ref());
     }
 
     /// Decodes the map's picture on a thread, unless that was started or done before. It is wanted at any dim: the lead-in and breaks can
     /// reveal it even at 100%.
     pub(crate) fn decode_background(&mut self) {
         let lazer = crate::lazer_select::wanted();
-        if self.background_rx.is_some() || self.pf.background.is_some() || (self.background_bytes.is_none() && !lazer) {
+        if self.backdrop.decoding.is_some() || self.pf.background.is_some() || (self.backdrop.bytes.is_none() && !lazer) {
             return;
         }
-        let bytes = self.background_bytes.take();
+        let bytes = self.backdrop.bytes.take();
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
             let _ = tx.send(crate::menu_images::play_background(bytes.as_deref(), lazer, crate::menu_images::default_play_background));
         });
-        self.background_rx = spawned.is_ok().then_some(rx);
+        self.backdrop.decoding = spawned.is_ok().then_some(rx);
     }
 
     /// Whether the loader may push the play: its picture is on the renderer, so no frame of the play is without it. A map without one, or
     /// with one that cannot be read, has lazer's own; and if that is missing too the decoder's end is enough.
     pub(crate) fn loaded_behind_loader(&self) -> bool {
-        self.background_rx.is_none() || !crate::lazer_select::wanted()
+        self.backdrop.decoding.is_none() || !crate::lazer_select::wanted()
     }
 
     /// The picture on the renderer, if it is there yet, starts from the blur the loader leaves it with.
     pub(crate) fn begin_background(&mut self, r: &mut Renderer) {
         let (user, cinema) = (crate::settings::blur(), self.pf.cinema);
-        let initial = self.outgoing_loader.as_ref().map_or_else(|| background::blur_target(0.0, user, cinema), |(loader, _)| loader.blur());
+        let initial = self.entry.outgoing.as_ref().map_or_else(|| background::blur_target(0.0, user, cinema), |(loader, _)| loader.blur());
         if let Some(b) = self.pf.background.as_mut() { b.begin(r, initial, user, cinema) }
     }
 
@@ -209,9 +209,9 @@ impl App {
                 b.begin(r, background::blur_target(background::LOADER_BLUR, user, false), user, self.pf.cinema);
             }
         }
-        let Some(start) = self.pending_music.as_ref().map(|m| self.offsets.map_time(m.audio_first, m.rate)) else { return };
+        let Some(start) = self.music.pending.as_ref().map(|m| self.timing.offsets.map_time(m.audio_first, m.rate)) else { return };
         let lazer = crate::settings::presentation() == crate::settings::Presentation::Lazer;
-        if !lazer || self.warmed_for.is_some() || self.sounds_ahead.is_some() || kit.skin_ahead.is_some() || kit.skin.is_none() || kit.text_upload.is_some() || !kit.uploaded() {
+        if !lazer || self.built.warmed_for.is_some() || self.sound.ahead.is_some() || kit.skin_ahead.is_some() || kit.skin.is_none() || kit.text_upload.is_some() || !kit.uploaded() {
             return;
         }
         self.legacy = kit.skin.take().flatten();
@@ -219,24 +219,24 @@ impl App {
         let (w, h) = r.size();
         // (a piece that is not there is not waiting in the kit either: no window has the size 0)
         let built = self.lazer_hud.is_some() && self.lazer_field.is_some();
-        self.warmed_for = Some((crate::settings::current(), if built { (w, h) } else { (0, 0) }));
+        self.built.warmed_for = Some((crate::settings::current(), if built { (w, h) } else { (0, 0) }));
         // the HUD's own clock stands at 0 until the play draws (`PracticeEntry::hud_time`), so its entry animations do not start here
         // every picture made here is uploaded, also what is still faded out: it cost the frame it first showed in up to 1 ms
         r.prewarm_new_ui_images(|_| self.update_pieces(start, [w as f32, h as f32], crate::frame::PlayerTransform::IDENTITY, None, Some(0.0)));
         let mut scene = Scene::new();
         if let Some(f) = self.lazer_field.as_mut() { f.draw(&mut scene) }
         if let Some(h) = self.lazer_hud.as_mut() { h.draw(&mut scene) }
-        if self.replay.is_some() { self.replay_stats.paint(&mut scene, [w as f32, h as f32], self.pointer, start) } // laying its text out first costs 0.3 ms
+        if self.watch.replay.is_some() { self.watch.stats.paint(&mut scene, [w as f32, h as f32], self.pointer, start) } // laying its text out first costs 0.3 ms
         // (an error comes again, and is reported, in the play)
-        if self.replay.is_some() && let Some(message) = &self.replay_message && let Ok(mut m) = crate::lazer_replay::ReplayMenus::load((w, h), message) {
+        if self.watch.replay.is_some() && let Some(message) = &self.watch.message && let Ok(mut m) = crate::lazer_replay::ReplayMenus::load((w, h), message) {
             let hud_bottom = self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom());
             let held = r.prewarm_new_ui_images(|_| m.draw_first(&mut scene, self.rate, hud_bottom));
             r.prewarm_ui_images(&held);
-            self.replay_ahead = Some(m);
+            self.watch.ahead = Some(m);
         }
         r.prewarm_scene(&scene);
         // the first pause or fail does not build them in its own frame (3 ms)
-        if self.lazer_results() { self.overlays_ahead = r.prewarm_new_ui_images(|_| keys_overlays::build_overlays((w, h), self.lazer_field.as_ref())) }
+        if self.lazer_results() { self.overlays.ahead = r.prewarm_new_ui_images(|_| keys_overlays::build_overlays((w, h), self.lazer_field.as_ref())) }
         kit.skin = Some(self.legacy.take());
         kit.lazer_hud = self.lazer_hud.take().or(kit.lazer_hud.take());
         kit.lazer_field = self.lazer_field.take().or(kit.lazer_field.take());

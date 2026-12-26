@@ -4,7 +4,13 @@
 pub(crate) fn manifest_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }
-
+/// A file under `reference/`, read when the test runs: those are not in git, so `include_bytes!` would stop every test of a clean
+/// checkout from compiling, and not only the ones that need the file.
+#[cfg(test)]
+pub(crate) fn reference_file(path: &str) -> &'static [u8] {
+    let path = manifest_dir().join("../../reference").join(path);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).leak()
+}
 
 pub mod edition;
 pub mod anim;

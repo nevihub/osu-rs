@@ -1721,7 +1721,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let songs = dir.path().join("fixture");
         std::fs::create_dir(&songs).unwrap();
-        let bytes = include_bytes!("../../../reference/maps/linear.osu");
+        let bytes = crate::reference_file("maps/linear.osu");
         std::fs::write(songs.join("map.osu"), bytes).unwrap();
         let lib = Arc::new(Library::open_with_cache(None, dir.path(), None).unwrap());
         let mut select = LazerSelect::new(lib, FontStore::new(100.0), dir.path().to_owned(), [1280.0, 720.0]);
@@ -1750,7 +1750,7 @@ pub(crate) mod tests {
         let set = songs.path().join("fixture");
         std::fs::create_dir(&set).unwrap();
         let path = set.join("map.osu");
-        let mut bytes = include_bytes!("../../../reference/maps/linear.osu").to_vec();
+        let mut bytes = crate::reference_file("maps/linear.osu").to_vec();
         std::fs::write(&path, &bytes).unwrap();
         let lib = Arc::new(Library::open_with_cache(None, songs.path(), None).unwrap());
         let d = DifficultyRef { set: SetId(0), index: 0 };
@@ -1784,7 +1784,7 @@ pub(crate) mod tests {
         let songs = tempfile::tempdir().unwrap();
         let set = songs.path().join("fixture");
         std::fs::create_dir(&set).unwrap();
-        let a_bytes = include_bytes!("../../../reference/maps/linear.osu").to_vec();
+        let a_bytes = crate::reference_file("maps/linear.osu").to_vec();
         let mut b_bytes = a_bytes.clone();
         b_bytes.extend_from_slice(b"\n256,192,120000,1,0,0:0:0:0:\n");
         std::fs::write(set.join("map_a.osu"), &a_bytes).unwrap();
@@ -1825,7 +1825,7 @@ pub(crate) mod tests {
         let set = songs.path().join("fixture");
         std::fs::create_dir(&set).unwrap();
         let path = set.join("map.osu");
-        let mut bytes = include_bytes!("../../../reference/maps/linear.osu").to_vec();
+        let mut bytes = crate::reference_file("maps/linear.osu").to_vec();
         std::fs::write(&path, &bytes).unwrap();
         let lib = Arc::new(Library::open_with_cache(None, songs.path(), None).unwrap());
         let d = DifficultyRef { set: SetId(0), index: 0 };
@@ -1852,7 +1852,7 @@ pub(crate) mod tests {
         use std::time::Instant;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("long.osu");
-        std::fs::write(&path, include_bytes!("../../../reference/maps/long_hard.osu")).unwrap();
+        std::fs::write(&path, crate::reference_file("maps/long_hard.osu")).unwrap();
         let started = Instant::now();
         let bytes = std::fs::read(&path).unwrap();
         let old_header = osu_menu::parse_header(&bytes, true);

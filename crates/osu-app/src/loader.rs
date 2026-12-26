@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn the_sets_main_osb_is_found_by_its_stable_name_without_case() {
-        let osu = include_bytes!("../../../reference/maps/long_hard.osu");
+        let osu = crate::reference_file("maps/long_hard.osu");
         let mut map = load_playable(osu, &osu_core::Mods::default()).unwrap();
         let m = &map.metadata;
         let name = osu_core::storyboard_start::main_storyboard_file_name(&m.artist, &m.title, &m.creator, &m.audio_file);
@@ -525,7 +525,7 @@ mod tests {
     /// (`virtual`, empty, a file the set does not have, and a file that is empty).
     fn library_without_audio() -> (tempfile::TempDir, Rc<Library>) {
         let dir = tempfile::tempdir().unwrap();
-        let map = include_bytes!("../../../reference/maps/long_hard.osu");
+        let map = crate::reference_file("maps/long_hard.osu");
         let folder = dir.path().join("a").join("aa");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("aa"), map).unwrap();

@@ -56,24 +56,24 @@ impl App {
     /// Map time now: the music clock plus the offsets (a positive offset puts gameplay time later than the audio, so
     /// the notes come earlier; see [`crate::offsets`]).
     pub(super) fn map_time(&self) -> f64 {
-        self.offsets.map_time(self.clock.now_ms(), self.rate)
+        self.timing.offsets.map_time(self.clock.now_ms(), self.rate)
     }
 
     /// Starts and stops the sounds the judge asked for.
     pub(super) fn play_sounds(&mut self) {
-        let Some(p) = self.sounds.as_mut() else { return };
-        self.judge.take_sounds(&mut self.sound_buf);
-        p.apply(&self.audio, &self.sound_buf);
-        self.sound_buf.clear();
+        let Some(p) = self.sound.player.as_mut() else { return };
+        self.judge.take_sounds(&mut self.sound.buf);
+        p.apply(&self.audio, &self.sound.buf);
+        self.sound.buf.clear();
     }
 
     // lazer: GameHost.cs populateInputHandlers, WindowsGameHost.cs CreateAvailableInputHandlers,
     // InputManager.cs GetPendingInputs and FrameStabilityContainer.cs UpdateSubTree. The parent
     // delivers keys before the mouse, while the gameplay clock still holds the preceding update.
     pub(super) fn feed_events(&mut self, events: &[TimedInput]) {
-        let time_ms = self.feeder.fed_to();
-        if !self.args.lazer_input_timing || !time_ms.is_finite() || self.paused || self.resume_wait
-            || self.practice_entry.holding || !self.play || self.screen != PlayPhase::Play || self.replay.is_some() || self.over
+        let time_ms = self.feed.feeder.fed_to();
+        if !self.args.lazer_input_timing || !time_ms.is_finite() || self.pause.paused || self.resume.waiting
+            || self.entry.practice.holding || !self.play || self.screen != PlayPhase::Play || self.watch.replay.is_some() || self.over
         {
             self.apply_events(events, true);
             return;
@@ -85,22 +85,22 @@ impl App {
                 self.apply_events(&[ev], false);
             } else {
                 // Bound pending input if redraws stall even as the window continues to receive motion.
-                if self.frame_mouse.len() == DRAIN_BATCH {
+                if self.feed.frame_mouse.len() == DRAIN_BATCH {
                     self.flush_frame_mouse();
                 }
-                self.frame_mouse.push(ev);
+                self.feed.frame_mouse.push(ev);
             }
         }
     }
 
     pub(super) fn flush_frame_mouse(&mut self) {
-        if !self.frame_mouse.is_empty() {
-            let mut events = std::mem::take(&mut self.frame_mouse);
+        if !self.feed.frame_mouse.is_empty() {
+            let mut events = std::mem::take(&mut self.feed.frame_mouse);
             // These share a timestamp. Keep every position and button in mouse handler order.
             for ev in events.drain(..) {
                 self.apply_events(&[ev], false);
             }
-            self.frame_mouse = events;
+            self.feed.frame_mouse = events;
         }
     }
 
@@ -111,32 +111,32 @@ impl App {
             match ev.kind {
                 InputKind::Move { .. } if is_press_position(events, i) => {}
                 InputKind::Move { .. } => {
-                    self.pacing.report(self.qpc.instant_of(ev.stamp_qpc));
+                    self.pace.input.report(self.feed.qpc.instant_of(ev.stamp_qpc));
                     self.stats.pending_motion.get_or_insert(ev.stamp_qpc);
                 }
-                InputKind::Button { .. } => self.pacing.press(),
+                InputKind::Button { .. } => self.pace.input.press(),
             }
         }
     }
 
     /// `arriving`: straight from the device, not noted by [`App::note_reports`] yet.
     fn apply_events(&mut self, events: &[TimedInput], arriving: bool) {
-        if events.is_empty() || !self.play || self.replay.is_some() {
+        if events.is_empty() || !self.play || self.watch.replay.is_some() {
             return;
         }
         let mut start = 0;
-        if self.resume_wait {
-            while start < events.len() && self.resume_wait {
+        if self.resume.waiting {
+            while start < events.len() && self.resume.waiting {
                 let ev = events[start];
                 start += 1;
                 match ev.kind {
                     InputKind::Move { cursor } => {
                         // lazer: DrawableRuleset.cs IsPaused (`UseParentInput = !paused`): overlay moves update only the local cursor,
                         // keeping the gameplay cursor at the pause position if resume is cancelled.
-                        self.resume_cursor = Some(cursor);
+                        self.resume.cursor = Some(cursor);
                         if let Some(pos) = self.renderer.as_ref().map(|r| r.playfield_to_screen(cursor)) {
                             self.pointer = pos;
-                            if let Some(m) = self.lazer_play.as_mut() {
+                            if let Some(m) = self.overlays.menus.as_mut() {
                                 m.resume_move(pos);
                             }
                         }
@@ -144,13 +144,13 @@ impl App {
                     InputKind::Button { button, down } => {
                         let confirmed = self.resume_button_confirmed(button, down);
                         if button == Button::MouseLeft && down && (confirmed || self.pointer_in_client_area()) {
-                            self.resume_left_down_balance += 1;
-                            self.resume_left_down_at = (self.resume_left_down_balance > 0).then(Instant::now);
+                            self.resume.left_down_balance += 1;
+                            self.resume.left_down_at = (self.resume.left_down_balance > 0).then(Instant::now);
                         }
-                        self.feeder.track_input(&mut self.input, ev.kind, self.mouse_buttons);
+                        self.feed.feeder.track_input(&mut self.input, ev.kind, self.feed.mouse_buttons);
                         if confirmed {
-                            if self.args.lazer_input_timing && self.lazer_play.is_some() {
-                                self.resume_hud_button = Some(button);
+                            if self.args.lazer_input_timing && self.overlays.menus.is_some() {
+                                self.resume.hud_button = Some(button);
                             }
                             self.close_menu();
                             if self.args.lazer_input_timing && start < events.len() {
@@ -165,9 +165,9 @@ impl App {
                 return;
             }
         }
-        if self.practice_entry.holding || self.paused {
+        if self.entry.practice.holding || self.pause.paused {
             for ev in &events[start..] {
-                self.feeder.track_input(&mut self.input, ev.kind, self.mouse_buttons);
+                self.feed.feeder.track_input(&mut self.input, ev.kind, self.feed.mouse_buttons);
             }
             return;
         }
@@ -186,16 +186,16 @@ impl App {
                 }
             }
         }
-        let (qpc, path) = (self.qpc, self.input_path());
+        let (qpc, path) = (self.feed.qpc, self.input_path());
         let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
-        let (sounds, sound_buf) = (&mut self.sounds, &mut self.sound_buf);
+        let (sounds, sound_buf) = (&mut self.sound.player, &mut self.sound.buf);
         let key_overlay = &mut self.key_overlay;
-        let resume = &mut self.resume_hud_button;
+        let resume = &mut self.resume.hud_button;
         let pf = &mut self.pf;
         // Feeder calls us after judging. Give the completing press the state from before
         // that event, even if a second button arrives in the same raw input batch.
         let mut completed = self.judge.score_completed();
-        self.feeder.run(self.judge.as_mut(), &mut self.input, events, self.mouse_buttons, |judge, input, ev, t| {
+        self.feed.feeder.run(self.judge.as_mut(), &mut self.input, events, self.feed.mouse_buttons, |judge, input, ev, t| {
             if let InputKind::Button { button, down: false } = ev.kind && *resume == Some(button) {
                 *resume = None;
             }
@@ -236,16 +236,16 @@ impl App {
     /// lazer: DrawableOsuRuleset.load adds the analysis overlay for a ReplayPlayer.
     /// A new recording, a rebuilt map and F6 each replace the source without a window attach.
     pub(super) fn bind_replay_source(&mut self) {
-        self.replay_passes.clear();
+        self.watch.passes.clear();
         self.pf.stable_tools = None;
         self.pf.stable_timeline_gen = 0;
         if let Some(hud) = &mut self.lazer_hud {
-            hud.set_play_source(self.args.extras, self.replay.as_ref());
+            hud.set_play_source(self.args.extras, self.watch.replay.as_ref());
             if hud.replay_timeline_gen() != 0 {
                 hud.set_replay_timeline(0, None);
             }
         }
-        let frames = self.replay.as_ref().map(|r| r.analysis_frames().to_vec());
+        let frames = self.watch.replay.as_ref().map(|r| r.analysis_frames().to_vec());
         if let Some(field) = &mut self.lazer_field {
             field.begin_play();
             if let Some(frames) = frames { field.set_replay_frames(frames); }
@@ -257,13 +257,13 @@ impl App {
     /// Generation zero means there are no marks on screen. An unfinished analysis is polled
     /// until it lands. The ticks are only built once per enabled generation.
     pub(super) fn sync_replay_timeline(&mut self, enabled: bool) {
-        let generation = if enabled { self.replay_stats.generation() } else { 0 };
+        let generation = if enabled { self.watch.stats.generation() } else { 0 };
         let shown = self.lazer_hud.as_ref().map_or(self.pf.stable_timeline_gen, |h| h.replay_timeline_gen());
         if shown == generation { return }
         let data = if generation == 0 {
             None
         } else {
-            let Some(a) = self.replay_stats.analysis() else { return };
+            let Some(a) = self.watch.stats.analysis() else { return };
             Some(crate::lazer_hud::replay_timeline_data(&a))
         };
         match self.lazer_hud.as_mut() {
@@ -274,19 +274,19 @@ impl App {
 
     /// A new practice attempt, difficulty rebuild or rewatch must use the active input source.
     fn replace_judge(&mut self, map: Arc<PlayableBeatmap>, at: f64) {
-        let holding = self.replay.as_ref().map_or_else(|| held_buttons(&self.input), |r| r.held_before(at));
+        let holding = self.watch.replay.as_ref().map_or_else(|| held_buttons(&self.input), |r| r.held_before(at));
         let failure = (self.args.enforce_fail(), self.args.extras.fail_conditions());
-        let play = practice::fresh_play(map, self.plan.clone(), at, self.rate, failure, self.section.range(), Some(holding));
-        self.judge = Box::new(crate::replay_source::reapplied(play, self.replay.as_ref().map(Replay::source), self.replay.is_some()));
-        self.resume_hud_button = None;
-        self.feeder.reset();
-        self.judge.set_paused(self.paused);
+        let play = practice::fresh_play(map, self.sound.plan.clone(), at, self.rate, failure, self.section.range(), Some(holding));
+        self.judge = Box::new(crate::replay_source::reapplied(play, self.watch.replay.as_ref().map(Replay::source), self.watch.replay.is_some()));
+        self.resume.hud_button = None;
+        self.feed.feeder.reset();
+        self.judge.set_paused(self.pause.paused);
     }
 
     /// Watch the recording already in memory. Rewatching an Auto or file replay just
     /// rewinds its existing stepper. Playback must never save a second score.
     pub(super) fn watch_result(&mut self) {
-        let recording = if self.replay.is_none() {
+        let recording = if self.watch.replay.is_none() {
             let Some(frames) = self.judge.recorded_frames().filter(|frames| !frames.is_empty()) else {
                 return self.notify("No replay was recorded for this attempt");
             };
@@ -299,12 +299,12 @@ impl App {
         if let Some(replay) = recording {
             let map = &self.pf.map;
             // This rewatch's one analysis, from the frames and map just put in the player.
-            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(&replay, map, &self.args.extras);
-            self.replay = Some(replay);
+            self.watch.stats = crate::replay_stats::ReplayStatsHolder::for_player(&replay, map, &self.args.extras);
+            self.watch.replay = Some(replay);
             self.replace_judge(Arc::clone(map), self.lead_in);
             self.bind_replay_source();
         }
-        self.scorable_base = false;
+        self.score.scorable_base = false;
         self.finish_restart(start);
         self.close_menu();
     }
@@ -320,11 +320,11 @@ impl App {
         self.settle_window_click();
         self.flush_frame_mouse();
         let start = crate::play_keys::restart_start_time(self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.lead_in, quick_restart); // lazer: Player.Restart(quickRestart) -> PlayerLoader.QuickRestart -> the new player auto-skips its intro
-        self.audio_seek(self.offsets.audio_time(start, self.rate), true).then_some(start)
+        self.audio_seek(self.timing.offsets.audio_time(start, self.rate), true).then_some(start)
     }
 
     fn finish_restart(&mut self, start: f64) {
-        stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
+        stop_overlay_loops(&self.audio, self.overlays.menus.as_mut());
         // No virtual-cursor reset here: an in-place restart (Quick Retry, restart-on-fail) is the same play
         // segment with the same drawn cursor, and the hidden OS cursor may sit far from it, so the next key
         // tap must still judge at the virtual position. Segments that left relative play (pause, fail,
@@ -334,39 +334,39 @@ impl App {
         // Quick Retry is a new attempt in the same play segment: its hit-latency numbers start from zero,
         // like a fresh play's (see `new_play`).
         self.audio.reset_hit_latency();
-        if let Some(beats) = self.beats.as_mut() {
+        if let Some(beats) = self.sound.beats.as_mut() {
             beats.restart();
         }
-        self.feeder.reset();
+        self.feed.feeder.reset();
         // A fresh attempt must not inherit tracking or recorded presses from the old attempt.
-        self.feeder.hold_through(&self.input);
-        self.resume_hud_button = None;
+        self.feed.feeder.hold_through(&self.input);
+        self.resume.hud_button = None;
         self.key_overlay.reset(&self.input);
-        if let Some(r) = self.replay.as_mut() {
+        if let Some(r) = self.watch.replay.as_mut() {
             r.seek_to(start);
         }
         self.trail.clear();
-        self.result_shown = false;
-        self.score_completed_at = None;
-        self.result = None;
-        self.scorable = scorable_after_restart(self.scorable_base, self.rate, self.start_rate) && self.section.range().is_none();
-        self.score_saved = false;
-        self.new_best = false;
+        self.results.shown = false;
+        self.results.completed_at = None;
+        self.results.summary = None;
+        self.score.scorable = scorable_after_restart(self.score.scorable_base, self.rate, self.score.start_rate) && self.section.range().is_none();
+        self.score.saved = false;
+        self.score.new_best = false;
         self.screen = PlayPhase::Play;
         self.restore_sweep_audio(); // a retry during the stable fail sweep gives its rate and pitch mode back
         self.fail_at = None;
         // lazer: a retry makes a new `Player`, whose pause cooldown starts unset
-        self.last_pause_at = None;
+        self.pause.last_at = None;
         self.fail_started = None;
         // lazer: Player.Restart creates a new Player with idle hold buttons.
-        self.retry_hold = crate::play_keys::RetryHold::default();
-        self.pause_hold = crate::play_keys::RetryHold::default();
-        self.hold_mouse = None;
-        self.hold_confirm = None;
-        self.resume_wait = false;
-        self.resume_cursor = None;
-        self.resume_left_down_balance = 0;
-        self.resume_left_down_at = None;
+        self.holds.retry = crate::play_keys::RetryHold::default();
+        self.holds.pause = crate::play_keys::RetryHold::default();
+        self.holds.mouse = None;
+        self.holds.confirm = None;
+        self.resume.waiting = false;
+        self.resume.cursor = None;
+        self.resume.left_down_balance = 0;
+        self.resume.left_down_at = None;
         self.pf.fail_alpha = 1.0;
         if let Some(f) = self.lazer_field.as_mut() {
             f.restart();
@@ -375,14 +375,14 @@ impl App {
         if let Some(fl) = self.pf.flashlight.as_mut() {
             *fl = crate::legacy_flashlight::LegacyFlashlight::new(fl.light().settings());
         }
-        if let Some(m) = self.lazer_play.as_mut() {
+        if let Some(m) = self.overlays.menus.as_mut() {
             m.hide_all();
         }
         self.stats.expect_jump = true;
         self.stats.d.restarts += 1;
         crate::diag::set_live(None);
-        if self.paused {
-            self.paused = false;
+        if self.pause.paused {
+            self.pause.paused = false;
             self.judge.set_paused(false);
         }
         self.play_sounds();
@@ -391,13 +391,13 @@ impl App {
     /// Moves the music to audio time `a`. Music that is not decoded there yet would play as silence, so the clock
     /// waits instead (see [`MusicGate`]) until the decode has caught up (see [`App::poll_music`]).
     fn audio_seek(&mut self, a: f64, restarting: bool) -> bool {
-        let may_play = (restarting || !self.paused) && !self.practice_entry.holding;
-        let play = self.gate.ready_at(a) && may_play;
+        let may_play = (restarting || !self.pause.paused) && !self.entry.practice.holding;
+        let play = self.music.gate.ready_at(a) && may_play;
         if self.audio.try_seek_with_playback(a, Some(play)).is_err() {
             self.notify("Audio busy, try seeking again");
             return false;
         }
-        if self.gate.after_seek(&*self.audio, a, may_play) {
+        if self.music.gate.after_seek(&*self.audio, a, may_play) {
             self.notify("loading the music ...");
         }
         true
@@ -406,17 +406,17 @@ impl App {
     /// Once per frame while the streamed music load is not complete: notes the end of it, and lets a clock that waited
     /// for it go on.
     pub(super) fn poll_music(&mut self) {
-        let may_play = !self.paused && !self.practice_entry.holding && self.fail_at.is_none();
-        match self.gate.poll(&*self.audio, may_play) {
+        let may_play = !self.pause.paused && !self.entry.practice.holding && self.fail_at.is_none();
+        match self.music.gate.poll(&*self.audio, may_play) {
             Poll::Idle => {}
             Poll::Finished { duration_ms, error } => {
-                self.music_ms = duration_ms;
+                self.music.length_ms = duration_ms;
                 match error {
                     Some(e) => {
                         crate::diag_warn!("osu-app: the music stopped decoding ({e}); the rest of it is silent");
                         self.notify("the music could not be decoded to its end");
                     }
-                    None => crate::say!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music_load_started.elapsed().as_secs_f64() * 1000.0, duration_ms / 1000.0),
+                    None => crate::say!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music.load_started.elapsed().as_secs_f64() * 1000.0, duration_ms / 1000.0),
                 }
             }
         }
@@ -429,35 +429,35 @@ impl App {
         self.settle_window_click();
         self.flush_frame_mouse();
         // A practice rewind must neither restart nor extend the one-second pause cooldown.
-        let paused_at = self.last_pause_at.map(|last| last + (t - self.map_time()).min(0.0));
-        if !self.audio_seek(self.offsets.audio_time(t, self.rate), false) {
+        let paused_at = self.pause.last_at.map(|last| last + (t - self.map_time()).min(0.0));
+        if !self.audio_seek(self.timing.offsets.audio_time(t, self.rate), false) {
             return false;
         }
         self.checks.valid = false;
-        self.last_pause_at = paused_at;
+        self.pause.last_at = paused_at;
         // Carry held keys across the jump from the same source that will play the next frame.
-        if let Some(r) = self.replay.as_mut() {
+        if let Some(r) = self.watch.replay.as_mut() {
             r.seek_play(t, self.judge.as_mut());
         } else {
             let (left, right) = held_buttons(&self.input);
             self.judge.seek_holding(t, left, right);
         }
-        self.replay_passes.clear();
+        self.watch.passes.clear();
         // Objects before `t` were skipped: what follows is practice, not a score.
-        self.scorable = false;
-        self.resume_hud_button = None;
-        self.feeder.reset();
+        self.score.scorable = false;
+        self.resume.hud_button = None;
+        self.feed.feeder.reset();
         self.play_sounds();
         self.trail.clear();
-        self.result_shown = false;
-        self.score_completed_at = None;
+        self.results.shown = false;
+        self.results.completed_at = None;
         self.stats.expect_jump = true;
         true
     }
 
     /// A replay (not the auto player) drives this play: lazer's `ReplayPlayer`.
     pub(crate) fn watching_replay(&self) -> bool {
-        self.replay.is_some() && !self.args.auto
+        self.watch.replay.is_some() && !self.args.auto
     }
 
     pub(super) fn seek_by(&mut self, delta: f64) {
@@ -468,7 +468,7 @@ impl App {
     /// While playing, allow a second to press Previous again after crossing a marker.
     pub(super) fn seek_bookmark(&mut self, previous: bool) {
         let now = self.map_time();
-        let lenience = if self.paused || self.practice_entry.holding { 0.0 } else { 1000.0 * self.rate };
+        let lenience = if self.pause.paused || self.entry.practice.holding { 0.0 } else { 1000.0 * self.rate };
         let playable = self.lead_in..=self.pf.end_ms();
         let mut times = self.pf.map.bookmarks.iter().copied().map(f64::from).filter(|t| playable.contains(t));
         let target = if previous { times.rfind(|&t| t < now - lenience) } else { times.find(|&t| t > now) };
@@ -506,19 +506,19 @@ impl App {
     /// best saved before it sets `new_best`. A failed save is told to the player.
     pub(super) fn save_score(&mut self, sm: &crate::input::Summary, failed: bool) -> crate::scores::ScoreRecord {
         let rec = self.score_record(sm, failed);
-        if !self.scorable || self.score_saved || self.args.exit_after.is_some() {
+        if !self.score.scorable || self.score.saved || self.args.exit_after.is_some() {
             // Scripted test runs leave no scores.
             return rec;
         }
-        self.score_saved = true;
+        self.score.saved = true;
         let previous = crate::scores::best_score(&rec.md5);
-        self.new_best = !failed && previous.is_some_and(|p| rec.score > p);
+        self.score.new_best = !failed && previous.is_some_and(|p| rec.score > p);
         // lazer keeps the replay of every score it saves: the input of this play goes beside it (`replays.rs`)
         if let Some(frames) = self.judge.recorded_frames() {
             crate::replays::save_background(&rec, frames, self.pf.map.format_version);
         }
         match crate::scores::record(rec.clone()) {
-            Ok(()) => crate::say!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
+            Ok(()) => crate::say!("score saved{}", if self.score.new_best { " (new personal best)" } else { "" }),
             Err(e) => {
                 crate::diag_warn!("osu-app: {e}");
                 self.notify(format!("score not saved: {e}"));
@@ -539,10 +539,10 @@ impl App {
         }
         let silver = crate::scores::silver_mods(&mods);
         crate::scores::ScoreRecord {
-            md5: self.md5.clone(),
-            set_id: self.set_id,
-            title: self.title.clone(),
-            difficulty: self.diff_name.clone(),
+            md5: self.map_info.md5.clone(),
+            set_id: self.map_info.set_id,
+            title: self.map_info.title.clone(),
+            difficulty: self.map_info.diff_name.clone(),
             date_ms: crate::scores::now_ms(),
             score: sm.total_score,
             accuracy: sm.accuracy,
@@ -559,9 +559,9 @@ impl App {
             mods,
             mod_specs: crate::scores::mod_specs_of(&self.mods, self.args.extras.only_fade_approach_circles),
             rate: self.rate,
-            offset_fixed_ms: self.offsets.fixed_ms,
-            offset_beatmap_ms: self.offsets.beatmap_ms,
-            offset_extra_ms: self.offsets.extra_ms,
+            offset_fixed_ms: self.timing.offsets.fixed_ms,
+            offset_beatmap_ms: self.timing.offsets.beatmap_ms,
+            offset_extra_ms: self.timing.offsets.extra_ms,
             passed: !failed,
             rank: crate::scores::grade(sm.accuracy, sm.miss, silver, failed).to_string(),
             unstable_rate: sm.unstable_rate,
@@ -628,7 +628,7 @@ impl App {
     }
 
     pub(super) fn set_rate(&mut self, rate: f64) {
-        let old_tempo = offsets::tempo_offset_ms(self.rate, self.pitch_kept);
+        let old_tempo = offsets::tempo_offset_ms(self.rate, self.music.pitch_kept);
         let rate = rate.clamp(MIN_RATE, MAX_RATE);
         if self.audio.try_set_rate(rate).is_err() {
             self.notify("Audio busy, speed unchanged");
@@ -636,26 +636,26 @@ impl App {
         }
         self.checks.valid = false;
         self.rate = rate;
-        self.scorable = false;
-        if !self.pitch_manual {
+        self.score.scorable = false;
+        if !self.music.pitch_manual {
             let mode = self.args.extras.speed_mode(self.rate);
             if self.audio.set_speed_mode(mode).is_ok() {
-                self.pitch_kept = mode == SpeedMode::PreservePitch;
+                self.music.pitch_kept = mode == SpeedMode::PreservePitch;
             }
         }
-        self.offsets.fixed_ms += offsets::tempo_offset_ms(self.rate, self.pitch_kept) - old_tempo;
+        self.timing.offsets.fixed_ms += offsets::tempo_offset_ms(self.rate, self.music.pitch_kept) - old_tempo;
         self.judge.set_rate(self.rate);
         self.stats.expect_jump = true;
-        self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.pitch_kept { "kept" } else { "follows speed" }));
+        self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.music.pitch_kept { "kept" } else { "follows speed" }));
     }
 
     // lazer: ReplayPlayer.OnReleased restores the exact user playback rate saved on press.
     // If the audio queue is full the next frame still needs that rate, even after focus loss.
     pub(super) fn end_fast_forward(&mut self) -> bool {
-        let Some(rate) = self.before_fast_forward else { return true };
+        let Some(rate) = self.watch.before_fast_forward else { return true };
         if self.rate != rate { self.set_rate(rate); }
         if self.rate != rate { return false }
-        self.before_fast_forward = None;
+        self.watch.before_fast_forward = None;
         true
     }
 
@@ -663,14 +663,14 @@ impl App {
     /// processor in place (no new engine, no device reopen; the music goes on from the clock position, so there can be a
     /// click at the switch).
     pub(super) fn toggle_pitch(&mut self) {
-        let keep = !self.pitch_kept;
+        let keep = !self.music.pitch_kept;
         let mode = if keep { SpeedMode::PreservePitch } else { SpeedMode::Resample };
         match self.audio.set_speed_mode(mode) {
             Ok(()) => {
-                self.offsets.fixed_ms += offsets::tempo_offset_ms(self.rate, keep) - offsets::tempo_offset_ms(self.rate, self.pitch_kept);
+                self.timing.offsets.fixed_ms += offsets::tempo_offset_ms(self.rate, keep) - offsets::tempo_offset_ms(self.rate, self.music.pitch_kept);
                 self.checks.valid = false;
-                self.pitch_kept = keep;
-                self.pitch_manual = true;
+                self.music.pitch_kept = keep;
+                self.music.pitch_manual = true;
                 self.stats.pitch_switches += 1;
                 self.stats.expect_jump = true;
                 self.notify(format!("pitch {}   rate {:.2}x", if keep { "kept" } else { "follows speed" }, self.rate));
@@ -681,18 +681,18 @@ impl App {
 
     pub(super) fn nudge_offset(&mut self, delta: f64) {
         self.checks.valid = false;
-        self.offsets.extra_ms += delta;
-        self.offset_changed = Some(Instant::now());
+        self.timing.offsets.extra_ms += delta;
+        self.timing.changed_at = Some(Instant::now());
     }
 
     /// Plus or Minus (Alt: finer): the beatmap's own offset moves by `delta` ms, shows for a moment and is saved by MD5 in
     /// our own file (lazer's data is never written).
     pub(super) fn nudge_beatmap_offset(&mut self, delta: f64) {
-        let ms = ((self.offsets.beatmap_ms + delta) * 10.0).round() / 10.0;
+        let ms = ((self.timing.offsets.beatmap_ms + delta) * 10.0).round() / 10.0;
         self.checks.valid = false;
-        self.offsets.beatmap_ms = ms;
+        self.timing.offsets.beatmap_ms = ms;
         // The file is written once the value rests (or when the play ends), not on every key repeat.
-        self.offset_store.set_deferred(&self.md5, ms);
+        self.timing.store.set_deferred(&self.map_info.md5, ms);
         self.notify(format!("beatmap offset {ms:+.1} ms"));
     }
 
@@ -702,9 +702,9 @@ impl App {
         if self.fail_at.is_some() {
             return;
         }
-        let result = if !self.paused {
+        let result = if !self.pause.paused {
             self.audio.try_pause()
-        } else if !self.practice_entry.holding && !self.gate.waiting() {
+        } else if !self.entry.practice.holding && !self.music.gate.waiting() {
             self.audio.try_play()
         } else {
             Ok(())
@@ -713,23 +713,23 @@ impl App {
             self.notify("Audio busy, try again");
             return;
         }
-        self.paused = !self.paused;
-        if self.paused {
+        self.pause.paused = !self.pause.paused;
+        if self.pause.paused {
             // lazer: Player.Pause (`lastPauseActionTime = GameplayClockContainer.CurrentTime`)
-            self.last_pause_at = Some(self.map_time());
+            self.pause.last_at = Some(self.map_time());
         }
-        self.judge.set_paused(self.paused);
+        self.judge.set_paused(self.pause.paused);
         // A paused play is what an export made now should show; resuming takes it back.
-        crate::diag::set_live(self.paused.then(|| self.diag_record("paused")));
-        if self.paused {
-            self.resume_hud_button = None;
-            self.feeder.pause(&self.input);
+        crate::diag::set_live(self.pause.paused.then(|| self.diag_record("paused")));
+        if self.pause.paused {
+            self.resume.hud_button = None;
+            self.feed.feeder.pause(&self.input);
         } else {
             // lazer: PassThroughInputManager.syncWithParent / syncReleasedInputs: a button held before pausing stays held
             // if never released; any button pressed while paused is masked until released.
-            let synced = self.feeder.resume_from_pause(self.judge.as_mut(), &self.input);
-            let t = if self.feeder.fed_to().is_finite() { self.feeder.fed_to() } else { self.map_time() };
-            self.key_overlay.observe_counting(&hud_input(synced, self.resume_hud_button), t, self.pf.keys_counting(t, self.judge.score_completed()));
+            let synced = self.feed.feeder.resume_from_pause(self.judge.as_mut(), &self.input);
+            let t = if self.feed.feeder.fed_to().is_finite() { self.feed.feeder.fed_to() } else { self.map_time() };
+            self.key_overlay.observe_counting(&hud_input(synced, self.resume.hud_button), t, self.pf.keys_counting(t, self.judge.score_completed()));
         }
         self.play_sounds();
     }
@@ -746,7 +746,7 @@ impl App {
             self.section.set_a(t);
             self.notify(format!("loop point A at {:.1} s", t / 1000.0));
         }
-        self.scorable &= self.section.range().is_none();
+        self.score.scorable &= self.section.range().is_none();
         self.checks.valid = false;
         self.judge.set_section(self.section.range());
     }
@@ -765,7 +765,7 @@ impl App {
     /// analysis or no mistake in it: nothing happens.
     pub(super) fn practice_this_mistake(&mut self) {
         let t = self.map_time();
-        let Some((a, mut b)) = self.replay_stats.practice_section_at(t) else { return };
+        let Some((a, mut b)) = self.watch.stats.practice_section_at(t) else { return };
         // The suggested range clamps to the last object. Our loop is [a, b), so include
         // a circle on that final timestamp and let the judge wait for its hit window.
         if self.pf.map.objects.last().is_some_and(|o| o.start_time == b) { b += 1.0; }
@@ -778,19 +778,19 @@ impl App {
         section.set_b(b);
         let target = section.target(a, self.lead_in);
         if !self.end_fast_forward() { return }
-        let holding = std::mem::take(&mut self.practice_entry.holding);
-        if !self.audio_seek(self.offsets.audio_time(target, self.rate), false) {
-            self.practice_entry.holding = holding;
+        let holding = std::mem::take(&mut self.entry.practice.holding);
+        if !self.audio_seek(self.timing.offsets.audio_time(target, self.rate), false) {
+            self.entry.practice.holding = holding;
             return;
         }
         if self.screen == PlayPhase::Results {
             self.screen = PlayPhase::Play;
-            self.paused = false;
-            self.score_saved = false;
-            self.new_best = false;
+            self.pause.paused = false;
+            self.score.saved = false;
+            self.score.new_best = false;
             self.misses = Default::default();
             self.audio.reset_hit_latency();
-            if let Some(beats) = self.beats.as_mut() { beats.restart(); }
+            if let Some(beats) = self.sound.beats.as_mut() { beats.restart(); }
             if let Some(field) = self.lazer_field.as_mut() { field.restart(); }
             crate::diag::set_live(None);
         }
@@ -801,29 +801,29 @@ impl App {
         self.flush_frame_mouse();
         if self.args.lazer_input_timing {
             // A replay starts without the live input buffer.
-            self.frame_mouse.reserve(DRAIN_BATCH);
+            self.feed.frame_mouse.reserve(DRAIN_BATCH);
         }
         self.checks.begin(&self.audio);
         self.section = section;
-        self.replay = None;
+        self.watch.replay = None;
         self.args.auto = false;
         self.args.replay = None;
-        self.replay_stats.clear();
-        self.replay_menus = None;
-        self.replay_message = None;
-        self.last_pause_at = None;
+        self.watch.stats.clear();
+        self.watch.menus = None;
+        self.watch.message = None;
+        self.pause.last_at = None;
         // The replay wrote its own key states and cursor. A held replay key must not mask the first live tap.
         self.input = InputFrame::default();
         self.seed_live_cursor();
         self.key_overlay.reset(&self.input);
         self.replace_judge(Arc::clone(&self.pf.map), target);
-        self.feeder.hold_through(&self.input);
-        self.scorable = false;
-        self.scorable_base = false;
+        self.feed.feeder.hold_through(&self.input);
+        self.score.scorable = false;
+        self.score.scorable_base = false;
         self.trail.clear();
-        self.result_shown = false;
-        self.score_completed_at = None;
-        self.result = None;
+        self.results.shown = false;
+        self.results.completed_at = None;
+        self.results.summary = None;
         self.bind_replay_source();
         self.stats.expect_jump = true;
         self.notify(format!("practising {:.1} s to {:.1} s", a / 1000.0, b / 1000.0));
@@ -836,7 +836,7 @@ impl App {
             Ok(m) => m,
             Err(e) => return self.notify(e),
         };
-        let map = match practice::build_map(&self.osu_bytes, &mods) {
+        let map = match practice::build_map(&self.map_info.osu_bytes, &mods) {
             Ok(m) => m,
             Err(e) => return self.notify(e),
         };
@@ -848,8 +848,8 @@ impl App {
     pub(super) fn install_map(&mut self, mods: Mods, map: PlayableBeatmap) {
         self.checks.valid = false;
         let t = self.map_time().max(self.lead_in);
-        self.scorable = false;
-        self.scorable_base = false; // A retry keeps the rebuilt difficulty.
+        self.score.scorable = false;
+        self.score.scorable_base = false; // A retry keeps the rebuilt difficulty.
         // The old judge's loops stop first.
         self.judge.set_paused(true);
         self.play_sounds();
@@ -864,10 +864,10 @@ impl App {
         self.settle_window_click();
         self.flush_frame_mouse();
         if self.args.auto {
-            self.replay = Some(crate::autoplay::replay(&map));
+            self.watch.replay = Some(crate::autoplay::replay(&map));
         }
         self.replace_judge(Arc::clone(&map), t);
-        if let Some(r) = self.replay.as_mut() {
+        if let Some(r) = self.watch.replay.as_mut() {
             r.seek_to(t);
         }
         self.prewarm = Some(start_prewarm(&pf, &self.args));
@@ -878,13 +878,13 @@ impl App {
         self.mod_list = hud_mod_list(self.args.auto, &mods, &self.args.extras);
         self.mods = mods;
         // A rebuilt map (and, for autoplay, its regenerated replay) gets its own one analysis.
-        if let Some(r) = self.replay.as_ref() {
-            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(r, &self.pf.map, &self.args.extras);
+        if let Some(r) = self.watch.replay.as_ref() {
+            self.watch.stats = crate::replay_stats::ReplayStatsHolder::for_player(r, &self.pf.map, &self.args.extras);
             self.bind_replay_source();
         }
         self.configure_cursor(&crate::settings::current());
-        self.result_shown = false;
-        self.score_completed_at = None;
+        self.results.shown = false;
+        self.results.completed_at = None;
         self.restore_sweep_audio();
         self.fail_at = None;
         self.fail_started = None;
@@ -901,7 +901,7 @@ impl App {
             show_ur: self.show_ur,
             failed: self.fail_at,
             fail_on: self.args.enforce_fail(),
-            mouse_buttons: self.mouse_buttons,
+            mouse_buttons: self.feed.mouse_buttons,
         }
     }
 }

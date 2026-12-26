@@ -88,7 +88,7 @@ SPEED=0
 if printf '%s\n' "$PATHS" | grep -qiE 'playfield|hud|skin|crates/osu-render/'; then
   REAL_SETUP=1
 fi
-if printf '%s\n' "$PATHS" | grep -qE '^crates/osu-app/src/(app\.rs|play\.rs|play/|playfield\.rs|game\.rs|frame\.rs|lazer_play\.rs|lazer_field\.rs|lazer_hud\.rs|offscreen)' || \
+if printf '%s\n' "$PATHS" | grep -qE '^crates/osu-app/src/(app\.rs|app/|play\.rs|play/|playfield\.rs|game\.rs|frame\.rs|lazer_play\.rs|lazer_field\.rs|lazer_hud\.rs|offscreen)' || \
   printf '%s\n' "$PATHS" | grep -qE '^crates/osu-app/src/(legacy/(field|hud|skin|beatmap))'; then
   REAL_SETUP=1
 fi

@@ -7,9 +7,9 @@ fn play(lazer: bool) -> (App, Box<dyn std::any::Any>) {
     );
     assert!(!app.args.lazer_input_timing);
     app.args.lazer_input_timing = lazer;
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.input.seed_pointer([256.0, 192.0]);
-    app.feeder.frame(app.judge.as_mut(), &app.input, 1048.75);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1048.75);
     (app, device)
 }
 
@@ -48,7 +48,7 @@ fn frame_timing_orders_keyboard_before_mouse_across_window_and_raw_drains() {
         let changes: Vec<_> = frames.iter().skip(1).map(|f| (f.time, f.x, f.left, f.right)).collect();
         assert_eq!(changes, [(1048.75, 256.0, true, false), (1048.75, 256.0, false, false), (1048.75, 64.0, false, true)]);
         assert_eq!(app.input.cursor, [64.0, 32.0]);
-        app.feeder.frame(app.judge.as_mut(), &app.input, 1070.25);
+        app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1070.25);
         app.feed_events(&[button(Button::MouseRight, false)]);
         app.flush_frame_mouse();
         let up = app.judge.recorded_frames().unwrap().pop().unwrap();
@@ -77,7 +77,7 @@ fn frame_timing_preserves_mouse_order_and_a_release_after_disabling_mouse_button
     assert!(app.input.mouse_left);
     assert_eq!(app.judge.result(0).unwrap().kind, Judgement::Great);
     assert_eq!(app.input.cursor, [64.0, 32.0]);
-    app.feeder.frame(app.judge.as_mut(), &app.input, 1054.375);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1054.375);
     app.feed_events(&[button(Button::MouseLeft, false), hit]);
     app.flush_frame_mouse();
     assert!(!app.input.mouse_left);
@@ -90,15 +90,15 @@ fn frame_timing_preserves_mouse_order_and_a_release_after_disabling_mouse_button
 fn frame_timing_never_resamples_a_replay_or_lets_live_moves_leak_into_it() {
     let (mut app, _device) = play(false);
     app.feed_events(&[button(Button::Z, true), button(Button::Z, false)]);
-    app.feeder.frame(app.judge.as_mut(), &app.input, 2500.0);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 2500.0);
     app.args.lazer_input_timing = true;
     app.screen = PlayPhase::Results;
     app.watch_result();
     assert!(app.watching_replay());
     app.feed_events(&[moved(), button(Button::X, true)]);
-    assert!(app.frame_mouse.is_empty() && !app.input.x);
+    assert!(app.feed.frame_mouse.is_empty() && !app.input.x);
     let mut press_time = None;
-    app.replay.as_mut().unwrap().advance(2500.0, |f| {
+    app.watch.replay.as_mut().unwrap().advance(2500.0, |f| {
         if Replay::input_of(f).z {
             press_time.get_or_insert(f.time);
         }
@@ -111,9 +111,9 @@ fn frame_timing_does_not_carry_pointer_input_across_a_play_boundary() {
     for boundary in [App::forget_held_keys as fn(&mut App), App::toggle_pause, |a| a.restart(false), |a| { a.seek_to(1200.0); }] {
         let (mut app, _device) = play(true);
         app.feed_events(&[moved(), button(Button::MouseLeft, true)]);
-        assert!(!app.frame_mouse.is_empty());
+        assert!(!app.feed.frame_mouse.is_empty());
         boundary(&mut app);
-        assert!(app.frame_mouse.is_empty());
+        assert!(app.feed.frame_mouse.is_empty());
         app.feed_events(&[button(Button::MouseLeft, false)]);
         app.flush_frame_mouse();
         assert!(!app.input.mouse_left);
@@ -125,10 +125,10 @@ fn paused_at_target() -> (App, Box<dyn std::any::Any>) {
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_resume([640.0, 360.0], [640.0, 360.0], 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.toggle_pause();
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
     (app, device)
 }
 
@@ -137,7 +137,7 @@ fn resume_action_counts_once_in_the_hud_and_never_hits_the_circle_behind_it() {
     for (index, key) in [Button::Z, Button::X, Button::MouseLeft, Button::MouseRight].into_iter().enumerate() {
         let (mut app, _device) = paused_at_target();
         app.feed_events(&[button(key, true), moved()]);
-        assert!(!app.resume_wait && !app.paused);
+        assert!(!app.resume.waiting && !app.pause.paused);
         app.flush_frame_mouse();
         assert!(app.judge.result(0).is_none());
         assert!(app.key_overlay.down[index]);
@@ -146,7 +146,7 @@ fn resume_action_counts_once_in_the_hud_and_never_hits_the_circle_behind_it() {
         app.flush_frame_mouse();
         assert!(!app.key_overlay.down[index]);
         assert_eq!(app.key_overlay.count.iter().sum::<u32>(), 1);
-        assert!(app.resume_hud_button.is_none());
+        assert!(app.resume.hud_button.is_none());
         assert!(app.judge.result(0).is_none());
     }
 }
@@ -161,7 +161,7 @@ fn first_live_key_after_confirming_resume_uses_the_paused_clock_and_aim() {
     assert_eq!(app.key_overlay.count, [0, 1, 1, 0]);
     assert_eq!(app.input.cursor, [64.0, 32.0]);
     app.restart(false);
-    assert!(app.resume_hud_button.is_none());
+    assert!(app.resume.hud_button.is_none());
 }
 
 /// A play on a running clock without a sound device, with high precision mouse off and the raw thread's `queue`.
@@ -190,16 +190,16 @@ mod window_mouse {
             assert!(t0.elapsed().as_secs() < 10, "the silent clock does not run");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        app.sens.raw_thread_active = true;
-        app.feeder.reset();
+        app.feed.sens.raw_thread_active = true;
+        app.feed.feeder.reset();
         app.judge.reset();
         let update = app.map_time() - 50.0;
-        app.feeder.frame(app.judge.as_mut(), &app.input, update);
+        app.feed.feeder.frame(app.judge.as_mut(), &app.input, update);
         (app, device)
     }
 
     fn queue(app: &mut App, events: Vec<RawEvent>) {
-        app.raw = Some(RawInput::test_queue(events));
+        app.feed.raw = Some(RawInput::test_queue(events));
     }
 
     fn click(app: &mut App, button: MouseButton, down: bool) {
@@ -238,7 +238,7 @@ mod window_mouse {
         for (c, qpc) in c.iter().zip([down, key, up]) {
             near(c.0, app.stamp_time(qpc));
         }
-        assert!(app.sens.clicks.waiting.is_none());
+        assert!(app.feed.sens.clicks.waiting.is_none());
         assert_eq!(app.key_overlay.count.iter().sum::<u32>(), 2);
     }
 
@@ -250,11 +250,11 @@ mod window_mouse {
         click(&mut app, MouseButton::Right, true);
         queue(&mut app, vec![raw(Button::MouseRight, true, qpc_now()), raw(Button::Z, true, qpc_now())]);
         app.user_event();
-        assert!(app.input.z && app.sens.clicks.waiting.is_none(), "the late report is not waited for");
+        assert!(app.input.z && app.feed.sens.clicks.waiting.is_none(), "the late report is not waited for");
         click(&mut app, MouseButton::Right, false);
         queue(&mut app, vec![raw(Button::MouseRight, false, qpc_now())]);
         app.user_event();
-        assert!(app.sens.clicks.waiting.is_none() && !app.input.mouse_right);
+        assert!(app.feed.sens.clicks.waiting.is_none() && !app.input.mouse_right);
         let c = changes(&app);
         assert_eq!(c.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>(), [(false, true), (true, true), (true, false)]);
         near(c[0].0, now);
@@ -266,7 +266,7 @@ mod window_mouse {
         for thread in [true, false] {
             let (mut app, _device) = live(false);
             if thread { queue(&mut app, vec![]) }
-            app.sens.raw_thread_active = thread;
+            app.feed.sens.raw_thread_active = thread;
             let now = app.map_time();
             click(&mut app, MouseButton::Left, true);
             click(&mut app, MouseButton::Left, false);
@@ -284,15 +284,15 @@ mod window_mouse {
         app.user_event();
         assert!(!app.input.z);
         app.expire_window_click();
-        assert!(app.input.z && !app.input.mouse_left && app.sens.clicks.waiting.is_none());
+        assert!(app.input.z && !app.input.mouse_left && app.feed.sens.clicks.waiting.is_none());
         near(changes(&app)[0].0, app.stamp_time(key));
 
         // Not expected at all: outside the window, or with the mouse buttons off.
         let (mut app, _device) = live(false);
-        app.mouse_buttons = false;
+        app.feed.mouse_buttons = false;
         queue(&mut app, vec![raw(Button::MouseLeft, true, ago(5.0)), raw(Button::Z, true, ago(4.0))]);
         app.user_event();
-        assert!(app.input.z && app.sens.clicks.waiting.is_none());
+        assert!(app.input.z && app.feed.sens.clicks.waiting.is_none());
     }
 
     #[test]
@@ -321,9 +321,9 @@ mod window_mouse {
             let (mut app, _device) = live(false);
             queue(&mut app, vec![raw(Button::MouseLeft, true, ago(30.0)), raw(Button::Z, true, ago(20.0)), raw(Button::MouseLeft, false, ago(10.0))]);
             app.user_event();
-            assert!(app.sens.clicks.waiting.is_some());
+            assert!(app.feed.sens.clicks.waiting.is_some());
             boundary(&mut app);
-            assert!(app.sens.clicks.waiting.is_none() && app.raw.as_ref().unwrap().is_empty());
+            assert!(app.feed.sens.clicks.waiting.is_none() && app.feed.raw.as_ref().unwrap().is_empty());
             click(&mut app, MouseButton::Left, true);
             click(&mut app, MouseButton::Left, false);
             assert!(!app.input.mouse_left);
@@ -352,24 +352,24 @@ mod window_mouse {
         let (down, key) = (ago(30.0), ago(20.0));
         queue(&mut app, vec![raw(Button::MouseLeft, true, down), raw(Button::X, true, key)]);
         app.frame();
-        assert!(app.feeder.fed_to() <= app.stamp_time(down) + 2.0);
+        assert!(app.feed.feeder.fed_to() <= app.stamp_time(down) + 2.0);
         click(&mut app, MouseButton::Left, true);
         let c = changes(&app);
         near(c[0].0, app.stamp_time(down));
         near(c[1].0, app.stamp_time(key));
         app.frame();
-        near(app.feeder.fed_to(), app.map_time());
+        near(app.feed.feeder.fed_to(), app.map_time());
     }
 
     #[test]
     fn lazer_frame_timing_never_waits_and_takes_keys_before_window_clicks() {
         let (mut app, _device) = live(true);
-        let update = app.feeder.fed_to();
+        let update = app.feed.feeder.fed_to();
         queue(&mut app, vec![raw(Button::MouseRight, true, ago(30.0)), raw(Button::Z, true, ago(20.0))]);
         click(&mut app, MouseButton::Right, true);
         app.user_event();
         app.flush_frame_mouse();
-        assert!(app.sens.clicks.waiting.is_none());
+        assert!(app.feed.sens.clicks.waiting.is_none());
         assert_eq!(changes(&app), [(update, true, false), (update, true, true)]);
     }
 
@@ -379,7 +379,7 @@ mod window_mouse {
             let (mut app, _device) = live(lazer);
             crate::settings::update_live(|s| s.raw_input = true);
             app.sync_raw_mode();
-            let update = app.feeder.fed_to();
+            let update = app.feed.feeder.fed_to();
             let (down, key) = (ago(30.0), ago(20.0));
             queue(&mut app, vec![raw(Button::MouseRight, true, down), raw(Button::Z, true, key)]);
             click(&mut app, MouseButton::Right, true);

@@ -12,6 +12,12 @@ For a user-requested review of a large or risky change (unsafe or lock-free code
 
 At most two review rounds per change. The brief asks for at most 5 findings a player could hit in normal use, and leaves out sub-second timing races, hand-edited settings files, allocation counts and style. Fix verified findings myself when small. If round two still blocks, stop: cut the scope or ask the user, never a third round.
 
+## GitHub checks
+
+[checks.yml](../.github/workflows/checks.yml) runs Clippy, the tests and the doc tests on Windows, Linux and macOS for each push to main and each pull request. After pushing, look at the run and fix a red one in the same session.
+
+GitHub has no lazer reference data, so it leaves out the tests in [needs-reference-data.txt](../tools/ci/needs-reference-data.txt). A green run there never replaces `check-merge.sh`. When a new test reads `reference/` or `.assets`, add its name to that list. Never add a test because it fails. In unit tests read such files with `reference_file`, not `include_bytes!`, or a clean checkout stops compiling.
+
 ## Orchestrator: speed watch
 
 For playfield, HUD, renderer, fonts, audio or `osu-app` changes, use the merge check’s `bash tools/check/speed-budget.sh` result. When a measure misses its budget, or peak working set in play rises more than 5 % over the budget file's figure, start a Neon audit of the diff that caused it: `delegate_task`, `role: "review"`, provider `antigravity`, model `gemini-4-neon`, `thought_level: medium`, asked for the cause with file and line. Verify its claims by measuring before acting; a reading-only claim stays a LEAD. Raise a budget only with a number from a quiet-PC run and a line in the commit saying why.

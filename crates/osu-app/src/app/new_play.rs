@@ -258,84 +258,124 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         clock,
         judge,
         play,
-        osu_bytes: osu_bytes.into(),
+        map_info: MapInfo {
+            osu_bytes: osu_bytes.into(),
+            md5,
+            diff_name: difficulty,
+            set_id,
+            title,
+            skin: map_skin,
+            creator,
+        },
         mod_list,
         mods,
-        settings,
-        plan,
+        sound: PlaySounds {
+            settings,
+            plan,
+            player: sounds,
+            ahead: sounds_ahead,
+            beats,
+            buf: Vec::with_capacity(64),
+            blocked_buf: Vec::with_capacity(8),
+            fail: fail_sound,
+        },
         section,
         notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
         pending_import_notices: Vec::new(),
-        pitch_kept,
-        pitch_manual: false,
-        gate: MusicGate::new(music_complete, audio_first.max(0.0)),
-        music_load_started,
-        pending_music,
-        pick_at: kit.pick_at.take(),
-        first_frame_noted: false,
-        first_music_noted: false,
-        raw_dropped_base: raw.as_ref().map_or(0, RawInput::dropped),
+        music: PlayMusic {
+            pitch_kept,
+            pitch_manual: false,
+            gate: MusicGate::new(music_complete, audio_first.max(0.0)),
+            load_started: music_load_started,
+            pending: pending_music,
+            length_ms: music_ms,
+            fail_pitch_restore: None,
+        },
+        marks: StartMarks {
+            pick_at: kit.pick_at.take(),
+            first_frame_noted: false,
+            first_music_noted: false,
+        },
+        feed: InputFeed {
+            raw_dropped_base: raw.as_ref().map_or(0, RawInput::dropped),
+            mouse_buttons,
+            qpc: raw.as_ref().map_or_else(QpcBase::new, |r| *r.base()),
+            raw,
+            sens,
+            feeder: Feeder::new(),
+            frame_mouse,
+            events: Vec::with_capacity(DRAIN_BATCH),
+        },
         // lazer's HUD has no unstable rate read-out (the practice line is a stable-presentation extra; the U key shows it)
         show_ur: crate::settings::presentation() != crate::settings::Presentation::Lazer,
         fail_at: None,
-        mouse_buttons,
-        retry_hold: crate::play_keys::RetryHold::default(),
-        pause_hold: crate::play_keys::RetryHold::default(),
-        hold_mouse: None,
-        hold_confirm: None,
-        sounds,
-        sounds_ahead,
-        warmed_for: None,
-        beats,
-        sound_buf: Vec::with_capacity(64),
-        blocked_buf: Vec::with_capacity(8),
-        replay,
-        before_fast_forward: None,
-        replay_passes: Vec::with_capacity(64),
+        holds: HeldActions {
+            retry: crate::play_keys::RetryHold::default(),
+            pause: crate::play_keys::RetryHold::default(),
+            mouse: None,
+            confirm: None,
+        },
+        built: BuiltWith {
+            warmed_for: None,
+            skins: built_skins,
+            colours: built_colours,
+            hitsounds: built_hitsounds,
+        },
+        watch: ReplayWatch {
+            replay,
+            before_fast_forward: None,
+            passes: Vec::with_capacity(64),
+            menus: None,
+            ahead: None,
+            message: replay_message,
+            stats: replay_stats,
+        },
         checks: Default::default(),
         misses: Default::default(),
         debug: false,
         trail: Trail::new(),
-        offsets,
-        platform_offset_ms,
-        offset_changed: None,
-        md5,
+        timing: PlayOffsets {
+            offsets,
+            platform_ms: platform_offset_ms,
+            changed_at: None,
+            store: offset_store,
+        },
         key_overlay: crate::legacy::overlay::KeyOverlay::new(),
-        show_board: true,
-        board_scores: Arc::from(Vec::new()),
-        board_ver: 0,
-        offset_store,
-        alt: false,
-        ctrl: false,
-        shift: false,
-        replay_menus: None,
-        replay_ahead: None,
-        replay_message,
-        replay_stats,
-        music_ms,
+        board: Scoreboard {
+            show: true,
+            scores: Arc::from(Vec::new()),
+            version: 0,
+        },
+        modifiers: ModifierKeys {
+            alt: false,
+            ctrl: false,
+            shift: false,
+        },
         prewarm,
         skin_failed: false,
-        result_shown: false,
-        score_completed_at: None,
-        results_handoff: None,
-        outgoing_loader: None,
-        loader_unused: None,
-        practice_entry: crate::frame::PracticeEntry::new(first, lead_in),
-        diff_name: difficulty,
-        set_id,
-        scorable,
-        scorable_base: scorable,
-        start_rate: rate,
-        score_saved: false,
-        new_best: false,
-        title,
+        results: ResultsState {
+            shown: false,
+            completed_at: None,
+            handoff: None,
+            summary: None,
+            life: Vec::new(),
+            geki_katu: (0, 0),
+            played: String::new(),
+        },
+        entry: LoaderExit {
+            outgoing: None,
+            unused: None,
+            practice: crate::frame::PracticeEntry::new(first, lead_in),
+        },
+        score: ScoreState {
+            scorable,
+            scorable_base: scorable,
+            start_rate: rate,
+            saved: false,
+            new_best: false,
+        },
         assets: Assets::default(),
         legacy: None,
-        map_skin,
-        fail_sound,
-        built_skins,
-        built_colours,
-        built_hitsounds,
         lazer_hud: None,
         lazer_field: None,
         window: None,
@@ -343,17 +383,21 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         scene: Scene::new(),
         input: InputFrame::default(),
         rate,
-        paused: false,
-        last_pause_at: None,
-        focus_pause_pending: false,
+        pause: PauseState {
+            paused: false,
+            last_at: None,
+            focus_pending: false,
+        },
         lead_in,
         start: now,
-        last_frame: now,
-        next_frame: now,
-        pacing: Default::default(),
-        early_redraw: crate::motion_early_redraw::EarlyRedraw::default(),
-        occluded: false,
-        occluded_tick: now,
+        pace: FramePace {
+            last_frame: now,
+            next_frame: now,
+            input: Default::default(),
+            early_redraw: crate::motion_early_redraw::EarlyRedraw::default(),
+            occluded: false,
+            occluded_tick: now,
+        },
         // No clock reading yet. (Starting at 0.0 flagged every map whose lead-in is negative as a clock that
         // went backwards: the first frame reads, say, -785 ms.)
         stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },
@@ -364,33 +408,27 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         screen: PlayPhase::Play,
         ui: None,
         sel: None,
-        lazer_play: None,
-        overlays_ahead: None,
-        play_menu_events: Vec::new(),
+        overlays: PlayOverlays {
+            menus: None,
+            ahead: None,
+            events: Vec::new(),
+        },
         fail_started: None,
-        resume_wait: false,
-        resume_cursor: None,
-        resume_left_down_balance: 0,
-        resume_left_down_at: None,
-        fail_pitch_restore: None,
+        resume: ResumeState {
+            waiting: false,
+            cursor: None,
+            left_down_balance: 0,
+            left_down_at: None,
+            hud_button: None,
+        },
         pointer: [0.0, 0.0],
-        result: None,
-        result_life: Vec::new(),
-        result_gk: (0, 0),
-        result_played: String::new(),
-        creator,
-        background_bytes: background,
-        background_rx: None,
-        background_slot: None,
-        background: None,
+        backdrop: Backdrop {
+            bytes: background,
+            decoding: None,
+            slot: None,
+            image: None,
+        },
         over: false,
-        qpc: raw.as_ref().map_or_else(QpcBase::new, |r| *r.base()),
-        raw,
-        sens,
-        feeder: Feeder::new(),
-        frame_mouse,
-        resume_hud_button: None,
-        events: Vec::with_capacity(DRAIN_BATCH),
     };
     Ok(Box::new(app))
 }
@@ -424,15 +462,15 @@ fn live_input(args: &Args, kit: &mut Kit, proxy: &EventLoopProxy<()>) -> Option<
 impl App {
     /// F6 can turn a file replay into a live play without running new_play again.
     pub(crate) fn resume_live_input(&mut self, kit: &mut Kit, proxy: &EventLoopProxy<()>) {
-        if self.raw.is_none() && !self.args.no_raw_input {
-            self.raw = live_input(&self.args, kit, proxy);
-            if let Some(raw) = &self.raw {
-                self.qpc = *raw.base();
-                self.raw_dropped_base = raw.dropped();
+        if self.feed.raw.is_none() && !self.args.no_raw_input {
+            self.feed.raw = live_input(&self.args, kit, proxy);
+            if let Some(raw) = &self.feed.raw {
+                self.feed.qpc = *raw.base();
+                self.feed.raw_dropped_base = raw.dropped();
                 if let Some(id) = self.window.as_deref().and_then(rawinput::window_id) { raw.set_window(id); }
             }
-            self.sens.raw_thread_active = self.raw.is_some();
-            self.sens.os.relative_motion = cfg!(not(windows));
+            self.feed.sens.raw_thread_active = self.feed.raw.is_some();
+            self.feed.sens.os.relative_motion = cfg!(not(windows));
         }
         self.sync_raw_mode();
     }
@@ -470,11 +508,11 @@ fn load_sounds(audio: &AudioEngine, plan: &Arc<SoundPlan>, cache: &mut crate::se
 impl App {
     /// Puts the hit sounds decoded behind the loader into the engine, once they are decoded (`wait`: waits for them).
     pub(crate) fn install_sounds(&mut self, kit: &mut Kit, wait: bool) {
-        let Some(thread) = self.sounds_ahead.take_if(|t| wait || t.is_finished()) else { return };
-        let Some(plan) = &self.plan else { return };
+        let Some(thread) = self.sound.ahead.take_if(|t| wait || t.is_finished()) else { return };
+        let Some(plan) = &self.sound.plan else { return };
         match load_sounds(&self.audio, plan, &mut kit.samples, self.args.skin.as_deref(), thread.join()) {
             Ok((player, notice)) => {
-                self.sounds = Some(player);
+                self.sound.player = Some(player);
                 self.notice = self.notice.take().or_else(|| notice.map(|t| (t.into(), Instant::now())));
             }
             Err(e) => crate::diag_warn!("osu-app: the hit sounds: {e}"),
@@ -485,16 +523,16 @@ impl App {
 #[cfg(all(test, windows))]
 impl App {
     pub(crate) fn built_with_skins(&self, on: bool) -> bool {
-        self.built_skins == on
+        self.built.skins == on
     }
 
     /// What a prepared play was made of, for comparing two ways of making it.
     pub(crate) fn prepared(&self) -> String {
-        let music = self.pending_music.as_ref().map(|m| (m.audio_first, m.rate, m.mode, m.music.is_complete()));
+        let music = self.music.pending.as_ref().map(|m| (m.audio_first, m.rate, m.mode, m.music.is_complete()));
         format!(
             "{} [{}] {} {:?} {} objects {:?} rate {} offsets {:?} music {} {music:?} sounds {} replay {} scorable {} intro skip {} start {}",
-            self.title, self.diff_name, self.md5, self.mods, self.pf.map.objects.len(), self.pf.map.difficulty, self.rate, self.offsets, self.music_ms,
-            self.plan.is_some(), self.replay.is_some(), self.scorable, self.args.quick_restart, self.lead_in
+            self.map_info.title, self.map_info.diff_name, self.map_info.md5, self.mods, self.pf.map.objects.len(), self.pf.map.difficulty, self.rate, self.timing.offsets, self.music.length_ms,
+            self.sound.plan.is_some(), self.watch.replay.is_some(), self.score.scorable, self.args.quick_restart, self.lead_in
         )
     }
 }

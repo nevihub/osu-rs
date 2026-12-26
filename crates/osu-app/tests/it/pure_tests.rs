@@ -12,7 +12,7 @@ const MAP: &[u8] = b"osu file format v14\n\n[General]\nMode:0\n\n[Events]\n2,210
 #[test]
 fn ctrl_j_opens_no_consistency_panel() {
     let (mut app, _dev) = test_app_with_map(MAP);
-    app.ctrl = true;
+    app.modifiers.ctrl = true;
     {
         let _pure = TestPure::start();
         assert!(!app.consistency_key(KeyCode::KeyJ, false));
@@ -24,21 +24,21 @@ fn ctrl_j_opens_no_consistency_panel() {
 fn replay_mistake_keys_do_nothing() {
     use osu_judge::{HitResult, Judgement, JudgementScore};
     let (mut app, _dev) = test_app_with_map(MAP);
-    app.practice_entry.holding = false;
-    app.replay = Some(Replay::from_frames(&app.pf.map, &[]));
+    app.entry.practice.holding = false;
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[]));
     let miss = Judgement {
         index: 1, nested: None, nested_index: None, time: 20_000.0, end_time: 20_000.0, time_offset: 0.0,
         result: HitResult::Miss, max_result: HitResult::Great, total_score: 0, combo: 0, health_before: 0.0,
         health_change: 0.0, health: 0.0, gameplay_rate: 1.0, position: None, score: JudgementScore::default(),
     };
     let analysis = crate::replay_analysis::ReplayAnalysis::from_judgements(&app.pf.map, vec![miss]);
-    app.replay_stats = crate::replay_stats::ReplayStatsHolder::from_analysis(analysis);
+    app.watch.stats = crate::replay_stats::ReplayStatsHolder::from_analysis(analysis);
     let pure = TestPure::start();
     for (from, key) in [(0.0, KeyCode::F9), (25_000.0, KeyCode::F8), (20_000.0, KeyCode::F6)] {
         app.seek_to(from);
         app.key(key, true, false);
         assert!((app.map_time() - from).abs() < 100.0, "{key:?} moved to {}", app.map_time());
-        assert!(app.replay.is_some() && app.section.range().is_none(), "{key:?} left the replay");
+        assert!(app.watch.replay.is_some() && app.section.range().is_none(), "{key:?} left the replay");
     }
     drop(pure);
     app.seek_to(0.0);
@@ -109,16 +109,16 @@ fn every_limit_matches_the_frame_sync_oracle() {
 #[test]
 fn the_offset_keys_lock_ten_seconds_in_except_in_breaks_and_replays() {
     let (mut app, _dev) = test_app_with_map(MAP);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     let keys = crate::keys::active();
     let (up, down) = (keys.increase_offset, keys.decrease_offset);
     let changes = |app: &mut App, at: f64| {
         app.seek_to(at);
-        let before = app.offsets.beatmap_ms;
+        let before = app.timing.offsets.beatmap_ms;
         app.key(up, true, false);
-        let raised = app.offsets.beatmap_ms - before;
+        let raised = app.timing.offsets.beatmap_ms - before;
         app.key(down, true, false);
-        assert_eq!(app.offsets.beatmap_ms, before);
+        assert_eq!(app.timing.offsets.beatmap_ms, before);
         raised != 0.0
     };
     assert!(changes(&mut app, 15_000.0), "the extended edition always allows it");
@@ -127,10 +127,10 @@ fn the_offset_keys_lock_ten_seconds_in_except_in_breaks_and_replays() {
     assert!(!changes(&mut app, 15_000.0), "after them");
     assert!(changes(&mut app, 25_000.0), "a break");
     app.seek_to(5000.0);
-    app.paused = true;
+    app.pause.paused = true;
     assert!(!app.critical_settings_allowed(), "paused");
-    app.paused = false;
-    app.replay = Some(Replay::from_frames(&app.pf.map, &[]));
+    app.pause.paused = false;
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[]));
     assert!(changes(&mut app, 15_000.0), "a replay");
 }
 

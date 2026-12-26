@@ -1494,15 +1494,15 @@ mod tests {
     /// A score with no mods keeps the stored rating; one with mods is rated for them (DT is harder than the nomod rating).
     #[test]
     fn expanded_panel_stars_follow_the_scores_mods() {
-        const OSU: &[u8] = include_bytes!("../../../reference/maps/long_hard.osu");
+        let osu = crate::reference_file("maps/long_hard.osu");
         let mut rec = crate::scores::tests::sample("map", 900_000, 1, true);
         rec.mods.clear();
         rec.rate = 1.0;
-        let nomod = osu_pp::stars(OSU, &osu_pp::Mods::NOMOD).unwrap();
-        assert_eq!(stars_with_mods(&rec, Some(OSU), 123.0), nomod, "the current ruleset overrides a stale library rating");
+        let nomod = osu_pp::stars(osu, &osu_pp::Mods::NOMOD).unwrap();
+        assert_eq!(stars_with_mods(&rec, Some(osu), 123.0), nomod, "the current ruleset overrides a stale library rating");
         rec.mods = vec!["DT".into()];
         rec.rate = 1.5;
-        let dt = stars_with_mods(&rec, Some(OSU), nomod);
+        let dt = stars_with_mods(&rec, Some(osu), nomod);
         assert!(dt > nomod * 1.2, "DT {dt} vs nomod {nomod}");
         assert_eq!(stars_with_mods(&rec, None, 4.5), 4.5, "an unreadable map falls back to the stored rating");
     }

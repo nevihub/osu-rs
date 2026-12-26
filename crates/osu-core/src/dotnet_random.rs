@@ -77,4 +77,9 @@ impl DotNetRandom {
     pub fn next_double(&mut self) -> f64 {
         self.internal_sample() as f64 * (1.0 / MBIG as f64)
     }
+
+    /// `Random.Next(maxValue)`.
+    pub fn next_int(&mut self, max: i32) -> i32 {
+        (self.next_double() * max as f64) as i32
+    }
 }

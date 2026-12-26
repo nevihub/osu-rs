@@ -6,12 +6,12 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     // cannot land between the import below and `watch_score`'s read (that race left `results_md5` empty).
     let _lock = crate::scores::test_lock();
     let dir = tempfile::tempdir().unwrap();
-    let map = include_bytes!("../../../../reference/maps/long_hard.osu");
+    let map = crate::reference_file("maps/long_hard.osu");
     let mut edited_map = map.to_vec();
     edited_map.extend_from_slice(b"\n// edited\n");
     let md5 = osu_core::golden::md5_hex(map);
     let edited_md5 = osu_core::golden::md5_hex(&edited_map);
-    for (hash, bytes) in [("aa", map.as_slice()), ("bb", edited_map.as_slice())] {
+    for (hash, bytes) in [("aa", map), ("bb", edited_map.as_slice())] {
         let folder = dir.path().join(&hash[..1]).join(hash);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(hash), bytes).unwrap();
@@ -210,7 +210,7 @@ pub(super) struct Fixture {
 
 fn track_library(audio: &str, length_ms: f64) -> (tempfile::TempDir, Arc<Library>, String) {
     let dir = tempfile::tempdir().unwrap();
-    let map = include_bytes!("../../../../reference/maps/long_hard.osu");
+    let map = crate::reference_file("maps/long_hard.osu");
     let md5 = osu_core::golden::md5_hex(map);
     let folder = dir.path().join("a").join("aa");
     std::fs::create_dir_all(&folder).unwrap();
@@ -273,7 +273,7 @@ fn the_intro_keeps_its_own_track_until_the_first_visible_frame() {
     let osz = dir.path().join("theme.osz");
     let mut z = zip::ZipWriter::new(std::fs::File::create(&osz).unwrap());
     z.start_file("theme.osu", zip::write::SimpleFileOptions::default()).unwrap();
-    std::io::Write::write_all(&mut z, include_bytes!("../../../../reference/maps/linear.osu")).unwrap();
+    std::io::Write::write_all(&mut z, crate::reference_file("maps/linear.osu")).unwrap();
     z.finish().unwrap();
     let theme = lib.themed_from_osz(IntroKind::Triangles.beatmap_hash(), &osz, &dir.path().join("theme")).unwrap();
     let (_empty_dir, empty) = present_library(&[]);
@@ -386,7 +386,7 @@ pub(super) fn play_ends(menu: &mut MenuApp, fx: &Fixture, end: crate::app::PlayE
     let built = menu.screens.play_ended(crate::screen_flow::PlayEnded { end, results, failure: None }).unwrap();
     if let Build::Results(l) = &built {
         let rec = crate::scores::records_for(&fx.md5).remove(0);
-        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record: rec, map_bytes: Some(include_bytes!("../../../../reference/maps/long_hard.osu").to_vec().into()), hits: Vec::new(), events: Vec::new(), od: 5.0, auto: launch.auto };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record: rec, map_bytes: Some(crate::reference_file("maps/long_hard.osu").to_vec().into()), hits: Vec::new(), events: Vec::new(), od: 5.0, auto: launch.auto };
         assert!(menu.show_results(handoff, l.clone()));
     }
     built
@@ -1182,7 +1182,7 @@ fn a_click_on_a_lazer_results_miss_uses_the_active_difficulty_and_returns_to_liv
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     let launch = start_play(&mut menu, &fx, false);
     assert!(matches!(play_ends(&mut menu, &fx, crate::app::PlayEnd::Results, &launch), Build::Results(_)));
-    let bytes = include_bytes!("../../../../reference/maps/catmull.osu");
+    let bytes = crate::reference_file("maps/catmull.osu");
     let map = Arc::new(osu_core::load_playable(bytes, &osu_core::Mods::none()).unwrap());
     let outcome = osu_judge::run_replay(map.clone(), &[]);
     menu.result_misses.1 = crate::miss_picker::MissPicker::from_judgements(&map, &outcome.judgements);

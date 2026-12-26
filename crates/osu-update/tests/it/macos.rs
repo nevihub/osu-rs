@@ -7,6 +7,12 @@ use std::{fs, process::Command};
 
 const EXE: &str = "Contents/MacOS/osu-rs";
 
+fn run(command: &mut Command) {
+    assert!(command.status().unwrap().success(), "{command:?}");
+}
+
+/// Builds with the real packager, then gives the bundle the practice edition's identity. The packager ships Pure, which has its own
+/// names and no updates; the updater only accepts the practice edition.
 fn package(dir: &Path, version: &str) -> (PathBuf, PathBuf) {
     let out = dir.join(version);
     let archive = dir.join(format!("{version}.zip"));
@@ -18,11 +24,19 @@ fn package(dir: &Path, version: &str) -> (PathBuf, PathBuf) {
         .arg("-I")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/make-pack.py"))
         .arg(&out)
-        .arg("--exe").arg(binary).args(["--version", version, "--zip"])
-        .arg(&archive)
+        .arg("--exe").arg(binary).args(["--version", version])
         .status().unwrap();
     assert!(status.success());
-    (out.join("osu-rs.app"), archive)
+    let app = out.join("osu-rs.app");
+    fs::rename(out.join("osu-pure.app"), &app).unwrap();
+    fs::rename(app.join("Contents/MacOS/osu-pure"), app.join(EXE)).unwrap();
+    for set in ["Set :CFBundleExecutable osu-rs", "Set :CFBundleIdentifier org.nevihub.osu-rs"] {
+        run(Command::new("/usr/libexec/PlistBuddy").args(["-c", set]).arg(app.join("Contents/Info.plist")));
+    }
+    run(Command::new("/usr/bin/codesign").args(["--force", "-s", "-"]).arg(&app));
+    // -D: files only, as the packager writes them
+    run(Command::new("/usr/bin/zip").current_dir(&out).arg("-qrD").arg(&archive).arg("osu-rs.app"));
+    (app, archive)
 }
 
 #[test]

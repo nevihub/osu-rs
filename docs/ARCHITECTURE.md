@@ -45,11 +45,13 @@ osu-ui is a small copy of the parts of osu-framework the osu!standard screens ne
 ## One frame of gameplay
 
 1. **Input.** A Raw Input thread ([rawinput.rs](../crates/osu-app/src/rawinput.rs)) stamps each key and mouse button with the time it happened (QPC) and queues it. Other input comes through winit.
-2. **Map time.** `App::frame` in [app.rs](../crates/osu-app/src/app.rs) reads the audio clock and applies offsets and rate. Each queued press gets the map time of the moment it happened, not of the frame.
+2. **Map time.** `App::frame_at` in [frame_loop.rs](../crates/osu-app/src/app/frame_loop.rs) reads the audio clock and applies offsets and rate. Each queued press gets the map time of the moment it happened, not of the frame.
 3. **Judging.** The `Feeder` in [timed.rs](../crates/osu-app/src/timed.rs) hands presses to `PlayMode` ([play.rs](../crates/osu-app/src/play.rs)) in time order. `PlayMode` calls `Judge::update_stepped` in [judge.rs](../crates/osu-judge/src/judge.rs), which runs lazer's frame-stable passes and its hit policy. This is the only place results are decided.
 4. **Drawables.** [lazer_field.rs](../crates/osu-app/src/lazer_field.rs) passes the judgements to the osu-lazer `Playfield`, which applies them to the drawables and updates the tree. [lazer_hud.rs](../crates/osu-app/src/lazer_hud.rs) does the same for the HUD.
 5. **Scene.** `compose` in [frame.rs](../crates/osu-app/src/frame.rs) clears the `Scene` and adds the background, playfield, HUD and cursor. Overlays (pause, results, settings) are added after it.
 6. **Present.** `Renderer::render_to` in [renderer.rs](../crates/osu-render/src/renderer.rs) draws the scene and presents, on the same thread that built the frame.
+
+A running play is the `App` struct in [app.rs](../crates/osu-app/src/app.rs). Its state is grouped by job in [app/state.rs](../crates/osu-app/src/app/state.rs) (`music`, `sound`, `feed`, `pace`, `results`, ...), so a new field goes in the group it belongs to. Its code is in one file per job in [app/](../crates/osu-app/src/app): `new_play` and `attach` start it, `frame_loop` runs it, `window_events`, `sensitivity` and `keys_overlays` take input, `play_control` seeks and restarts, `outcome` ends it. `kit` holds what the plays of one run share.
 
 ## Things that look duplicated
 

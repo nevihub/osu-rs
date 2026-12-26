@@ -334,15 +334,17 @@ mod tests {
     use crate::scores::tests::sample;
     use std::time::{Duration, Instant};
 
-    const OSU: &[u8] = include_bytes!("../../../../reference/maps/long_hard.osu");
+    fn osu() -> &'static [u8] {
+        crate::reference_file("maps/long_hard.osu")
+    }
 
     #[test]
     fn repeated_scores_share_only_the_same_revision_mods_and_rate() {
-        let mut map = MapSnapshot::new(Some(Arc::from(OSU)));
-        let mut row = sample(&osu_core::golden::md5_hex(OSU), 800_000, 1, true);
+        let mut map = MapSnapshot::new(Some(Arc::from(osu())));
+        let mut row = sample(&osu_core::golden::md5_hex(osu()), 800_000, 1, true);
         row.mods.clear();
         row.rate = 1.0;
-        let expected = osu_pp::stars(OSU, &osu_pp::Mods::NOMOD).unwrap();
+        let expected = osu_pp::stars(osu(), &osu_pp::Mods::NOMOD).unwrap();
         for date in 1..=20 {
             row.date_ms = date;
             row.score += 1;
@@ -352,7 +354,7 @@ mod tests {
         row.rate = 1.25;
         assert_ne!(map.stars_for(&row, 0.0), expected);
         row.mods.push("HR".into());
-        assert_eq!(map.stars_for(&row, 0.0), lazer_flow::stars_with_mods(&row, Some(OSU), 0.0));
+        assert_eq!(map.stars_for(&row, 0.0), lazer_flow::stars_with_mods(&row, Some(osu()), 0.0));
         assert_eq!(map.ratings.len(), 3);
         row.md5 = "a different revision".into();
         assert_eq!(map.stars_for(&row, 4.0), 4.0);
@@ -417,7 +419,7 @@ mod tests {
     fn played_breakdown_uses_the_original_map_after_its_file_changes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.osu");
-        std::fs::write(&path, OSU).unwrap();
+        std::fs::write(&path, osu()).unwrap();
         let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
         let record = sample(&osu_core::golden::md5_hex(&bytes), 900_000, 1, true);
         let handoff = ResultsHandoff { misses: Default::default(), recording: None, record, map_bytes: Some(bytes), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
@@ -448,24 +450,24 @@ mod tests {
         ht.settings.insert("speed_change".into(), serde_json::json!(1e-12));
         let snapshot = ReplaySnapshot { path: PathBuf::from("test-autopilot.osr"), bytes: Ok(replay.encode().unwrap()) };
 
-        let events = hit_events(&record, 8.0, Some(OSU), Some(&snapshot));
+        let events = hit_events(&record, 8.0, Some(osu()), Some(&snapshot));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].result, osu_judge::HitResult::Ok);
         assert_eq!(events[0].gameplay_rate, 0.5);
-        assert!(crate::replays::hit_events_of(&replay, OSU).unwrap().is_empty());
+        assert!(crate::replays::hit_events_of(&replay, osu()).unwrap().is_empty());
 
         record.hit_results.clear();
-        assert!(hit_events(&record, 8.0, Some(OSU), Some(&snapshot)).is_empty());
+        assert!(hit_events(&record, 8.0, Some(osu()), Some(&snapshot)).is_empty());
         record.hit_errors.clear();
-        assert!(hit_events(&record, 8.0, Some(OSU), Some(&snapshot)).is_empty());
+        assert!(hit_events(&record, 8.0, Some(osu()), Some(&snapshot)).is_empty());
     }
 
     #[test]
     fn twenty_saved_replay_comparisons_timings() {
         let dir = tempfile::tempdir().unwrap();
-        let map = osu_core::load_playable(OSU, &osu_core::Mods::default()).unwrap();
+        let map = osu_core::load_playable(osu(), &osu_core::Mods::default()).unwrap();
         let frames = crate::autoplay::perfect_frames(&map);
-        let md5 = osu_core::golden::md5_hex(OSU);
+        let md5 = osu_core::golden::md5_hex(osu());
         let beatmap = BeatmapDisplay::default();
         let od = f64::from(map.difficulty.od);
         let mut records = Vec::new();
@@ -479,23 +481,23 @@ mod tests {
             records.push((record, file));
         }
         let (record, replay) = records.remove(0);
-        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record, map_bytes: Some(Arc::from(osu())), hits: Vec::new(), events: Vec::new(), od, auto: false };
 
         let started = Instant::now();
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
-        let events = hit_events(&handoff.record, od, Some(OSU), Some(&ReplaySnapshot::read(replay.clone())));
+        let events = hit_events(&handoff.record, od, Some(osu()), Some(&ReplaySnapshot::read(replay.clone())));
         let baseline = played_score(&handoff, &beatmap, &snapshot, false, Some(events.clone()), false, &mut None);
         let expected: Vec<_> = records.iter().enumerate().map(|(i, (record, file))| {
-            let events = crate::replays::read(file).and_then(|osr| crate::replays::hit_events_of(&osr, OSU)).unwrap();
+            let events = crate::replays::read(file).and_then(|osr| crate::replays::hit_events_of(&osr, osu())).unwrap();
             let mut score = lazer_flow::results_score_in_mode(record, events.iter().map(Into::into).collect(), &beatmap, false, false, false);
             if i < 4 {
-                add_breakdown(&mut score, record, Some(OSU));
+                add_breakdown(&mut score, record, Some(osu()));
             }
             score
         }).collect();
         let before = started.elapsed();
         let live_handoff = ResultsHandoff {
-            events: crate::replays::read(&replay).and_then(|osr| crate::replays::hit_events_of(&osr, OSU)).unwrap(),
+            events: crate::replays::read(&replay).and_then(|osr| crate::replays::hit_events_of(&osr, osu())).unwrap(),
             ..handoff.clone()
         };
         let started = Instant::now();
@@ -541,31 +543,31 @@ mod tests {
     /// calculation itself is unchanged, only its thread).
     #[test]
     fn played_stars_are_calculated_in_the_background() {
-        let md5 = osu_core::golden::md5_hex(OSU);
+        let md5 = osu_core::golden::md5_hex(osu());
         let mut record = sample(&md5, 900_000, 1, true);
         record.mods = vec!["DT".into()];
         record.rate = 1.5;
         record.hit_errors.clear();
         record.hit_results.clear();
         let beatmap = BeatmapDisplay { stars: 4.0, ..BeatmapDisplay::default() };
-        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record: record.clone(), map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), recording: None, record: record.clone(), map_bytes: Some(Arc::from(osu())), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
         let t = Instant::now();
         let played = played_score(&handoff, &beatmap, &snapshot, false, None, false, &mut None);
         let open_ms = t.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(played.beatmap.stars, 4.0, "the stored rating shows until the background answer arrives");
         let t = Instant::now();
-        let rx = spawn_played_stars(record.clone(), Arc::from(OSU), 4.0).expect("the background calculation starts");
+        let rx = spawn_played_stars(record.clone(), Arc::from(osu()), 4.0).expect("the background calculation starts");
         let arrived = rx.recv_timeout(Duration::from_secs(30)).expect("the background answer arrives");
         let bg_ms = t.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(arrived, lazer_flow::stars_with_mods(&record, Some(OSU), 4.0), "the same value as the synchronous calculation");
+        assert_eq!(arrived, lazer_flow::stars_with_mods(&record, Some(osu()), 4.0), "the same value as the synchronous calculation");
         assert!(arrived > 4.0, "DT is harder than the stored rating: {arrived}");
         println!("results open (DT play): played_score {open_ms:.2} ms on this thread, modded stars {arrived:.4} after {bg_ms:.2} ms in the background");
         // NoMod can have an old library rating too.
         let mut nomod = record;
         nomod.mods.clear();
         nomod.rate = 1.0;
-        let rx = spawn_played_stars(nomod, Arc::from(OSU), 4.0).unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), osu_pp::stars(OSU, &osu_pp::Mods::NOMOD).unwrap());
+        let rx = spawn_played_stars(nomod, Arc::from(osu()), 4.0).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), osu_pp::stars(osu(), &osu_pp::Mods::NOMOD).unwrap());
     }
 }

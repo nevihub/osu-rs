@@ -25,7 +25,7 @@ fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     settings::set_file_for_tests(dir.path().join("settings.json"));
     let files = dir.path().join("files");
-    let audio_file = include_bytes!("../../../../reference/maps/audio-samples/sample.mp3").as_slice();
+    let audio_file = crate::reference_file("maps/audio-samples/sample.mp3");
     let write = |hash: &str, bytes: &[u8]| {
         let folder = files.join(&hash[..1]).join(&hash[..2]);
         std::fs::create_dir_all(&folder).unwrap();
@@ -33,8 +33,8 @@ fn rig() -> Rig {
     };
     write(&"a".repeat(64), audio_file);
     let maps: [(&str, Option<&[u8]>); 4] = [
-        ("linear", Some(include_bytes!("../../../../reference/maps/linear.osu"))),
-        ("long_hard", Some(include_bytes!("../../../../reference/maps/long_hard.osu"))),
+        ("linear", Some(crate::reference_file("maps/linear.osu"))),
+        ("long_hard", Some(crate::reference_file("maps/long_hard.osu"))),
         ("corrupt", Some(b" \r\n\r\n")),
         ("missing", None),
     ];

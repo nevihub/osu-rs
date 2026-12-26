@@ -6,7 +6,9 @@ use crate::legacy::beatmap::MapSkin;
 use crate::settings::Presentation;
 use crate::sounds::make_plan;
 
-const MAP: &[u8] = include_bytes!("../../../../reference/maps/stacks.osu");
+fn map_file() -> &'static [u8] {
+    crate::reference_file("maps/stacks.osu")
+}
 const WHOLE: usize = 100_000;
 
 fn asset(dir: &str) -> String {
@@ -29,10 +31,10 @@ fn look(presentation: Presentation) {
 
 /// A play from the menu, as the loader holds it.
 fn app(skin: &str) -> App {
-    let (mut app, _) = resume_tests::test_app_with_map(MAP);
+    let (mut app, _) = resume_tests::test_app_with_map(map_file());
     app.args.skin = Some(skin.to_string());
     app.from_menu = true;
-    app.pending_music = Some(PendingMusic { music: AudioEngine::decode_virtual_music(60_000.0, 0.0, None), audio_first: app.lead_in, rate: 1.0, mode: SpeedMode::PreservePitch, switch_exclusive: false });
+    app.music.pending = Some(PendingMusic { music: AudioEngine::decode_virtual_music(60_000.0, 0.0, None), audio_first: app.lead_in, rate: 1.0, mode: SpeedMode::PreservePitch, switch_exclusive: false });
     app
 }
 
@@ -62,7 +64,7 @@ fn load(app: &mut App, kit: &mut Kit, r: &mut Renderer, frames: usize) -> usize 
     let lazer = crate::settings::presentation() == Presentation::Lazer;
     let mut steps = Vec::new();
     for frame in 0..frames {
-        if if lazer { kit.skin_ahead.is_none() && app.warmed_for.is_some() } else { kit.skin_read() } {
+        if if lazer { kit.skin_ahead.is_none() && app.built.warmed_for.is_some() } else { kit.skin_read() } {
             steps.sort_by(f64::total_cmp);
             println!("{frame} loader frames, the longest {:.1?} ms", &steps[steps.len().saturating_sub(4)..]);
             return frame;
@@ -85,7 +87,7 @@ fn play(app: &mut App, kit: &mut Kit, r: Renderer) -> Vec<u8> {
     app.attach(None, r, kit).expect("attaches");
     let attached = started.elapsed();
     // the background is decoded on a thread of its own: every way of loading is compared with it in place
-    while app.background_rx.is_some() {
+    while app.backdrop.decoding.is_some() {
         assert!(started.elapsed() < Duration::from_secs(60), "the background never arrives");
         let mut r = app.renderer.take().unwrap();
         app.upload_background(&mut r);
@@ -246,14 +248,14 @@ fn a_second_play_with_the_same_file_skin_is_built_behind_the_loader() {
     for round in 0..3 {
         let mut app = app(&skin);
         load(&mut app, &mut kit, &mut r, WHOLE);
-        assert_eq!(app.warmed_for.as_ref().map(|w| w.1), Some(r.size()), "play {round}: built, not given up");
+        assert_eq!(app.built.warmed_for.as_ref().map(|w| w.1), Some(r.size()), "play {round}: built, not given up");
         assert!(kit.lazer_hud.as_ref().is_some_and(|h| h.is_built() && h.skin() == osu_lazer::hud::HudSkin::Legacy), "play {round}: the skin's HUD");
         assert!(kit.lazer_field.as_ref().is_some_and(|f| f.is_built()), "play {round}: the skin's playfield");
         app.attach(None, r, &mut kit).unwrap();
         assert!(app.lazer_hud.as_ref().is_some_and(|h| h.is_built()) && app.lazer_field.as_ref().is_some_and(|f| f.is_built()), "play {round}: used as built");
         assert!(kit.skin_opened.is_none(), "play {round}: the opened skin goes with the attach");
-        assert!(app.overlays_ahead.is_some() && app.lazer_play.is_none(), "play {round}: the pause and fail overlays wait");
-        assert!(app.lazer_overlays() && app.lazer_play.is_some() && app.overlays_ahead.is_none(), "play {round}: and are the ones shown");
+        assert!(app.overlays.ahead.is_some() && app.overlays.menus.is_none(), "play {round}: the pause and fail overlays wait");
+        assert!(app.lazer_overlays() && app.overlays.menus.is_some() && app.overlays.ahead.is_none(), "play {round}: and are the ones shown");
         // (what `detach` does, which needs a window)
         osu_render::restore_font_pages();
         r = app.renderer.take().unwrap();
@@ -278,7 +280,7 @@ fn a_play_that_wants_something_else_loads_its_own() {
     look(Presentation::Lazer);
     let (a, b) = (asset("lazer-classic"), asset("test-skins/old-spinner"));
     let circle = std::fs::read(std::path::Path::new(&a).join("hitcircle@2x.png")).or_else(|_| std::fs::read(std::path::Path::new(&a).join("hitcircle.png"))).unwrap();
-    let map_skin = Arc::new(MapSkin::read(MAP, &["hitcircle.png".to_string()], &|_| Some(circle.clone()), true, true).unwrap());
+    let map_skin = Arc::new(MapSkin::read(map_file(), &["hitcircle.png".to_string()], &|_| Some(circle.clone()), true, true).unwrap());
     let attach = |loaded: App, wanted: &mut App, frames: usize, change: &dyn Fn()| {
         let mut r = renderer();
         let mut kit = kit(&mut r);
@@ -295,13 +297,13 @@ fn a_play_that_wants_something_else_loads_its_own() {
     for frames in [0, 3, WHOLE] {
         assert_eq!(attach(app(&a), &mut app(&b), frames, &|| {}), plain, "another skin, {frames} frames");
         let mut with_map = app(&b);
-        with_map.map_skin = Some(Arc::clone(&map_skin));
+        with_map.map_info.skin = Some(Arc::clone(&map_skin));
         assert_eq!(attach(with_map, &mut app(&b), frames, &|| {}), plain, "the map's skin turned off, {frames} frames");
         // the same skin for another play (other mods, speed or difficulty): the pictures serve it, the built HUD and playfield do not
         assert_eq!(attach(app(&b), &mut app(&b), frames, &|| {}), plain, "another play, {frames} frames");
     }
     let mut with_map = app(&b);
-    with_map.map_skin = Some(map_skin);
+    with_map.map_info.skin = Some(map_skin);
     let on = attach(app(&b), &mut with_map, WHOLE, &|| {});
     assert_ne!(on.0, plain.0, "the map's skin turned on is another chain");
     let stable = attach(app(&b), &mut app(&b), WHOLE, &|| look(Presentation::Stable));
@@ -313,7 +315,7 @@ fn a_play_that_wants_something_else_loads_its_own() {
 /// decoded twice.
 #[test]
 fn hit_sounds_decoded_ahead_load_the_same() {
-    let osu = include_bytes!("../../../../reference/maps/stacks.osu");
+    let osu = crate::reference_file("maps/stacks.osu");
     let map = osu_core::load_playable(osu, &Mods::none()).unwrap();
     let plan = Arc::new(make_plan(&map, Some(&asset("test-skins/sound-lookup")), &AudioSettings::default(), osu, None, false).unwrap());
     let run = |ahead: bool| {
@@ -357,7 +359,7 @@ fn the_background_is_ready_before_the_play_and_goes_with_it() {
     let behind = |kit: &mut Kit, r: &mut Renderer| {
         let mut app = app("argon");
         load(&mut app, kit, r, WHOLE);
-        while app.background_rx.is_some() { app.warm_first_frame(kit, r) }
+        while app.backdrop.decoding.is_some() { app.warm_first_frame(kit, r) }
         let now = held(r);
         assert!(app.pf.background.is_some() && now.pictures > none.pictures && now.frame_buffers > none.frame_buffers);
         app
@@ -411,7 +413,7 @@ fn the_loader_waits_for_the_background_and_not_for_a_broken_one() {
     for (sent, shown) in [(Some(Some(vec![255; 1280 * 720 * 4])), true), (Some(None), false), (None, false)] {
         let mut play = app("argon");
         let (tx, rx) = std::sync::mpsc::channel();
-        play.background_rx = Some(rx);
+        play.backdrop.decoding = Some(rx);
         // (both loaders are told by the same call; this one says whether it was)
         menu.stable_loader = Some(crate::stable_main::StableLoader::new(Instant::now(), String::new(), true));
         let mut ready = |play: &mut App| {
@@ -444,16 +446,16 @@ fn the_loader_is_freed_over_several_frames() {
     play.retain_loader(flow.loader.take().map(|run| (run, 0.0)), 0);
     play.start = Instant::now();
     play.frame();
-    assert!(play.outgoing_loader.is_some() && play.loader_unused.is_none(), "it fades out first");
+    assert!(play.entry.outgoing.is_some() && play.entry.unused.is_none(), "it fades out first");
     let logo = osu_ui::texture::TextureStore::new(crate::skin::asset_dir().unwrap(), "resources", 2.0).get("Menu/logo").expect("the menu logo").image();
     let on_gpu = |play: &mut App| play.renderer.as_mut().unwrap().ui_image_place(logo).is_some();
     play.renderer.as_mut().unwrap().prewarm_ui_images(&[logo]);
     assert!(on_gpu(&mut play));
     play.start -= Duration::from_millis(700);
     play.frame();
-    assert!(play.outgoing_loader.is_none() && play.loader_unused.is_some() && !on_gpu(&mut play), "the logo goes, the loader is still whole");
+    assert!(play.entry.outgoing.is_none() && play.entry.unused.is_some() && !on_gpu(&mut play), "the logo goes, the loader is still whole");
     let mut frames = 0;
-    while play.loader_unused.is_some() {
+    while play.entry.unused.is_some() {
         play.frame();
         frames += 1;
     }
@@ -494,14 +496,14 @@ fn retries_from_the_pause_overlay_add_no_picture() {
         // The loader's frames until the play is ready to be pushed; whether one passed while the play before still faded.
         let frames = |menu: &mut crate::menu_screen::MenuApp, kit: &mut Kit, next: &mut App| {
             let (started, mut faded) = (Instant::now(), false);
-            while next.warmed_for.is_none() {
+            while next.built.warmed_for.is_none() {
                 assert!(started.elapsed() < Duration::from_secs(60), "the play never loads");
                 if let Some(player) = menu.take_finished_player() { kit.reuse_player(player) }
                 menu.load_behind_loader(kit, Some(next));
                 if menu.outgoing_player.is_some() {
                     faded = true;
                     assert!(kit.lazer_hud_parts.is_none() && kit.lazer_field_parts.is_none(), "nothing is read while the play fades out");
-                    assert!(next.warmed_for.is_none() && kit.lazer_hud.is_none(), "the play waits for its drawables");
+                    assert!(next.built.warmed_for.is_none() && kit.lazer_hud.is_none(), "the play waits for its drawables");
                 }
                 menu.renderer.as_mut().unwrap().release_dropped_ui_images();
                 std::thread::sleep(Duration::from_millis(1));

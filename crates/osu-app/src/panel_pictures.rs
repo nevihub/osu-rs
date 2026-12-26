@@ -459,7 +459,7 @@ mod tests {
         let songs = tmp.path().join("Songs");
         std::fs::create_dir_all(songs.join("set")).unwrap();
         std::fs::write(songs.join("set/bg.png"), png).unwrap();
-        std::fs::write(songs.join("set/a.osu"), include_bytes!("../../../reference/maps/stacks.osu")).unwrap();
+        std::fs::write(songs.join("set/a.osu"), crate::reference_file("maps/stacks.osu")).unwrap();
         let cache = tmp.path().join("cache");
         osu_library::refresh_stable_cache(&songs, &cache).unwrap();
         let lib = Arc::new(Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap());

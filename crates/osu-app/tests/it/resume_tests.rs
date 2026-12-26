@@ -20,83 +20,123 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         clock,
         judge,
         play: true,
-        osu_bytes: Arc::from(osu_text),
+        map_info: MapInfo {
+            osu_bytes: Arc::from(osu_text),
+            md5: String::new(),
+            title: String::new(),
+            diff_name: String::new(),
+            set_id: None,
+            creator: String::new(),
+            skin: None,
+        },
         mod_list: crate::legacy::overlay::ModList::default(),
         mods: Mods::none(),
-        settings: crate::sounds::AudioSettings::default(),
-        plan: None,
+        sound: PlaySounds {
+            settings: crate::sounds::AudioSettings::default(),
+            plan: None,
+            player: None,
+            ahead: None,
+            beats: None,
+            buf: Vec::new(),
+            blocked_buf: Vec::new(),
+            fail: None,
+        },
         section: SectionLoop::new(),
         notice: None,
         pending_import_notices: Vec::new(),
-        pitch_kept: true,
-        pitch_manual: false,
-        gate: MusicGate::new(true, 0.0),
-        music_load_started: now,
-        pending_music: None,
-        pick_at: None,
-        first_frame_noted: false,
-        first_music_noted: false,
-        raw_dropped_base: 0,
+        music: PlayMusic {
+            gate: MusicGate::new(true, 0.0),
+            load_started: now,
+            pending: None,
+            length_ms: 60_000.0,
+            pitch_kept: true,
+            pitch_manual: false,
+            fail_pitch_restore: None,
+        },
+        marks: StartMarks {
+            pick_at: None,
+            first_frame_noted: false,
+            first_music_noted: false,
+        },
+        feed: InputFeed {
+            mouse_buttons: true,
+            raw_dropped_base: 0,
+            raw: None,
+            sens: SensState::default(),
+            qpc: QpcBase::new(),
+            feeder: Feeder::new(),
+            frame_mouse: Vec::new(),
+            events: Vec::with_capacity(DRAIN_BATCH),
+        },
         show_ur: false,
         fail_at: None,
-        mouse_buttons: true,
-        retry_hold: crate::play_keys::RetryHold::default(),
-        pause_hold: crate::play_keys::RetryHold::default(),
-        hold_mouse: None,
-        hold_confirm: None,
-        sounds: None,
-        sounds_ahead: None,
-        warmed_for: None,
-        beats: None,
-        sound_buf: Vec::new(),
-        blocked_buf: Vec::new(),
-        replay: None,
-        before_fast_forward: None,
-        replay_passes: Vec::new(),
+        holds: HeldActions {
+            retry: crate::play_keys::RetryHold::default(),
+            pause: crate::play_keys::RetryHold::default(),
+            mouse: None,
+            confirm: None,
+        },
+        built: BuiltWith {
+            warmed_for: None,
+            skins: true,
+            colours: true,
+            hitsounds: true,
+        },
+        watch: ReplayWatch {
+            replay: None,
+            before_fast_forward: None,
+            passes: Vec::new(),
+            menus: None,
+            ahead: None,
+            message: None,
+            stats: crate::replay_stats::ReplayStatsHolder::empty(),
+        },
         checks: Default::default(),
         misses: Default::default(),
         debug: false,
         trail: Trail::new(),
-        offsets: Offsets::default(),
-        platform_offset_ms: 0.0,
-        offset_changed: None,
-        md5: String::new(),
+        timing: PlayOffsets {
+            offsets: Offsets::default(),
+            platform_ms: 0.0,
+            changed_at: None,
+            store: OffsetStore::default(),
+        },
         key_overlay: crate::legacy::overlay::KeyOverlay::new(),
-        show_board: false,
-        board_scores: Arc::from(Vec::new()),
-        board_ver: 0,
-        offset_store: OffsetStore::default(),
-        alt: false,
-        ctrl: false,
-        shift: false,
-        replay_menus: None,
-        replay_ahead: None,
-        replay_message: None,
-        replay_stats: crate::replay_stats::ReplayStatsHolder::empty(),
-        music_ms: 60_000.0,
+        board: Scoreboard {
+            show: false,
+            scores: Arc::from(Vec::new()),
+            version: 0,
+        },
+        modifiers: ModifierKeys {
+            alt: false,
+            ctrl: false,
+            shift: false,
+        },
         prewarm: None,
         skin_failed: false,
-        result_shown: false,
-        score_completed_at: None,
-        results_handoff: None,
-        outgoing_loader: None,
-        loader_unused: None,
-        practice_entry: crate::frame::PracticeEntry::new(first, lead_in),
-        diff_name: String::new(),
-        set_id: None,
-        scorable: true,
-        scorable_base: true,
-        start_rate: 1.0,
-        score_saved: false,
-        new_best: false,
-        title: String::new(),
+        results: ResultsState {
+            shown: false,
+            completed_at: None,
+            handoff: None,
+            summary: None,
+            life: Vec::new(),
+            geki_katu: (0, 0),
+            played: String::new(),
+        },
+        entry: LoaderExit {
+            outgoing: None,
+            unused: None,
+            practice: crate::frame::PracticeEntry::new(first, lead_in),
+        },
+        score: ScoreState {
+            scorable: true,
+            scorable_base: true,
+            start_rate: 1.0,
+            saved: false,
+            new_best: false,
+        },
         assets: Assets::default(),
         legacy: None,
-        map_skin: None,
-        fail_sound: None,
-        built_skins: true,
-        built_colours: true,
-        built_hitsounds: true,
         lazer_hud: None,
         lazer_field: None,
         window: None,
@@ -104,17 +144,21 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         scene: Scene::new(),
         input: InputFrame::default(),
         rate: 1.0,
-        paused: false,
-        last_pause_at: None,
-        focus_pause_pending: false,
+        pause: PauseState {
+            paused: false,
+            last_at: None,
+            focus_pending: false,
+        },
         lead_in,
         start: now,
-        last_frame: now,
-        next_frame: now,
-        pacing: Default::default(),
-        early_redraw: crate::motion_early_redraw::EarlyRedraw::default(),
-        occluded: false,
-        occluded_tick: now,
+        pace: FramePace {
+            last_frame: now,
+            next_frame: now,
+            input: Default::default(),
+            early_redraw: crate::motion_early_redraw::EarlyRedraw::default(),
+            occluded: false,
+            occluded_tick: now,
+        },
         stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },
         done: false,
         failed: None,
@@ -123,33 +167,27 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         screen: PlayPhase::Play,
         ui: None,
         sel: None,
-        lazer_play: None,
-        overlays_ahead: None,
-        play_menu_events: Vec::new(),
+        overlays: PlayOverlays {
+            menus: None,
+            ahead: None,
+            events: Vec::new(),
+        },
         fail_started: None,
-        resume_wait: false,
-        resume_cursor: None,
-        resume_left_down_balance: 0,
-        resume_left_down_at: None,
-        fail_pitch_restore: None,
+        resume: ResumeState {
+            waiting: false,
+            cursor: None,
+            left_down_balance: 0,
+            left_down_at: None,
+            hud_button: None,
+        },
         pointer: [0.0, 0.0],
-        result: None,
-        result_life: Vec::new(),
-        result_gk: (0, 0),
-        result_played: String::new(),
-        creator: String::new(),
-        background_bytes: None,
-        background_rx: None,
-        background_slot: None,
-        background: None,
+        backdrop: Backdrop {
+            bytes: None,
+            decoding: None,
+            slot: None,
+            image: None,
+        },
         over: false,
-        qpc: QpcBase::new(),
-        raw: None,
-        sens: SensState::default(),
-        feeder: Feeder::new(),
-        frame_mouse: Vec::new(),
-        resume_hud_button: None,
-        events: Vec::with_capacity(DRAIN_BATCH),
     };
     (app, Box::new(dev))
 }
@@ -165,17 +203,17 @@ fn test_app() -> (App, Box<dyn std::any::Any>) {
 #[test]
 fn refused_transport_keeps_the_attempt_and_speed_in_sync() {
     let (mut app, _dev) = test_app();
-    app.paused = false;
+    app.pause.paused = false;
     app.audio.play();
     // No callbacks run on this fake device. Fill the queue, then try each player action.
     fill_audio_queue(&app);
-    let before = (app.rate, app.scorable, app.stats.d.restarts, app.stats.expect_jump);
+    let before = (app.rate, app.score.scorable, app.stats.d.restarts, app.stats.expect_jump);
     app.set_rate(1.5);
     app.toggle_pause();
     app.seek_to(2000.0);
     app.restart(true);
-    assert!(app.audio.is_playing() && !app.paused);
-    assert_eq!((app.rate, app.scorable, app.stats.d.restarts, app.stats.expect_jump), before);
+    assert!(app.audio.is_playing() && !app.pause.paused);
+    assert_eq!((app.rate, app.score.scorable, app.stats.d.restarts, app.stats.expect_jump), before);
     assert!(app.notice.is_some());
 }
 
@@ -186,10 +224,10 @@ fn disabling_clicks_by_hotkey_preserves_a_held_hit_key_and_mouse_button() {
     let press = |button| TimedInput { time_ms: 100.0, kind: InputKind::Button { button, down: true }, stamp_qpc: 0 };
     app.feed_events(&[press(Button::Z), press(Button::MouseRight)]);
     app.key(KeyCode::F10, true, false);
-    app.feeder.frame(app.judge.as_mut(), &app.input, 200.0);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 200.0);
     let frames = app.judge.recorded_frames().unwrap();
     crate::settings::update_live(|s| s.disable_mouse_buttons = saved);
-    assert!(!app.mouse_buttons);
+    assert!(!app.feed.mouse_buttons);
     assert!(frames.last().is_some_and(|f| f.time == 200.0 && f.left && f.right));
 }
 
@@ -201,7 +239,7 @@ fn pause_uses_exactly_one_pointer_even_during_a_screenshot() {
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     assert!(app.draws_menu_cursor() && !app.want_cursor());
     crate::screenshot::request_with_settings(&crate::settings::Settings {
         presentation: crate::settings::Presentation::Lazer, screenshot_cursor: false, ..Default::default()
@@ -209,7 +247,7 @@ fn pause_uses_exactly_one_pointer_even_during_a_screenshot() {
     assert!(!crate::screenshot::cursor_visible() && !app.want_cursor());
     assert!(crate::screenshot::take_wanted().is_some());
     assert!(crate::screenshot::cursor_visible() && !app.want_cursor());
-    app.resume_wait = true;
+    app.resume.waiting = true;
     assert!(!app.draws_menu_cursor() && !app.want_cursor(), "the local resume cursor takes over");
 }
 
@@ -219,7 +257,7 @@ fn blocker_2_quick_continue_click_with_raw_input_does_not_leave_phantom_mouse_ho
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.open_pause();
 
     // Raw Input drained MouseLeft down + up before winit handled the Continue click.
@@ -234,11 +272,11 @@ fn blocker_2_quick_continue_click_with_raw_input_does_not_leave_phantom_mouse_ho
 
     // Now open resume overlay at target and click it once: first click must confirm.
     let target = [640.0, 360.0];
-    let held = [app.input.z, app.input.x, app.mouse_buttons && app.input.mouse_left, app.mouse_buttons && app.input.mouse_right];
-    app.resume_wait = true;
-    app.lazer_play.as_mut().unwrap().show_resume(target, target, 1.0, held);
+    let held = [app.input.z, app.input.x, app.feed.mouse_buttons && app.input.mouse_left, app.feed.mouse_buttons && app.input.mouse_right];
+    app.resume.waiting = true;
+    app.overlays.menus.as_mut().unwrap().show_resume(target, target, 1.0, held);
     app.feed_events(&[TimedInput { time_ms: 110.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume_wait, "first click on resume target must not be dropped");
+    assert!(!app.resume.waiting, "first click on resume target must not be dropped");
 }
 
 #[test]
@@ -249,7 +287,7 @@ fn blocker_3_cancelling_resume_keeps_gameplay_cursor_at_pause_pos() {
     app.input.cursor = pos_a;
     app.input.mouse_seen = true;
     app.open_pause();
-    app.resume_wait = true;
+    app.resume.waiting = true;
 
     // Move pointer to B while resume overlay is up.
     app.feed_events(&[TimedInput { time_ms: 100.0, kind: InputKind::Move { cursor: pos_b }, stamp_qpc: 0 }]);
@@ -268,18 +306,18 @@ fn blocker_4_focus_loss_releases_held_keys_in_resume_overlay() {
     let target = [640.0_f32, 360.0];
     let off_target = [40.0_f32, 40.0];
     menus.show_resume(target, off_target, 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
-    app.paused = true;
+    app.overlays.menus = Some(menus);
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
 
     // Hold Z off-target while target is up, then alt-tab (Focused(false)), release Z elsewhere, return, move onto target, tap Z.
     app.feed_events(&[TimedInput { time_ms: 10.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
-    assert!(app.resume_wait, "off-target Z hold must leave resume overlay open");
+    assert!(app.resume.waiting, "off-target Z hold must leave resume overlay open");
     app.window_event(WindowEvent::Focused(false));
     // lazer: Player.Pause while IsResuming cancels the resume and shows the PauseOverlay again
-    assert!(!app.resume_wait, "focus loss during resume must cancel it");
-    assert!(app.paused && app.screen == PlayPhase::Pause, "focus loss during resume must bring the pause menu back");
+    assert!(!app.resume.waiting, "focus loss during resume must cancel it");
+    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "focus loss during resume must bring the pause menu back");
     assert!(!app.input.z, "Z held before alt-tab must count as released");
 }
 
@@ -289,16 +327,16 @@ fn opening_settings_over_the_resume_target_brings_the_pause_menu_back() {
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_resume([640.0, 360.0], [640.0, 360.0], 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
-    app.paused = true;
+    app.overlays.menus = Some(menus);
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
     app.pause_for_options();
-    assert!(!app.resume_wait, "a click on the settings panel must not reach the resume target");
-    assert!(app.paused && app.screen == PlayPhase::Pause);
+    assert!(!app.resume.waiting, "a click on the settings panel must not reach the resume target");
+    assert!(app.pause.paused && app.screen == PlayPhase::Pause);
     // a press on the target position now does not resume
     app.feed_events(&[TimedInput { time_ms: 10.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
-    assert!(app.paused, "the play stays paused under the settings panel");
+    assert!(app.pause.paused, "the play stays paused under the settings panel");
 }
 
 fn update_test_hud(app: &mut App, hud: &mut crate::lazer_hud::LazerHud) {
@@ -328,7 +366,7 @@ fn attach_skip_hud(app: &mut App, assets: &std::path::Path) -> [f32; 2] {
 #[test]
 fn consistency_keeps_a_complete_attempt_when_only_the_intro_was_skipped() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.paused = false;
+    app.pause.paused = false;
     app.checks.valid = true;
     app.stats.expect_jump = false;
     app.skip_intro();
@@ -348,11 +386,11 @@ fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
 
         let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
         menus.show_resume(skip_pos, skip_pos, 1.0, [false; 4]);
-        app.lazer_play = Some(menus);
+        app.overlays.menus = Some(menus);
         app.pointer = skip_pos;
-        app.paused = true;
+        app.pause.paused = true;
         app.screen = PlayPhase::Pause;
-        app.resume_wait = true;
+        app.resume.waiting = true;
 
         if raw_active {
             app.feed_events(&[TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
@@ -360,7 +398,7 @@ fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
         } else {
             app.handle_winit_mouse_input(MouseButton::Left, true, false);
         }
-        assert!(!app.resume_wait, "click on target must confirm resume (raw={raw_active})");
+        assert!(!app.resume.waiting, "click on target must confirm resume (raw={raw_active})");
         assert_eq!(app.screen, PlayPhase::Play);
         assert!(
             app.map_time() < 1000.0,
@@ -374,7 +412,7 @@ fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
 fn review_blocker_1_confirm_with_x_moves_gameplay_cursor_to_b_without_extra_move() {
     let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n350,280,1000,1,0,0:0:0:0:\n";
     let (mut app, _dev) = test_app_with_map(osu_text);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
 
@@ -386,15 +424,15 @@ fn review_blocker_1_confirm_with_x_moves_gameplay_cursor_to_b_without_extra_move
     app.feed_events(&[TimedInput { time_ms: 900.0, kind: InputKind::Move { cursor: pos_a }, stamp_qpc: 0 }]);
     app.open_pause();
     menus.show_resume(target_screen, off_screen, 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
-    app.resume_wait = true;
+    app.overlays.menus = Some(menus);
+    app.resume.waiting = true;
 
     // Move to B on the target while resume overlay is open, then confirm with X.
     app.feed_events(&[TimedInput { time_ms: 910.0, kind: InputKind::Move { cursor: pos_b }, stamp_qpc: 0 }]);
     assert_eq!(app.input.cursor, pos_a, "gameplay cursor must remain at A while overlay is open");
-    app.lazer_play.as_mut().unwrap().resume_move(target_screen);
+    app.overlays.menus.as_mut().unwrap().resume_move(target_screen);
     app.feed_events(&[TimedInput { time_ms: 920.0, kind: InputKind::Button { button: Button::X, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume_wait, "X on target must confirm resume");
+    assert!(!app.resume.waiting, "X on target must confirm resume");
     assert_eq!(app.input.cursor, pos_b, "confirming resume must sync gameplay cursor to B");
 
     // Hit the circle at B with Z at t=1000 without any extra move.
@@ -411,8 +449,8 @@ fn open_pause_and_find_retry(app: &mut App) -> [f32; 2] {
     menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
     std::thread::sleep(std::time::Duration::from_millis(5));
     let _ = menus.frame(&app.audio);
-    app.lazer_play = Some(menus);
-    app.paused = true;
+    app.overlays.menus = Some(menus);
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
     retry_pos
 }
@@ -423,12 +461,12 @@ fn review_blocker_2_alt_tab_while_holding_retry_cancels_click() {
     let retry_pos = open_pause_and_find_retry(&mut app);
 
     // Hold left mouse on Retry without releasing, then alt-tab (Focused(false)).
-    app.lazer_play.as_mut().unwrap().mouse_move(retry_pos[0], retry_pos[1]);
-    app.lazer_play.as_mut().unwrap().mouse_button(osu_ui::MouseButton::Left, true);
-    let _ = app.lazer_play.as_mut().unwrap().frame(&app.audio);
+    app.overlays.menus.as_mut().unwrap().mouse_move(retry_pos[0], retry_pos[1]);
+    app.overlays.menus.as_mut().unwrap().mouse_button(osu_ui::MouseButton::Left, true);
+    let _ = app.overlays.menus.as_mut().unwrap().frame(&app.audio);
 
     app.window_event(WindowEvent::Focused(false));
-    let events = app.lazer_play.as_mut().unwrap().frame(&app.audio);
+    let events = app.overlays.menus.as_mut().unwrap().frame(&app.audio);
     assert!(
         !events.contains(&crate::lazer_play::PlayMenuEvent::Retry) && !events.contains(&crate::lazer_play::PlayMenuEvent::Quit),
         "focus loss while holding Retry must cancel the click, got {events:?}"
@@ -438,18 +476,18 @@ fn review_blocker_2_alt_tab_while_holding_retry_cancels_click() {
 #[test]
 fn review_blocker_3_out_of_step_raw_and_winit_clicks_do_not_press_skip() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let skip_pos = attach_skip_hud(&mut app, &assets);
     let off_pos = [40.0_f32, 40.0];
 
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_resume(skip_pos, off_pos, 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.pointer = off_pos;
-    app.paused = true;
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
 
     // 1. Click off target: winit sees the down first.
     app.handle_winit_mouse_input(MouseButton::Left, true, true);
@@ -458,12 +496,12 @@ fn review_blocker_3_out_of_step_raw_and_winit_clicks_do_not_press_skip() {
         TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
         TimedInput { time_ms: 1.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
     ]);
-    assert!(app.resume_wait, "off-target click must leave resume overlay open");
+    assert!(app.resume.waiting, "off-target click must leave resume overlay open");
 
     app.pointer = skip_pos;
-    app.lazer_play.as_mut().unwrap().resume_move(skip_pos);
+    app.overlays.menus.as_mut().unwrap().resume_move(skip_pos);
     app.feed_events(&[TimedInput { time_ms: 2.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume_wait, "second on-target click must confirm resume");
+    assert!(!app.resume.waiting, "second on-target click must confirm resume");
     assert_eq!(app.screen, PlayPhase::Play);
 
     // 3. Winit now handles the first release and the second (confirming) press.
@@ -481,22 +519,22 @@ fn review_blocker_3_out_of_step_raw_and_winit_clicks_do_not_press_skip() {
 fn review_blocker_4_confirming_key_held_through_move_does_not_light_hud_key_counter() {
     let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n256,192,2000,1,0,0:0:0:0:\n";
     let (mut app, _dev) = test_app_with_map(osu_text);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     let target = [640.0_f32, 360.0];
     menus.show_resume(target, target, 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
-    app.paused = true;
+    app.overlays.menus = Some(menus);
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
 
     // Confirm with Z and keep holding Z while moving the mouse during active gameplay.
     app.feed_events(&[
         TimedInput { time_ms: 1100.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 },
         TimedInput { time_ms: 1110.0, kind: InputKind::Move { cursor: [300.0, 200.0] }, stamp_qpc: 0 },
     ]);
-    assert!(!app.resume_wait, "Z on target must confirm resume");
+    assert!(!app.resume.waiting, "Z on target must confirm resume");
     assert_eq!(app.key_overlay.scale(0, 1120.0), 1.0, "confirming Z held through move must not light HUD key counter");
     assert_eq!(app.key_overlay.count_alpha(0, 1120.0), 0.0, "confirming Z held through move must not count in HUD key counter");
 }
@@ -524,10 +562,10 @@ fn find_retry_pos(audio: &osu_audio::AudioEngine, assets: &std::path::Path) -> [
 fn finding_1_hud_key_counter_syncs_released_key_on_resume() {
     let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n256,192,2000,1,0,0:0:0:0:\n";
     let (mut app, _dev) = test_app_with_map(osu_text);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
 
     // 1. Hold Z during gameplay (Raw Input off -> same TimedInput path).
     app.feed_events(&[TimedInput { time_ms: 100.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
@@ -540,12 +578,12 @@ fn finding_1_hud_key_counter_syncs_released_key_on_resume() {
 
     // 3. Resume target appears; confirm with X while pointer is still.
     let target = [640.0_f32, 360.0];
-    let held = [app.input.z, app.input.x, app.mouse_buttons && app.input.mouse_left, app.mouse_buttons && app.input.mouse_right];
-    app.resume_wait = true;
-    app.lazer_play.as_mut().unwrap().show_resume(target, target, 1.0, held);
+    let held = [app.input.z, app.input.x, app.feed.mouse_buttons && app.input.mouse_left, app.feed.mouse_buttons && app.input.mouse_right];
+    app.resume.waiting = true;
+    app.overlays.menus.as_mut().unwrap().show_resume(target, target, 1.0, held);
     app.feed_events(&[TimedInput { time_ms: 100.0, kind: InputKind::Button { button: Button::X, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume_wait, "X on target must confirm resume");
-    assert!(!app.paused);
+    assert!(!app.resume.waiting, "X on target must confirm resume");
+    assert!(!app.pause.paused);
 
     // HUD must reflect that Z was released while paused.
     assert!(!app.key_overlay.down[0], "HUD key counter must release Z on resume");
@@ -561,16 +599,16 @@ fn finding_2_alt_tab_drops_queued_mouse_down_over_retry() {
     let retry_pos = open_pause_and_find_retry(&mut app);
 
     // Press Retry and alt-tab BEFORE the next redraw drains the menu's input queue.
-    let m = app.lazer_play.as_mut().unwrap();
+    let m = app.overlays.menus.as_mut().unwrap();
     m.mouse_move(retry_pos[0], retry_pos[1]);
     m.mouse_button(osu_ui::MouseButton::Left, true);
 
     app.window_event(WindowEvent::Focused(false));
-    let events_after_focus_loss = app.lazer_play.as_mut().unwrap().frame(&app.audio);
+    let events_after_focus_loss = app.overlays.menus.as_mut().unwrap().frame(&app.audio);
     assert!(events_after_focus_loss.is_empty(), "queued press must not fire after focus loss: {events_after_focus_loss:?}");
 
     // Return holding the button and release over Retry.
-    let m = app.lazer_play.as_mut().unwrap();
+    let m = app.overlays.menus.as_mut().unwrap();
     m.mouse_button(osu_ui::MouseButton::Left, false);
     let events_after_release = m.frame(&app.audio);
     assert!(
@@ -589,21 +627,21 @@ fn finding_3_confirming_click_then_immediate_escape_swallows_delayed_winit_down(
     menus.show_resume(retry_pos, retry_pos, 1.0, [false; 4]);
     std::thread::sleep(std::time::Duration::from_millis(5));
     let _ = menus.frame(&app.audio);
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.pointer = retry_pos;
-    app.paused = true;
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
 
     // 1. Raw down confirms resume over Retry's position.
     app.feed_events(&[TimedInput { time_ms: 100.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume_wait);
+    assert!(!app.resume.waiting);
     assert_eq!(app.screen, PlayPhase::Play);
 
     // 2. Escape immediately reopens pause before winit delivers the down/up for that click.
     app.open_pause();
     assert_eq!(app.screen, PlayPhase::Pause);
-    let m = app.lazer_play.as_mut().unwrap();
+    let m = app.overlays.menus.as_mut().unwrap();
     m.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
     m.mouse_move(retry_pos[0], retry_pos[1]);
     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -611,9 +649,9 @@ fn finding_3_confirming_click_then_immediate_escape_swallows_delayed_winit_down(
 
     // 3. Delayed winit down/up arrive while the new pause menu is up.
     app.handle_winit_mouse_input(MouseButton::Left, true, true);
-    let _ = app.lazer_play.as_mut().unwrap().frame(&app.audio);
+    let _ = app.overlays.menus.as_mut().unwrap().frame(&app.audio);
     app.handle_winit_mouse_input(MouseButton::Left, false, true);
-    let events = app.lazer_play.as_mut().unwrap().frame(&app.audio);
+    let events = app.overlays.menus.as_mut().unwrap().frame(&app.audio);
     assert!(
         !events.contains(&crate::lazer_play::PlayMenuEvent::Retry),
         "delayed winit down/up from confirming click must not click Retry on reopened pause menu: {events:?}"
@@ -629,24 +667,24 @@ fn finding_4_title_bar_click_does_not_swallow_next_skip_click() {
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     let target = [640.0_f32, 360.0];
     menus.show_resume(target, [640.0, -15.0], 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.pointer = [640.0, -15.0];
-    app.paused = true;
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
 
     // 1. Title-bar click while resume target is up: raw sees down/up, winit sends nothing.
     app.feed_events(&[
         TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
         TimedInput { time_ms: 1.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
     ]);
-    assert!(app.resume_wait, "title-bar click must not confirm resume");
+    assert!(app.resume.waiting, "title-bar click must not confirm resume");
 
     // 2. Move onto target and confirm with X.
     app.pointer = target;
-    app.lazer_play.as_mut().unwrap().resume_move(target);
+    app.overlays.menus.as_mut().unwrap().resume_move(target);
     app.feed_events(&[TimedInput { time_ms: 2.0, kind: InputKind::Button { button: Button::X, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume_wait);
+    assert!(!app.resume.waiting);
     assert_eq!(app.screen, PlayPhase::Play);
 
     // 3. Click Skip via winit: must NOT be swallowed by the earlier title-bar raw down.
@@ -666,12 +704,12 @@ fn a_hit_key_rebound_while_held_leaves_nothing_stuck_on_resume() {
     let (mut app, _dev) = test_app();
     app.input.z = true;
     app.input.x = true;
-    app.feeder.pause(&app.input);
-    app.paused = true;
+    app.feed.feeder.pause(&app.input);
+    app.pause.paused = true;
     app.release_hit_buttons();
     assert!(!app.input.z && !app.input.x, "both buttons are released");
-    app.paused = false;
-    let synced = app.feeder.resume_from_pause(app.judge.as_mut(), &app.input);
+    app.pause.paused = false;
+    let synced = app.feed.feeder.resume_from_pause(app.judge.as_mut(), &app.input);
     assert!(!synced.z && !synced.x, "nothing is held on resume");
     // a later press of the new key is a plain press
     let ev = TimedInput { time_ms: 10.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 };
@@ -702,7 +740,7 @@ fn quick_retry_reaches_the_hold_during_the_fail_sweep_through_the_lazer_overlay(
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     assert!(!menus.is_active(), "no overlay is up yet: the fail animation is running");
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.screen = PlayPhase::Fail;
     app.fail_started = Some(Instant::now());
     assert!(app.lazer_overlay_up(), "the fail sweep counts as the overlay being up");
@@ -711,11 +749,11 @@ fn quick_retry_reaches_the_hold_during_the_fail_sweep_through_the_lazer_overlay(
     let retry = crate::keys::active().quick_retry;
     // a repeat first: it must not start the hold (HotkeyRetryOverlay ignores repeats)
     app.key(retry, true, true);
-    assert!(!matches!(app.retry_hold, crate::play_keys::RetryHold::Holding { .. }), "a repeat must not start the hold");
+    assert!(!matches!(app.holds.retry, crate::play_keys::RetryHold::Holding { .. }), "a repeat must not start the hold");
     app.key(retry, true, false);
-    assert!(matches!(app.retry_hold, crate::play_keys::RetryHold::Holding { .. }), "press during the fail sweep must start the retry hold");
+    assert!(matches!(app.holds.retry, crate::play_keys::RetryHold::Holding { .. }), "press during the fail sweep must start the retry hold");
     app.key(retry, false, false);
-    assert!(matches!(app.retry_hold, crate::play_keys::RetryHold::Released { .. }), "release during the fail sweep must abort the hold, got {:?}", app.retry_hold);
+    assert!(matches!(app.holds.retry, crate::play_keys::RetryHold::Released { .. }), "release during the fail sweep must abort the hold, got {:?}", app.holds.retry);
 
     // Escape still completes the animation at once (the existing ShowFailNow path)
     app.key(KeyCode::Escape, true, false);
@@ -727,17 +765,17 @@ fn quick_retry_reaches_the_hold_during_the_fail_sweep_through_the_lazer_overlay(
 #[test]
 fn focus_loss_releases_holds_ctrl_and_the_replay_fast_forward() {
     let (mut app, _dev) = test_app();
-    app.retry_hold.press(0.0, crate::settings::hold_delay());
-    app.pause_hold.press(0.0, crate::settings::hold_delay());
-    app.ctrl = true;
-    app.alt = true;
-    app.before_fast_forward = Some(1.25);
+    app.holds.retry.press(0.0, crate::settings::hold_delay());
+    app.holds.pause.press(0.0, crate::settings::hold_delay());
+    app.modifiers.ctrl = true;
+    app.modifiers.alt = true;
+    app.watch.before_fast_forward = Some(1.25);
     app.rate = 2.5;
     app.window_event(WindowEvent::Focused(false));
-    assert!(!matches!(app.retry_hold, crate::play_keys::RetryHold::Holding { .. }), "retry hold must not stay held: {:?}", app.retry_hold);
-    assert!(!matches!(app.pause_hold, crate::play_keys::RetryHold::Holding { .. }), "pause hold must not stay held: {:?}", app.pause_hold);
-    assert!(!app.ctrl && !app.alt, "Ctrl and Alt must count as released");
-    assert_eq!(app.before_fast_forward, None, "the fast-forward must be given back");
+    assert!(!matches!(app.holds.retry, crate::play_keys::RetryHold::Holding { .. }), "retry hold must not stay held: {:?}", app.holds.retry);
+    assert!(!matches!(app.holds.pause, crate::play_keys::RetryHold::Holding { .. }), "pause hold must not stay held: {:?}", app.holds.pause);
+    assert!(!app.modifiers.ctrl && !app.modifiers.alt, "Ctrl and Alt must count as released");
+    assert_eq!(app.watch.before_fast_forward, None, "the fast-forward must be given back");
     assert_eq!(app.rate, 1.25, "the rate before the fast-forward is restored");
 }
 
@@ -749,7 +787,7 @@ fn focus_loss_during_a_break_does_not_pause() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     assert!(app.pf.is_break_time(app.map_time()), "the test moment must be a break (map_time={})", app.map_time());
     app.window_event(WindowEvent::Focused(false));
-    assert!(!app.paused, "focus loss during a break must not pause");
+    assert!(!app.pause.paused, "focus loss during a break must not pause");
     assert_eq!(app.screen, PlayPhase::Play);
 }
 
@@ -758,7 +796,7 @@ fn focus_loss_on_the_results_screen_does_not_pause() {
     let (mut app, _dev) = test_app();
     app.screen = PlayPhase::Results;
     app.window_event(WindowEvent::Focused(false));
-    assert!(!app.paused);
+    assert!(!app.pause.paused);
 }
 
 #[test]
@@ -767,7 +805,7 @@ fn only_timed_muted_autoplay_ignores_focus_pause() {
         let (mut app, _dev) = test_app();
         (app.args.auto, app.args.mute, app.args.exit_after) = (auto, mute, limit);
         app.window_event(WindowEvent::Focused(false));
-        assert_eq!(app.paused || app.focus_pause_pending, !(auto && mute && limit.is_some()));
+        assert_eq!(app.pause.paused || app.pause.focus_pending, !(auto && mute && limit.is_some()));
     }
 }
 
@@ -785,18 +823,18 @@ fn a_pause_inside_the_cooldown_is_ignored_and_a_later_one_works() {
         assert!(!app.in_break(), "the test must start in gameplay, not in a break");
         if with_menus {
             let assets = crate::skin::asset_dir().expect("lazer assets");
-            app.lazer_play = Some(crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None));
+            app.overlays.menus = Some(crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None));
         }
         app.open_pause();
-        assert!(app.paused, "menus={with_menus}");
+        assert!(app.pause.paused, "menus={with_menus}");
         app.close_menu();
-        assert!(!app.paused && app.screen == PlayPhase::Play, "resumed at once (menus={with_menus})");
+        assert!(!app.pause.paused && app.screen == PlayPhase::Play, "resumed at once (menus={with_menus})");
         app.key(KeyCode::Escape, true, false);
-        assert!(!app.paused, "a pause <1 s of gameplay after the last pause must be ignored (menus={with_menus})");
+        assert!(!app.pause.paused, "a pause <1 s of gameplay after the last pause must be ignored (menus={with_menus})");
         assert_eq!(app.screen, PlayPhase::Play, "menus={with_menus}");
         app.seek_to(10_000.0);
         app.key(KeyCode::Escape, true, false);
-        assert!(app.paused, "a pause after the cooldown must work (menus={with_menus})");
+        assert!(app.pause.paused, "a pause after the cooldown must work (menus={with_menus})");
     }
 }
 
@@ -806,11 +844,11 @@ fn a_pause_inside_the_cooldown_is_ignored_and_a_later_one_works() {
 fn held_escape_repeats_do_not_close_the_stable_pause_menu() {
     let (mut app, _dev) = test_app();
     app.open_pause();
-    assert!(app.paused && app.screen == PlayPhase::Pause);
+    assert!(app.pause.paused && app.screen == PlayPhase::Pause);
     app.key(KeyCode::Escape, true, true);
-    assert!(app.paused && app.screen == PlayPhase::Pause, "a repeat of the held Escape must be ignored");
+    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "a repeat of the held Escape must be ignored");
     app.key(KeyCode::Escape, true, false);
-    assert!(!app.paused && app.screen == PlayPhase::Play, "a fresh press still continues");
+    assert!(!app.pause.paused && app.screen == PlayPhase::Play, "a fresh press still continues");
 }
 
 /// Item 3 (deferred): a focus-loss pause refused during a break is rescheduled, not dropped, and
@@ -821,23 +859,23 @@ fn held_escape_repeats_do_not_close_the_stable_pause_menu() {
 fn a_focus_loss_pause_during_a_break_is_deferred_until_the_break_ends() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.window_event(WindowEvent::Focused(false));
-    assert!(!app.paused && app.focus_pause_pending, "the pause waits out the break");
+    assert!(!app.pause.paused && app.pause.focus_pending, "the pause waits out the break");
     app.tick_focus_pause();
-    assert!(!app.paused, "still in the break: no pause yet");
+    assert!(!app.pause.paused, "still in the break: no pause yet");
     app.seek_to(9_000.0);
     assert!(!app.in_break(), "9000 ms is gameplay for this map");
     app.tick_focus_pause();
-    assert!(app.paused, "the deferred focus-loss pause happens once the break is over");
-    assert!(!app.focus_pause_pending);
+    assert!(app.pause.paused, "the deferred focus-loss pause happens once the break is over");
+    assert!(!app.pause.focus_pending);
 
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.window_event(WindowEvent::Focused(false));
-    assert!(app.focus_pause_pending);
+    assert!(app.pause.focus_pending);
     app.window_event(WindowEvent::Focused(true));
-    assert!(!app.focus_pause_pending, "regaining focus cancels the deferred pause");
+    assert!(!app.pause.focus_pending, "regaining focus cancels the deferred pause");
     app.seek_to(9_000.0);
     app.tick_focus_pause();
-    assert!(!app.paused);
+    assert!(!app.pause.paused);
 }
 
 /// Item 5: Continue without the resume cursor (no orange cursor was shown) syncs the gameplay
@@ -856,7 +894,7 @@ fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
     assert_eq!(app.input.cursor, [100.0, 120.0]);
     let expected = app.renderer.as_ref().unwrap().screen_to_playfield(pointer_b);
     app.key(KeyCode::Escape, true, false);
-    assert!(!app.paused && app.screen == PlayPhase::Play);
+    assert!(!app.pause.paused && app.screen == PlayPhase::Play);
     assert_eq!(app.input.cursor, expected, "Continue must sync the gameplay cursor to the real pointer");
 }
 
@@ -864,7 +902,7 @@ fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
 fn pointer_app(high_precision: bool, sensitivity: f64) -> (App, Box<dyn std::any::Any>) {
     let (mut app, dev) = test_app();
     app.renderer = Some(pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap());
-    app.sens.raw_thread_active = true;
+    app.feed.sens.raw_thread_active = true;
     crate::settings::update_live(|s| {
         s.raw_input = high_precision;
         s.sensitivity = sensitivity;
@@ -885,7 +923,7 @@ fn high_precision_accumulates_through_the_play_and_a_resize_rebases_a_stationary
     let (mut app, _dev) = test_app();
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
     app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
+    app.feed.sens.raw_thread_active = true;
     crate::settings::update_live(|s| {
         s.raw_input = true;
         s.sensitivity = 1.0;
@@ -893,7 +931,7 @@ fn high_precision_accumulates_through_the_play_and_a_resize_rebases_a_stationary
     });
     // Seed, then accumulate at 1.00x from the raw deltas alone (OS sample parked far away).
     assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0], "seeded from the OS sample");
-    assert!(app.sens.relative, "relative mode engaged from the setting");
+    assert!(app.feed.sens.relative, "relative mode engaged from the setting");
     assert_eq!(app.sens_move([999.0, 999.0], Some([5.0, -2.0])), [105.0, 98.0], "1.00x still accumulates raw deltas");
     assert_eq!(app.pointer, osu_render::window_to_view([105.0, 98.0]), "pointer follows the virtual cursor");
     // A stationary tap (a keyboard press carries only the far-off OS sample) judges at the virtual position.
@@ -930,7 +968,7 @@ fn linux_relative_motion_from_winit_deltas_matches_the_raw_route() {
     let (mut app, _dev) = test_app();
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
     app.renderer = Some(renderer);
-    app.sens.os.relative_motion = true;
+    app.feed.sens.os.relative_motion = true;
     crate::settings::update_live(|s| {
         s.raw_input = true;
         s.sensitivity = 2.0;
@@ -938,36 +976,36 @@ fn linux_relative_motion_from_winit_deltas_matches_the_raw_route() {
         s.display = crate::settings::DisplayMode::Windowed;
     });
     // The last absolute sample (what `CursorMoved` recorded) seeds the first relative report.
-    app.sens.os.position = [100.0, 100.0];
-    app.sens.os.seen = true;
+    app.feed.sens.os.position = [100.0, 100.0];
+    app.feed.sens.os.seen = true;
     app.winit_relative_motion((0.0, 0.0));
-    assert!(app.sens.relative, "relative mode engaged from winit motion, no raw thread");
-    assert_eq!(app.sens.cursor.virtual_position(), Some([100.0, 100.0]), "seeded from the absolute sample");
+    assert!(app.feed.sens.relative, "relative mode engaged from winit motion, no raw thread");
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([100.0, 100.0]), "seeded from the absolute sample");
     assert!(app.relative_cursor_lock_wanted(true), "seeded in play: the physical cursor locks to the window, as on Windows");
     app.winit_relative_motion((5.0, -2.0));
-    assert_eq!(app.sens.cursor.virtual_position(), Some([110.0, 96.0]), "2x scaled delta, like a raw report");
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([110.0, 96.0]), "2x scaled delta, like a raw report");
     assert_eq!(app.pointer, osu_render::window_to_view([110.0, 96.0]), "pointer follows the virtual cursor");
     assert_eq!(app.sens_current([999.0, 999.0]), [110.0, 96.0], "a stationary tap judges at the virtual position");
     // Half sensitivity: fractional steps through the same feed.
     crate::settings::update_live(|s| s.sensitivity = 0.5);
     app.winit_relative_motion((1.0, 0.0));
-    assert_eq!(app.sens.cursor.virtual_position(), Some([110.5, 96.0]));
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([110.5, 96.0]));
     // The `Never` exit retains the scaled outside candidate and releases the lock; deltas with no
     // fresh absolute sample since are dropped (they cannot accumulate or fake a re-entry).
     app.winit_relative_motion((2000.0, 0.0));
-    assert!(app.sens.cursor.exited_window(), "the exit latches");
+    assert!(app.feed.sens.cursor.exited_window(), "the exit latches");
     assert!(!app.relative_cursor_lock_wanted(true), "the lock releases on exit");
     let exited_pointer = app.pointer;
     app.winit_relative_motion((10.0, 0.0));
     assert_eq!(app.pointer, exited_pointer, "a delta with no fresh absolute sample does not move the exited cursor");
     // A fresh absolute sample outside stands absolutely; one back inside reseeds and re-locks.
-    app.sens.os.generation += 1;
+    app.feed.sens.os.generation += 1;
     app.winit_absolute_while_exited([850.0, 300.0]);
-    assert!(app.sens.cursor.exited_window());
+    assert!(app.feed.sens.cursor.exited_window());
     app.winit_absolute_while_exited([790.0, 300.0]);
-    assert!(!app.sens.cursor.exited_window() && app.relative_cursor_lock_wanted(true), "re-entry reseeds and re-locks");
+    assert!(!app.feed.sens.cursor.exited_window() && app.relative_cursor_lock_wanted(true), "re-entry reseeds and re-locks");
     app.winit_relative_motion((4.0, 0.0));
-    assert_eq!(app.sens.cursor.virtual_position(), Some([792.0, 300.0]), "then accumulates scaled from the reseed");
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([792.0, 300.0]), "then accumulates scaled from the reseed");
     crate::settings::update_live(|s| *s = saved);
 }
 
@@ -979,7 +1017,7 @@ fn linux_relative_motion_from_winit_deltas_matches_the_raw_route() {
 fn toggling_high_precision_off_hands_off_and_a_held_button_releases_through_winit() {
     let saved = crate::settings::current();
     let (mut app, _dev) = test_app();
-    app.sens.raw_thread_active = true;
+    app.feed.sens.raw_thread_active = true;
     crate::settings::update_live(|s| {
         s.raw_input = true;
         s.sensitivity = 2.0;
@@ -988,20 +1026,20 @@ fn toggling_high_precision_off_hands_off_and_a_held_button_releases_through_wini
     assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0]);
     assert_eq!(app.sens_move([999.0, 999.0], Some([5.0, -2.0])), [110.0, 96.0]);
     assert_eq!(app.relative_handoff_pending(), Some([110.0, 96.0]), "focused relative play owes the handoff");
-    app.sens.focused = false;
+    app.feed.sens.focused = false;
     assert_eq!(app.relative_handoff_pending(), None, "a focus loss never warps");
-    app.sens.focused = true;
+    app.feed.sens.focused = true;
 
     // Hold the mouse button across the toggle: no synthetic press or release is fed.
     app.input.mouse_left = true;
     crate::settings::update_live(|s| s.raw_input = false);
     app.sync_raw_mode();
-    assert!(!app.sens.relative, "the toggle took effect at once");
-    assert_eq!(app.sens.cursor.virtual_position(), None, "the virtual cursor is forgotten after the handoff");
+    assert!(!app.feed.sens.relative, "the toggle took effect at once");
+    assert_eq!(app.feed.sens.cursor.virtual_position(), None, "the virtual cursor is forgotten after the handoff");
     assert!(app.input.mouse_left, "the held button is untouched by the toggle");
 
     // With high precision off, winit owns the mouse buttons: its release lands (and judges as a release).
-    app.handle_winit_mouse_input(MouseButton::Left, false, app.sens.relative);
+    app.handle_winit_mouse_input(MouseButton::Left, false, app.feed.sens.relative);
     assert!(!app.input.mouse_left, "the winit release clears the held button");
     crate::settings::update_live(|s| *s = saved);
 }
@@ -1023,15 +1061,15 @@ fn confine_never_relative_lock_exits_and_reenters_through_the_play() {
     // The virtual cursor would leave (500 + 1000*0.5) while the OS sample is still inside at 700: the
     // `Never` exit retains this report's scaled outside position and releases the lock.
     assert_eq!(app.sens_move([700.0, 300.0], Some([1000.0, 0.0])), [1000.0, 300.0], "the exit keeps the scaled outside candidate");
-    assert!(app.sens.cursor.exited_window());
+    assert!(app.feed.sens.cursor.exited_window());
     assert!(!app.relative_cursor_lock_wanted(true), "virtual outside: released, the OS cursor may leave");
     assert_eq!(app.relative_handoff_pending(), None, "the exit warp already handed the position off");
     // Outside, the cursor follows the OS sample absolutely; deltas accumulate nothing.
     assert_eq!(app.sens_move([950.0, 300.0], Some([10.0, 0.0])), [950.0, 300.0]);
-    assert!(app.sens.cursor.exited_window() && !app.relative_cursor_lock_wanted(true));
+    assert!(app.feed.sens.cursor.exited_window() && !app.relative_cursor_lock_wanted(true));
     // Re-entry reseeds from the actual OS position and re-locks.
     assert_eq!(app.sens_move([790.0, 300.0], Some([10.0, 0.0])), [790.0, 300.0], "re-entry reseeds, not an accumulation of outside deltas");
-    assert!(!app.sens.cursor.exited_window() && app.relative_cursor_lock_wanted(true), "re-entry reseeds and re-locks");
+    assert!(!app.feed.sens.cursor.exited_window() && app.relative_cursor_lock_wanted(true), "re-entry reseeds and re-locks");
     assert_eq!(app.sens_move([999.0, 999.0], Some([4.0, 0.0])), [792.0, 300.0], "then accumulates scaled from the reseed");
     // A tablet absolute report hands the cursor to the tablet route: unscaled, no lock, never a warp.
     assert_eq!(app.sens_move([100.0, 120.0], None), [100.0, 120.0]);
@@ -1098,7 +1136,7 @@ fn drain_key_press_in_the_same_round_as_motion_judges_at_the_moved_cursor() {
         let os = [target[0] as i32, target[1] as i32];
         events.push(RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: os } });
         let want = if hp_on { r.screen_to_playfield(osu_render::window_to_view(shown_surface)) } else { a_pf };
-        app.raw = Some(crate::rawinput::RawInput::test_queue(events));
+        app.feed.raw = Some(crate::rawinput::RawInput::test_queue(events));
         app.drain_input();
         assert!(app.input.z, "hp_on={hp_on}: the press lands");
         assert_eq!(app.input.cursor, want, "hp_on={hp_on}: the press judges at the cursor after the motion, which is where the cursor is drawn");
@@ -1115,7 +1153,7 @@ fn drain_keeps_a_pens_sub_pixel_position_for_the_tap_behind_it() {
     let (mut app, _dev) = pointer_app(true, 1.0);
     let qpc = crate::rawinput::qpc_now();
     let at = [300.37_f32, 200.62];
-    app.raw = Some(crate::rawinput::RawInput::test_queue(vec![
+    app.feed.raw = Some(crate::rawinput::RawInput::test_queue(vec![
         RawEvent { qpc, kind: RawKind::Move { client: [280.0, 190.0], delta: None } },
         RawEvent { qpc, kind: RawKind::Move { client: at, delta: None } },
         RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: [280, 190] } },
@@ -1135,11 +1173,11 @@ fn a_click_through_the_notifications_panel_does_not_resume() {
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     let target = [640.0_f32, 360.0];
     menus.show_resume(target, target, 1.0, [false; 4]);
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.pointer = target;
-    app.paused = true;
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
-    app.resume_wait = true;
+    app.resume.waiting = true;
 
     // Open the Notifications panel (Ctrl+N) and let its slide finish.
     assert!(crate::updater::panel_input(crate::updater::PanelEvent::Toggle));
@@ -1150,14 +1188,14 @@ fn a_click_through_the_notifications_panel_does_not_resume() {
     }
     let panel_shown = crate::updater::panel_visible();
     app.feed_events(&[TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    let resumed_through_panel = !app.resume_wait;
+    let resumed_through_panel = !app.resume.waiting;
     // Close the panel and click the target again: now it resumes.
     crate::updater::panel_input(crate::updater::PanelEvent::Toggle);
     app.feed_events(&[
         TimedInput { time_ms: 1.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
         TimedInput { time_ms: 2.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
     ]);
-    let resumed_after_close = !app.resume_wait;
+    let resumed_after_close = !app.resume.waiting;
     assert!(panel_shown, "the panel must be shown for this test");
     assert!(!resumed_through_panel, "a click taken by the Notifications panel must not resume");
     assert!(resumed_after_close, "the same click resumes once the panel is closed");
@@ -1174,7 +1212,7 @@ fn unconfined_exit_warps_to_the_scaled_candidate_and_relocks_only_on_reentry() {
     assert_eq!(app.sens_move([999.0, 999.0], Some([5.0, -10.0])), [410.0, 280.0], "scaled inside (golden step 6)");
     assert!(app.relative_cursor_lock_wanted(true), "locked while the virtual cursor is inside");
     assert_eq!(app.sens_move([999.0, 999.0], Some([200.0, 0.0])), [810.0, 280.0], "the exit candidate is the golden warp (steps 8-9)");
-    assert!(app.sens.cursor.exited_window() && !app.relative_cursor_lock_wanted(true), "the exit releases the lock at once");
+    assert!(app.feed.sens.cursor.exited_window() && !app.relative_cursor_lock_wanted(true), "the exit releases the lock at once");
     assert_eq!(app.relative_handoff_pending(), None, "the exit warp already handed the position off");
     assert_eq!(app.sens_move([820.0, 300.0], Some([10.0, 0.0])), [820.0, 300.0], "outside follows the OS absolutely (step 11)");
     assert!(!app.relative_cursor_lock_wanted(true), "no re-lock while outside");
@@ -1214,7 +1252,7 @@ fn drain_click_over_the_volume_overlay_never_reaches_gameplay() {
     let (mut app, _dev) = pointer_app(true, 2.0);
     assert_eq!(app.sens_move(over, Some([0.0, 0.0])), over, "the drawn cursor is seeded over the overlay");
     let qpc = crate::rawinput::qpc_now();
-    app.raw = Some(crate::rawinput::RawInput::test_queue(vec![
+    app.feed.raw = Some(crate::rawinput::RawInput::test_queue(vec![
         RawEvent { qpc, kind: RawKind::Move { client: over.map(f32::trunc), delta: Some([0, 0]) } },
         RawEvent { qpc, kind: RawKind::Button { button: Button::MouseLeft, down: true, client: [over[0] as i32, over[1] as i32] } },
     ]));
@@ -1263,7 +1301,7 @@ fn hp_off_key_press_judges_at_the_last_window_routed_cursor() {
     app.input.cursor = last_window_routed;
     app.input.mouse_seen = true;
     let qpc = crate::rawinput::qpc_now();
-    app.raw = Some(crate::rawinput::RawInput::test_queue(vec![RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: [300, -20] } }]));
+    app.feed.raw = Some(crate::rawinput::RawInput::test_queue(vec![RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: [300, -20] } }]));
     app.drain_input();
     crate::settings::update_live(|s| *s = saved);
     assert!(app.input.z, "the key press still lands");
@@ -1392,14 +1430,14 @@ fn a_quick_restart_starts_at_the_skip_target_and_a_normal_restart_at_the_lead_in
     let target = crate::play_keys::skip_target(first, lead_in).expect("a 20 s intro must be skippable");
     assert!(target > lead_in + 1000.0, "the test map needs a long intro (lead_in {lead_in}, target {target})");
 
-    app.retry_hold.press(0.0, crate::play_keys::RETRY_HOLD_MS);
-    app.pause_hold.press(0.0, crate::play_keys::RETRY_HOLD_MS);
-    app.hold_mouse = Some(Button::MouseLeft);
+    app.holds.retry.press(0.0, crate::play_keys::RETRY_HOLD_MS);
+    app.holds.pause.press(0.0, crate::play_keys::RETRY_HOLD_MS);
+    app.holds.mouse = Some(Button::MouseLeft);
     app.restart(true);
-    assert!(!app.retry_hold.active() && !app.pause_hold.active() && app.hold_mouse.is_none());
+    assert!(!app.holds.retry.active() && !app.holds.pause.active() && app.holds.mouse.is_none());
     let at = app.map_time();
     assert!((at - target).abs() < 250.0, "a quick restart starts at the skip target {target} (map_time {at})");
-    assert!(app.scorable, "skipping only the empty intro keeps the play a score");
+    assert!(app.score.scorable, "skipping only the empty intro keeps the play a score");
 
     app.restart(false);
     let at = app.map_time();
@@ -1464,9 +1502,9 @@ fn a_new_play_seeds_its_cursor_at_the_carried_over_pointer_not_the_centre() {
 #[test]
 fn retry_during_the_stable_fail_sweep_restores_the_play_rate_and_pitch_mode() {
     let (mut app, dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.rate = 1.25;
-    app.pitch_kept = true;
+    app.music.pitch_kept = true;
     app.audio.set_rate(app.rate);
     assert_eq!(app.audio.speed_mode(), SpeedMode::PreservePitch);
     app.fail_at = Some(9_000.0);
@@ -1486,7 +1524,7 @@ fn retry_during_the_stable_fail_sweep_restores_the_play_rate_and_pitch_mode() {
     }
     let streamed_rate = (app.clock.now_ms() - at_one) / 200.0;
     assert!((streamed_rate - app.rate).abs() < 0.05, "the rate the sweep ran down to ({streamed_rate}) comes back at the retry ({})", app.rate);
-    assert_eq!(app.fail_pitch_restore, None);
+    assert_eq!(app.music.fail_pitch_restore, None);
 }
 
 #[test]
@@ -1495,7 +1533,7 @@ fn lazer_key_overlay_counts_the_finishing_press_even_when_late() {
     crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
     for ms in [9970.0, 10032.0] {
         let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-        app.practice_entry.holding = false;
+        app.entry.practice.holding = false;
         let event = |time_ms, kind| TimedInput { time_ms, kind, stamp_qpc: 0 };
         app.feed_events(&[
             event(9300.0, InputKind::Move { cursor: [256.0, 192.0] }),
@@ -1528,7 +1566,7 @@ fn lazer_results_wait_for_the_first_score_poll_after_the_actual_final_judgement(
         app.judge.frame(ms as f64, &input);
         let completed = start + Duration::from_millis(200);
         assert!(!app.lazer_results_due(completed, delay));
-        assert_eq!(app.score_completed_at, Some(completed));
+        assert_eq!(app.results.completed_at, Some(completed));
         app.rate = 1.5;
         assert!(!app.lazer_results_due(completed + Duration::from_millis(999), delay));
         assert!(!app.lazer_results_due(completed + Duration::from_millis(1000), delay));
@@ -1536,7 +1574,7 @@ fn lazer_results_wait_for_the_first_score_poll_after_the_actual_final_judgement(
         assert!(app.lazer_results_due(completed + Duration::from_millis(1050), delay));
         app.seek_to(9000.0);
         assert!(!app.lazer_results_due(completed + Duration::from_secs(2), delay));
-        assert_eq!(app.score_completed_at, None);
+        assert_eq!(app.results.completed_at, None);
     }
 }
 
@@ -1551,7 +1589,7 @@ fn practice_seek_forward_near_the_end_lands_at_the_end_not_past_it() {
     let landed = app.map_time();
     assert!(landed < end + 500.0 && landed > end - 500.0, "seek +5 s from end-1 s must land at the end ({end}), landed {landed}");
     assert_eq!(app.screen, PlayPhase::Play);
-    assert!(!app.result_shown, "landing at the end must not finish the play at once");
+    assert!(!app.results.shown, "landing at the end must not finish the play at once");
     assert!(results_due_after(true, false, false, end + crate::screens::RESULTS_OPEN_MS, end, app.rate, crate::screens::RESULTS_OPEN_MS), "the normal finish opens after the results delay past the end");
 }
 
@@ -1560,13 +1598,13 @@ fn practice_bookmarks_skip_unplayable_points_and_allow_one_second_to_go_back_aga
     let map = std::str::from_utf8(ONE_CIRCLE_AT_10S).unwrap().replace("[Metadata]",
         "[Editor]\nBookmarks: -99999, 1000, 5000, 8000, 99999\n\n[Metadata]");
     let (mut app, _dev) = test_app_with_map(map.as_bytes());
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.key(KeyCode::AltLeft, true, false);
     app.section = SectionLoop::from_points(1000.0, 4000.0);
     app.key(KeyCode::ArrowRight, true, false);
     assert!((app.map_time() - 1000.0).abs() < 20.0);
     assert!(app.section.range().is_some());
-    assert!(!app.scorable);
+    assert!(!app.score.scorable);
     app.key(KeyCode::ArrowRight, true, false);
     assert!((app.map_time() - 5000.0).abs() < 20.0);
     assert!(app.section.range().is_none(), "a jump past B must stay there");
@@ -1574,7 +1612,7 @@ fn practice_bookmarks_skip_unplayable_points_and_allow_one_second_to_go_back_aga
     app.seek_to(6250.0);
     app.key(KeyCode::ArrowLeft, true, false);
     assert!((app.map_time() - 1000.0).abs() < 20.0, "1250 map ms is less than a second at 1.5x");
-    app.paused = true;
+    app.pause.paused = true;
     app.seek_to(6250.0);
     app.key(KeyCode::ArrowLeft, true, false);
     assert!((app.map_time() - 5000.0).abs() < 20.0, "no lenience when paused");
@@ -1594,13 +1632,13 @@ fn practice_bookmarks_skip_unplayable_points_and_allow_one_second_to_go_back_aga
 #[test]
 fn a_key_held_through_a_seek_does_not_hit_and_a_fresh_press_does() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.input.mouse_seen = true;
     app.input.cursor = [256.0, 192.0];
     app.input.z = true;
-    app.feeder.frame(app.judge.as_mut(), &app.input, 9_000.0);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 9_000.0);
     app.seek_to(10_000.0);
-    app.feeder.frame(app.judge.as_mut(), &app.input, 10_000.0);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 10_000.0);
     assert!(app.judge.result(0).is_none(), "a key held through the seek must not hit the circle under the cursor");
     app.feed_events(&[
         TimedInput { time_ms: 10_010.0, kind: InputKind::Button { button: Button::Z, down: false }, stamp_qpc: 0 },
@@ -1630,7 +1668,7 @@ fn an_import_line_in_a_direct_play_waits_out_gameplay_then_shows() {
     assert_eq!(app.pending_import_notices, ["Imported 1 beatmap set"], "kept back during gameplay");
     assert!(app.notice.is_none(), "nothing shows mid-play");
 
-    app.paused = true;
+    app.pause.paused = true;
     app.flush_import_notices();
     assert!(app.pending_import_notices.is_empty(), "shown on the pause");
     assert_eq!(app.notice.as_ref().map(|(t, _)| t.as_ref()), Some("Imported 1 beatmap set"));
@@ -1645,20 +1683,20 @@ fn autopilot_continue_shows_the_delayed_countdown_and_a_click_does_not_skip_it()
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.mods.assist.autopilot = true;
     app.from_menu = true;
-    app.paused = true;
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
 
     // at map time 0 this map is in its opening break, where lazer resumes at once; play from inside the objects
     app.seek_to(10_000.0);
-    app.paused = true;
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
     app.begin_resume();
-    assert!(app.resume_wait, "the countdown waits like the resume overlay does");
-    assert!(app.paused, "the gameplay clock must not restart when the countdown starts");
-    assert!(app.lazer_play.as_ref().unwrap().delayed_resume_visible(), "Continue shows the delayed countdown");
+    assert!(app.resume.waiting, "the countdown waits like the resume overlay does");
+    assert!(app.pause.paused, "the gameplay clock must not restart when the countdown starts");
+    assert!(app.overlays.menus.as_ref().unwrap().delayed_resume_visible(), "Continue shows the delayed countdown");
 
     // a click at the centre confirms nothing (the countdown is not skipped)
     app.feed_events(&[
@@ -1667,13 +1705,13 @@ fn autopilot_continue_shows_the_delayed_countdown_and_a_click_does_not_skip_it()
         TimedInput { time_ms: 101.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
     ]);
     app.tick_lazer_overlays();
-    assert!(app.resume_wait && app.paused, "a click during the countdown must not resume");
+    assert!(app.resume.waiting && app.pause.paused, "a click during the countdown must not resume");
 
     // Escape cancels the countdown back to the pause menu
     app.key(KeyCode::Escape, true, false);
-    assert!(!app.resume_wait, "Escape cancels the countdown");
-    assert!(app.paused && app.screen == PlayPhase::Pause, "Escape brings the pause menu back");
-    assert!(!app.lazer_play.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
+    assert!(!app.resume.waiting, "Escape cancels the countdown");
+    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "Escape brings the pause menu back");
+    assert!(!app.overlays.menus.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
 }
 
 /// With "hold to pause" on (`AlwaysRequireHoldingForPause`), Escape during the Autopilot countdown does
@@ -1692,25 +1730,25 @@ fn escape_during_the_countdown_begins_a_hold_when_holding_to_pause_is_on() {
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
-    app.lazer_play = Some(menus);
+    app.overlays.menus = Some(menus);
     app.mods.assist.autopilot = true;
     app.from_menu = true;
     app.seek_to(10_000.0);
-    app.paused = true;
+    app.pause.paused = true;
     app.screen = PlayPhase::Pause;
     app.begin_resume();
-    assert!(app.resume_wait, "the countdown is up");
+    assert!(app.resume.waiting, "the countdown is up");
 
     app.key(KeyCode::Escape, true, false);
-    assert!(app.resume_wait, "the press only begins the hold: the countdown is not cancelled at once");
+    assert!(app.resume.waiting, "the press only begins the hold: the countdown is not cancelled at once");
     app.key(KeyCode::Escape, false, false);
-    assert!(app.resume_wait, "releasing the key aborts the hold: the countdown is still up");
+    assert!(app.resume.waiting, "releasing the key aborts the hold: the countdown is still up");
 
     app.key(KeyCode::Escape, true, false);
     app.tick_lazer_overlays();
-    assert!(!app.resume_wait, "holding Escape to the delay cancels the countdown");
-    assert!(app.paused && app.screen == PlayPhase::Pause, "the pause menu is back");
-    assert!(!app.lazer_play.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
+    assert!(!app.resume.waiting, "holding Escape to the delay cancels the countdown");
+    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "the pause menu is back");
+    assert!(!app.overlays.menus.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
     crate::settings::update_live(|s| {
         s.require_hold = false;
         s.hold_delay = 200.0;
@@ -1743,13 +1781,13 @@ fn live_audio_offset_changes_match_the_lazer_clock_at_every_rate() {
             assert_eq!(read.platform_clock_offset(), platform);
         }
         app.rate = ms("rate");
-        app.platform_offset_ms = platform + read.online_clock_offset("ab");
-        app.offsets.beatmap_ms = ms("beatmap_ms");
+        app.timing.platform_ms = platform + read.online_clock_offset("ab");
+        app.timing.offsets.beatmap_ms = ms("beatmap_ms");
         crate::lazer_settings::apply_change(&mut settings, &SettingChange::AudioOffset(ms("global_ms")), &[], &[]);
         app.apply_settings(&settings);
         // lazer's clock sums the offsets; the tempo stream's playback lead is its audio's, not its clock's, and comes on top
-        let want = ms("total_ms") + crate::offsets::tempo_offset_ms(app.rate, app.pitch_kept) * app.rate;
-        assert!((app.offsets.total(app.rate) - want).abs() < 1e-9, "{row}: {}", app.offsets.total(app.rate));
+        let want = ms("total_ms") + crate::offsets::tempo_offset_ms(app.rate, app.music.pitch_kept) * app.rate;
+        assert!((app.timing.offsets.total(app.rate) - want).abs() < 1e-9, "{row}: {}", app.timing.offsets.total(app.rate));
         assert!((app.map_time() - (app.clock.now_ms() + want)).abs() < 1e-9, "{row}");
     }
 }
@@ -1757,21 +1795,21 @@ fn live_audio_offset_changes_match_the_lazer_clock_at_every_rate() {
 #[test]
 fn half_time_music_lead_only_applies_while_stretching() {
     let (mut app, _dev) = test_app();
-    let base = app.offsets;
+    let base = app.timing.offsets;
     app.set_rate(0.75);
     // `tempo_offset_ms(0.75)` is -18.5 wall ms, 13.875 map ms at 0.75x
-    assert_eq!(app.offsets.audio_time(1000.0, app.rate), base.audio_time(1000.0, app.rate) + 13.875);
+    assert_eq!(app.timing.offsets.audio_time(1000.0, app.rate), base.audio_time(1000.0, app.rate) + 13.875);
     app.toggle_pitch();
-    assert_eq!(app.offsets, base);
+    assert_eq!(app.timing.offsets, base);
     app.toggle_pitch();
     app.set_rate(1.0);
-    assert_eq!(app.offsets, base);
+    assert_eq!(app.timing.offsets, base);
 }
 
 #[test]
 fn practice_keys_change_real_rate_difficulty_loop_and_offset_state() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.seek_to(8000.0);
     app.key(KeyCode::KeyI, true, false);
     app.key(KeyCode::BracketRight, true, false);
@@ -1797,12 +1835,12 @@ fn practice_keys_change_real_rate_difficulty_loop_and_offset_state() {
     app.key(KeyCode::NumpadAdd, true, false);
     app.key(KeyCode::AltLeft, true, false);
     app.key(KeyCode::NumpadSubtract, true, false);
-    assert_eq!((app.offsets.extra_ms, app.offsets.beatmap_ms), (1.0, 4.0));
+    assert_eq!((app.timing.offsets.extra_ms, app.timing.offsets.beatmap_ms), (1.0, 4.0));
     app.key(KeyCode::Comma, true, false);
-    assert_eq!(app.offsets.extra_ms, 0.0);
-    assert!(!app.scorable);
+    assert_eq!(app.timing.offsets.extra_ms, 0.0);
+    assert!(!app.score.scorable);
     app.restart(true);
-    assert!(!app.scorable, "the rebuilt difficulty persists across attempts");
+    assert!(!app.score.scorable, "the rebuilt difficulty persists across attempts");
 }
 
 #[test]
@@ -1810,12 +1848,12 @@ fn a_loop_stays_practice_until_cleared_and_restarted() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.section.set_a(-1000.0);
     app.set_loop_point(true);
-    assert!(app.section.range().is_some() && !app.scorable);
+    assert!(app.section.range().is_some() && !app.score.scorable);
     app.restart(true);
-    assert!(!app.scorable);
+    assert!(!app.score.scorable);
     app.clear_loop();
     app.restart(true);
-    assert!(app.scorable);
+    assert!(app.score.scorable);
 }
 
 /// A play the player loader prepared starts at its negative lead-in, as one started without the loader does: the
@@ -1855,23 +1893,23 @@ fn stable_continue_waits_for_a_fresh_press_at_the_paused_cursor() {
     app.open_pause();
     app.pointer = [1120.0, 310.0];
     app.menu_click();
-    assert!(app.paused && app.resume_wait);
+    assert!(app.pause.paused && app.resume.waiting);
     let event = |kind| TimedInput { time_ms: 9500.0, kind, stamp_qpc: 0 };
     let press = |down| event(InputKind::Button { button: Button::MouseLeft, down });
     app.feed_events(&[event(InputKind::Move { cursor: away }), press(true)]);
-    assert!(app.paused && app.resume_wait);
+    assert!(app.pause.paused && app.resume.waiting);
     assert_eq!(app.input.cursor, target);
     app.feed_events(&[event(InputKind::Move { cursor: target }), press(true)]);
-    assert!(app.paused && app.resume_wait, "holding a button while moving in cannot resume");
+    assert!(app.pause.paused && app.resume.waiting, "holding a button while moving in cannot resume");
     app.feed_events(&[press(false), press(true)]);
-    assert!(!app.paused && !app.resume_wait && app.screen == PlayPhase::Play);
+    assert!(!app.pause.paused && !app.resume.waiting && app.screen == PlayPhase::Play);
     crate::settings::update_live(|s| s.presentation = old);
 }
 
 #[test]
 fn stable_watch_result_replays_the_finished_attempt_without_scoring_again() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     let mut input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
     for ms in (9000..=10500).step_by(10) {
         input.z = ms == 10000;
@@ -1882,10 +1920,10 @@ fn stable_watch_result_replays_the_finished_attempt_without_scoring_again() {
         app.screen = PlayPhase::Results;
         app.watch_result();
         assert!(app.watching_replay() && app.screen == PlayPhase::Play);
-        assert!(!app.scorable && !app.scorable_base);
+        assert!(!app.score.scorable && !app.score.scorable_base);
         assert!(app.judge.recorded_frames().is_none());
         let judge = &mut app.judge;
-        app.replay.as_mut().unwrap().advance(10500.0, |f| {
+        app.watch.replay.as_mut().unwrap().advance(10500.0, |f| {
             judge.replay_frame(f.time, &Replay::input_of(f), 10500.0);
         });
         assert_eq!(app.judge.snapshot().unwrap().great, 1);
@@ -1920,8 +1958,8 @@ fn replay_mistake_keys_seek_and_practice_this_starts_the_section_loop() {
         score: JudgementScore::default(),
     };
     let (mut app, _dev) = test_app_with_map(MAP);
-    app.practice_entry.holding = false;
-    app.replay = Some(Replay::from_frames(&app.pf.map, &[]));
+    app.entry.practice.holding = false;
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[]));
     // No analysis yet (an Autopilot replay leaves the holder empty): the keys do nothing.
     app.seek_to(0.0);
     app.key(KeyCode::F9, true, false);
@@ -1932,7 +1970,7 @@ fn replay_mistake_keys_seek_and_practice_this_starts_the_section_loop() {
         judgement(2, None, 4000.0, HitResult::Ok, HitResult::Great, 60.0, 2.0),
         judgement(6, None, 7000.0, HitResult::Miss, HitResult::Great, 180.0, 1.0),
     ];
-    app.replay_stats = crate::replay_stats::ReplayStatsHolder::from_analysis(crate::replay_analysis::ReplayAnalysis::from_judgements(&app.pf.map, judgements));
+    app.watch.stats = crate::replay_stats::ReplayStatsHolder::from_analysis(crate::replay_analysis::ReplayAnalysis::from_judgements(&app.pf.map, judgements));
     // Next mistake from 0: the 2500 slider break, landed a second early.
     app.key(KeyCode::F9, true, false);
     assert!((app.map_time() - 1500.0).abs() < 20.0, "next mistake lands at 1500, at {}", app.map_time());
@@ -1957,9 +1995,9 @@ fn replay_mistake_keys_seek_and_practice_this_starts_the_section_loop() {
     // the default) before A, clamped to the lead-in (-1000): max(1000-1500, -1000) = -500.
     app.seek_to(6500.0);
     app.key(crate::replay_stats::PRACTICE_THIS_KEY, true, false);
-    assert!(app.replay.is_none() && !app.watching_replay(), "the replay is left");
+    assert!(app.watch.replay.is_none() && !app.watching_replay(), "the replay is left");
     assert_eq!(app.section.range(), Some((1000.0, 3500.0)), "the started play loops the break's section");
-    assert!(!app.scorable, "a practice section is not a score");
+    assert!(!app.score.scorable, "a practice section is not a score");
     assert!(app.judge.recorded_frames().is_some(), "the new judge records live input (it is not playing the replay back)");
     assert!((app.map_time() - -500.0).abs() < 50.0, "the play starts at the section target -500, at {}", app.map_time());
     assert_eq!(app.notice.as_ref().map(|(t, _)| t.as_ref()), Some("practising 1.0 s to 3.5 s"));
@@ -1972,7 +2010,7 @@ fn replay_mistake_keys_seek_and_practice_this_starts_the_section_loop() {
 fn waited_analysis(app: &mut App) -> Arc<crate::replay_analysis::ReplayAnalysis> {
     let deadline = Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        if let Some(a) = app.replay_stats.analysis() {
+        if let Some(a) = app.watch.stats.analysis() {
             return a;
         }
         assert!(Instant::now() < deadline, "the analysis thread never delivered");
@@ -1982,7 +2020,7 @@ fn waited_analysis(app: &mut App) -> Arc<crate::replay_analysis::ReplayAnalysis>
 
 fn record_missed_circle() -> (App, Box<dyn std::any::Any>) {
     let (mut app, dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
     for ms in (9000..=10500).step_by(10) {
         app.judge.frame(ms as f64, &input);
@@ -2003,7 +2041,7 @@ fn watch_missed_circle() -> (App, Box<dyn std::any::Any>) {
 fn seeking_a_replay_preserves_the_held_key_and_only_counts_the_recorded_tap() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     let frame = |time, left, right| osu_judge::ReplayFrame { time, x: 256.0, y: 192.0, left, right };
-    app.replay = Some(Replay::from_frames(&app.pf.map, &[
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[
         frame(9900.0, false, true),
         frame(10000.0, false, true),
         frame(10022.0, false, false),
@@ -2018,7 +2056,7 @@ fn seeking_a_replay_preserves_the_held_key_and_only_counts_the_recorded_tap() {
             app.nudge_difficulty(crate::practice::Knob::Ar, 0.1);
             assert!(app.pf.map.difficulty.ar > 5.0);
         }
-        let replay = app.replay.as_mut().unwrap();
+        let replay = app.watch.replay.as_mut().unwrap();
         replay.advance(10020.0, |f| app.judge.replay_frame(f.time, &Replay::input_of(f), 10020.0));
         assert!(app.judge.result(0).is_none(), "holding X across the jump produced a hit");
         replay.advance(10075.0, |f| app.judge.replay_frame(f.time, &Replay::input_of(f), 10075.0));
@@ -2037,7 +2075,7 @@ fn replay_speed_returns_after_shift_release_when_audio_is_busy() {
     dev.step();
     app.frame();
     assert_eq!(app.rate, 1.0, "release must survive a full audio queue");
-    assert!(app.before_fast_forward.is_none());
+    assert!(app.watch.before_fast_forward.is_none());
 }
 
 #[test]
@@ -2052,8 +2090,8 @@ fn f6_during_fast_forward_restores_the_exact_recorded_speed() {
     assert_eq!(app.rate, 2.25);
     app.key(KeyCode::F6, true, false);
     assert_eq!(app.rate, 1.125);
-    assert!(app.replay.is_none() && app.section.range().is_some());
-    assert!(app.before_fast_forward.is_none());
+    assert!(app.watch.replay.is_none() && app.section.range().is_some());
+    assert!(app.watch.before_fast_forward.is_none());
 }
 
 #[test]
@@ -2062,21 +2100,21 @@ fn f6_starts_live_input_without_the_replays_buttons_or_pause_cooldown() {
     waited_analysis(&mut app);
     app.input = InputFrame { cursor: [1.0, 1.0], z: true, mouse_seen: true, ..Default::default() };
     app.key_overlay.count = [12; 4];
-    app.last_pause_at = Some(12_000.0);
+    app.pause.last_at = Some(12_000.0);
     app.args.loop_lead_in = Some(400.0);
     app.key(KeyCode::F6, true, false);
-    assert!(app.replay.is_none() && !app.input.z);
+    assert!(app.watch.replay.is_none() && !app.input.z);
     assert_eq!(app.input.cursor, crate::cursor::CENTRE);
-    assert_eq!(app.last_pause_at, None);
+    assert_eq!(app.pause.last_at, None);
     assert_eq!(app.key_overlay.count, [0; 4]);
     let (start, end) = app.section.range().unwrap();
     assert!(start <= 10_000.0 && 10_000.0 < end, "the last miss must be inside the half-open loop");
     assert_eq!(app.map_time(), (start - 400.0).max(app.lead_in));
     for ms in (app.map_time() as i32..10_000).step_by(10) {
-        app.feeder.frame(app.judge.as_mut(), &app.input, f64::from(ms));
+        app.feed.feeder.frame(app.judge.as_mut(), &app.input, f64::from(ms));
     }
     app.feed_events(&[TimedInput { time_ms: 10_000.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
-    assert_eq!(app.judge.snapshot().unwrap().great, 1, "the first tap of the same key must count, got {:?}, input {:?}, paused {}", app.judge.result(0), app.input, app.paused);
+    assert_eq!(app.judge.snapshot().unwrap().great, 1, "the first tap of the same key must count, got {:?}, input {:?}, paused {}", app.judge.result(0), app.input, app.pause.paused);
     assert_eq!(app.judge.section_stats().judged, 1);
 }
 
@@ -2087,7 +2125,7 @@ fn stable_replay_reattaches_after_an_ar_change_and_leaves_no_marks_in_practice()
     for rebuild in [false, true] {
         if rebuild { app.key(KeyCode::ArrowUp, true, false); }
         waited_analysis(&mut app);
-        let generation = app.replay_stats.generation();
+        let generation = app.watch.stats.generation();
         assert_ne!(generation, previous);
         previous = generation;
         assert_eq!(app.pf.stable_tools.as_ref().unwrap().cursor_alpha(true), 0.0);
@@ -2098,7 +2136,7 @@ fn stable_replay_reattaches_after_an_ar_change_and_leaves_no_marks_in_practice()
     }
     app.key(KeyCode::F6, true, false);
     assert!(app.pf.stable_tools.is_none() && app.pf.stable_timeline_gen == 0);
-    assert!(app.replay_stats.analysis().is_none());
+    assert!(app.watch.stats.analysis().is_none());
 }
 
 #[test]
@@ -2114,7 +2152,7 @@ fn replay_marks_clear_from_the_lazer_hud_on_f6() {
     app.sync_replay_timeline(true);
     assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_applied_on(), Some(true));
     app.key(KeyCode::F6, true, false);
-    assert!(app.replay.is_none());
+    assert!(app.watch.replay.is_none());
     assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_applied_on(), Some(false));
     assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_gen(), 0);
 }
@@ -2131,12 +2169,12 @@ fn fill_audio_queue(app: &App) {
 fn a_busy_loop_rewinds_once_and_pause_cooldown_does_not_restart_at_point_a() {
     let (mut app, dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     let mut dev = dev.downcast::<osu_audio::FakeAudioDevice>().unwrap();
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.judge.set_enforce_fail(false);
     app.section = SectionLoop::from_points(9700.0, 10001.0);
     app.judge.set_section(app.section.range());
     app.seek_to(8200.0);
-    app.last_pause_at = Some(10_000.0);
+    app.pause.last_at = Some(10_000.0);
     app.audio.seek(10_500.0);
     fill_audio_queue(&app);
     for _ in 0..3 { app.frame(); }
@@ -2158,25 +2196,25 @@ fn watch_result_keeps_the_finished_attempt_on_a_rejected_seek() {
     let frames = app.judge.recorded_frames().unwrap().len();
     fill_audio_queue(&app);
     app.watch_result();
-    assert!(app.screen == PlayPhase::Results && app.replay.is_none());
-    assert!(app.scorable_base);
+    assert!(app.screen == PlayPhase::Results && app.watch.replay.is_none());
+    assert!(app.score.scorable_base);
     assert_eq!(app.judge.snapshot().unwrap().miss, 1);
     assert_eq!(app.judge.recorded_frames().unwrap().len(), frames);
-    assert_eq!(app.replay_stats.generation(), 0);
+    assert_eq!(app.watch.stats.generation(), 0);
 }
 
 #[test]
 fn f6_keeps_the_replay_on_a_rejected_seek() {
     let (mut app, _dev) = watch_missed_circle();
     waited_analysis(&mut app);
-    let generation = app.replay_stats.generation();
-    app.practice_entry.holding = true;
+    let generation = app.watch.stats.generation();
+    app.entry.practice.holding = true;
     fill_audio_queue(&app);
     app.key(KeyCode::F6, true, false);
-    assert!(app.watching_replay() && app.practice_entry.holding);
+    assert!(app.watching_replay() && app.entry.practice.holding);
     assert_eq!(app.section.range(), None);
-    assert_eq!(app.replay_stats.generation(), generation);
-    assert!(app.replay_stats.analysis().is_some());
+    assert_eq!(app.watch.stats.generation(), generation);
+    assert!(app.watch.stats.analysis().is_some());
 }
 
 /// Rewatching the finished attempt gets its one analysis from the recorded frames and the
@@ -2187,7 +2225,7 @@ fn f6_keeps_the_replay_on_a_rejected_seek() {
 fn watch_result_replays_the_attempt_with_its_analysis_and_mistake_keys() {
     let (mut app, _dev) = watch_missed_circle();
     let a = waited_analysis(&mut app);
-    assert_eq!(app.replay_stats.analyses(), 1, "one rewatched attempt, one analysis");
+    assert_eq!(app.watch.stats.analyses(), 1, "one rewatched attempt, one analysis");
     assert_eq!(a.events().iter().map(|e| (e.time, e.kind)).collect::<Vec<_>>(), [(10000.0, crate::replay_analysis::EventKind::Miss)], "the missed circle is the analysis's only event");
     app.seek_to(0.0);
     app.key(KeyCode::F9, true, false);
@@ -2199,21 +2237,21 @@ fn watch_result_replays_the_attempt_with_its_analysis_and_mistake_keys() {
 #[test]
 fn autoplay_keeps_its_analysis_and_the_mistake_keys_seek_nowhere() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.args.auto = true;
     let map = Arc::clone(&app.pf.map);
-    app.replay = Some(crate::autoplay::replay(&map));
-    app.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(app.replay.as_ref().unwrap(), &app.pf.map, &app.args.extras);
+    app.watch.replay = Some(crate::autoplay::replay(&map));
+    app.watch.stats = crate::replay_stats::ReplayStatsHolder::for_player(app.watch.replay.as_ref().unwrap(), &app.pf.map, &app.args.extras);
     let a = waited_analysis(&mut app);
     assert!(a.events().is_empty(), "the perfect play marks nothing: {:?}", a.events());
-    assert_eq!(app.replay_stats.analyses(), 1, "one autoplay, one analysis");
+    assert_eq!(app.watch.stats.analyses(), 1, "one autoplay, one analysis");
     app.seek_to(8000.0);
     let at = app.map_time();
     app.key(KeyCode::F9, true, false);
     app.key(KeyCode::F8, true, false);
     app.key(crate::replay_stats::PRACTICE_THIS_KEY, true, false);
     assert!((app.map_time() - at).abs() < 20.0, "no mistake, no seek: still at {at}, now {}", app.map_time());
-    assert!(app.args.auto && app.replay.is_some() && app.screen == PlayPhase::Play, "still the autoplay, unharmed");
+    assert!(app.args.auto && app.watch.replay.is_some() && app.screen == PlayPhase::Play, "still the autoplay, unharmed");
 }
 
 /// A click the replay settings drawer takes must not also seek the timeline: over the bar's
@@ -2225,7 +2263,7 @@ fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
     use osu_lazer::replay_timeline::{ReplayTimelineData, TimelineKind};
     const MAP: &[u8] = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,1,0\n100,200,2000,2,0,L|380:200,1,280\n480,100,4000,1,0\n480,100,4500,1,0\n480,100,5000,1,0\n480,100,6000,1,0\n480,100,7000,1,0\n";
     let (mut app, _dev) = test_app_with_map(MAP);
-    app.replay = Some(Replay::from_frames(&app.pf.map, &[]));
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[]));
     app.screen = PlayPhase::Play;
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let (first, last) = (app.pf.first_hit_ms(), app.pf.end_ms());
@@ -2248,7 +2286,7 @@ fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
     menus.frame(Some(60.0));
     std::thread::sleep(std::time::Duration::from_millis(600));
     menus.frame(Some(60.0));
-    app.replay_menus = Some(menus);
+    app.watch.menus = Some(menus);
 
     // Every point where the bar seeks, split by whether the drawer takes it.
     let seek_at = |app: &App, p: [f32; 2]| app.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(p));
@@ -2285,12 +2323,12 @@ fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
 fn frame_deadlines_correct_jitter_without_bursting_after_stalls() {
     let (mut app, _dev) = test_app();
     app.args.fps_cap_cli = true;
-    let start = app.next_frame;
+    let start = app.pace.next_frame;
     // Wake jitter, recovery, a missed slot, then unlimited.
     for (limit, wake, due) in [(Some(1000.0), 80, 1000), (Some(1000.0), 1720, 2000), (Some(1000.0), 4200, 5200), (None, 8000, 5200)] {
         app.args.fps_cap = limit;
         app.schedule_next_frame(start + Duration::from_micros(wake));
-        assert_eq!(app.next_frame, start + Duration::from_micros(due));
+        assert_eq!(app.pace.next_frame, start + Duration::from_micros(due));
     }
 }
 
@@ -2302,14 +2340,14 @@ fn clicking_the_last_miss_in_stable_results_starts_an_unscored_live_loop() {
     app.pointer = [708., 682.];
     app.menu_click();
     assert_eq!(app.section.range(), Some((10000., 10001.)));
-    assert!(app.screen == PlayPhase::Play && !app.paused && !app.scorable && app.replay.is_none());
+    assert!(app.screen == PlayPhase::Play && !app.pause.paused && !app.score.scorable && app.watch.replay.is_none());
     assert!(app.judge.result(0).is_none());
 }
 
 #[test]
 fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.practice_entry.holding = false;
+    app.entry.practice.holding = false;
     app.seek_to(8000.);
     assert!(app.pause_controls().is_none());
     app.open_pause();
@@ -2319,12 +2357,12 @@ fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
     for y in [323., 369., 415.] {
         app.pointer = [276., y];
         assert!(app.click_adjustment((1280, 720)));
-        assert!(app.paused && app.screen == PlayPhase::Pause);
+        assert!(app.pause.paused && app.screen == PlayPhase::Pause);
     }
     assert_eq!(app.rate, 1.05);
     assert!((app.pf.map.difficulty.ar - ar - 0.1).abs() < 0.001);
     assert!((app.pf.map.difficulty.cs - cs - 0.1).abs() < 0.001);
-    assert!(!app.scorable);
+    assert!(!app.score.scorable);
     assert_eq!(app.clock.now_ms(), time);
     app.pointer = [267., 484.5];
     assert!(app.click_adjustment((1920, 1080)));
@@ -2333,6 +2371,6 @@ fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
     assert!(!app.click_adjustment((1280, 720)));
     app.key(KeyCode::ArrowDown, true, false);
     assert!((app.pf.map.difficulty.ar - ar - 0.1).abs() < 0.001);
-    app.resume_wait = true;
+    app.resume.waiting = true;
     assert!(app.pause_controls().is_none());
 }

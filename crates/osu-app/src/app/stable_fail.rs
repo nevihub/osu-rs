@@ -42,8 +42,8 @@ impl App {
         self.pf.screen_opened = self.fail_started;
         self.pf.fail_alpha = 1.0;
         // The pitch falls with the speed during the run-down; the kept-pitch mode comes back at its end.
-        if self.pitch_kept {
-            self.fail_pitch_restore = Some(SpeedMode::PreservePitch);
+        if self.music.pitch_kept {
+            self.music.fail_pitch_restore = Some(SpeedMode::PreservePitch);
             let _ = self.audio.set_speed_mode(SpeedMode::Resample);
         }
     }
@@ -55,7 +55,7 @@ impl App {
         if self.fail_started.is_some() {
             self.audio.set_rate(self.rate);
         }
-        if let Some(mode) = self.fail_pitch_restore.take() {
+        if let Some(mode) = self.music.fail_pitch_restore.take() {
             let _ = self.audio.set_speed_mode(mode);
         }
     }
@@ -84,7 +84,7 @@ impl App {
         self.restore_sweep_audio();
         // Leaving focused relative play for the fail screen, as the lazer fail does at its start.
         self.hand_off_relative_cursor();
-        self.sens.cursor.reset();
+        self.feed.sens.cursor.reset();
         self.screen = PlayPhase::Fail;
         self.sel = None;
         if let Some(w) = &self.window {

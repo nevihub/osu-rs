@@ -79,14 +79,14 @@ impl App {
     pub(super) fn wait_after_acquire(&mut self, mut target: Instant) {
         #[cfg(windows)]
         if target.saturating_duration_since(Instant::now()) > Duration::from_micros(550)
-            && let Some(raw) = &self.raw
+            && let Some(raw) = &self.feed.raw
         {
             raw.wait_for_input(target);
         }
         while Instant::now() < target {
-            if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
+            if self.feed.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
                 self.drain_input();
-                if let Some(earlier) = self.early_redraw.adaptive_target(Instant::now(), self.next_frame, true) {
+                if let Some(earlier) = self.pace.early_redraw.adaptive_target(Instant::now(), self.pace.next_frame, true) {
                     target = target.min(earlier);
                 }
             }
@@ -100,7 +100,7 @@ impl App {
         let input_wait = crate::motion_early_redraw::input_wait_enabled();
         loop {
             let now = Instant::now();
-            let target = self.early_redraw.adaptive_target(now, self.next_frame, input_wait)?;
+            let target = self.pace.early_redraw.adaptive_target(now, self.pace.next_frame, input_wait)?;
             if now >= target {
                 if !self.early_redraw_eligible(self.args.active_cap()) { return None; }
                 el.set_control_flow(ControlFlow::Poll);
@@ -114,26 +114,26 @@ impl App {
             // when motion arrives. Only wait_after_acquire decides whether
             // there is enough time left to sleep on the input event.
             if input_wait
-                && self.early_redraw.may_wait_for_report(target)
-                && self.raw.is_some()
+                && self.pace.early_redraw.may_wait_for_report(target)
+                && self.feed.raw.is_some()
             {
                 el.set_control_flow(ControlFlow::Poll);
                 self.frame_at(Some(target));
                 return Some(PlayWait::Drawn);
             }
-            if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) { self.drain_input(); }
+            if self.feed.raw.as_ref().is_some_and(|raw| !raw.is_empty()) { self.drain_input(); }
             std::hint::spin_loop();
         }
     }
 
     pub(super) fn disarm_motion_wake(&self) {
-        if crate::motion_early_redraw::enabled() && let Some(raw) = self.raw.as_ref() {
+        if crate::motion_early_redraw::enabled() && let Some(raw) = self.feed.raw.as_ref() {
             raw.arm_motion_wake(false);
         }
     }
 
     pub(super) fn clear_early_redraw(&mut self) {
-        self.early_redraw.reset();
+        self.pace.early_redraw.reset();
         self.disarm_motion_wake();
     }
 
@@ -143,18 +143,18 @@ impl App {
         }
         crate::motion_early_redraw::Eligibility {
             opt_in: true,
-            focused: self.sens.focused && self.window.as_ref().is_some_and(|w| w.has_focus()),
-            occluded: self.occluded,
+            focused: self.feed.sens.focused && self.window.as_ref().is_some_and(|w| w.has_focus()),
+            occluded: self.pace.occluded,
             in_play: self.play,
             play_phase: self.screen == PlayPhase::Play,
-            paused: self.paused,
-            resume_wait: self.resume_wait,
+            paused: self.pause.paused,
+            resume_wait: self.resume.waiting,
             over_or_done: self.over || self.done,
             failed: self.fail_at.is_some() || self.judge.is_failed(),
-            auto_or_replay: self.args.auto || self.replay.is_some(),
+            auto_or_replay: self.args.auto || self.watch.replay.is_some(),
             offscreen: self.args.offscreen(),
-            practice_holding: self.practice_entry.holding,
-            raw_relative: self.raw.is_some() && self.sens.relative,
+            practice_holding: self.entry.practice.holding,
+            raw_relative: self.feed.raw.is_some() && self.feed.sens.relative,
             overlay_open: crate::updater::panel_visible()
                 || crate::lazer_settings::is_open()
                 || crate::hub::with(|h| h.options.is_open()),
@@ -167,20 +167,20 @@ impl App {
     /// The window cannot be seen (the window owner tracks it, see [`crate::pacing::Visibility`]).
     pub(crate) fn set_occluded(&mut self, occluded: bool) {
         // The hidden ticks moved the frame deadline on a period each: shown again, the next frame is due now.
-        if self.occluded && !occluded {
-            self.next_frame = Instant::now();
+        if self.pace.occluded && !occluded {
+            self.pace.next_frame = Instant::now();
         }
         if occluded {
             self.clear_early_redraw();
         }
-        self.occluded = occluded;
+        self.pace.occluded = occluded;
     }
 
     /// The event loop empties its message queue before it asks for a frame, and a fast mouse can keep that queue filled: then
     /// the cursor messages themselves let the frame through.
     pub(crate) fn frame_overdue(&self) -> bool {
         let period = self.args.active_cap().map_or(Duration::from_millis(1), |cap| Duration::from_secs_f64(1.0 / cap));
-        !self.occluded && self.pacing.is_overdue(Instant::now(), period)
+        !self.pace.occluded && self.pace.input.is_overdue(Instant::now(), period)
     }
 
     /// Whether frames follow the input inside the cap. VSync paces the frames itself: drawing early would only queue them.
@@ -196,7 +196,7 @@ impl App {
     pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) -> PlayWait {
         self.expire_window_click();
         self.drain_input();
-        if self.window.is_none() || crate::pacing::occluded_wait(el, &self.window, &mut self.occluded_tick, self.occluded) {
+        if self.window.is_none() || crate::pacing::occluded_wait(el, &self.window, &mut self.pace.occluded_tick, self.pace.occluded) {
             self.clear_early_redraw();
             return PlayWait::Sleep;
         }
@@ -209,7 +209,7 @@ impl App {
             } else if eligible {
                 for attempt in 0..2 {
                     let now = Instant::now();
-                    match self.early_redraw.decide(true, now, self.next_frame, period, spin) {
+                    match self.pace.early_redraw.decide(true, now, self.pace.next_frame, period, spin) {
                         crate::motion_early_redraw::PacingAction::Normal => break,
                         crate::motion_early_redraw::PacingAction::AlreadyRequested | crate::motion_early_redraw::PacingAction::RequestRedrawNow => {
                             self.disarm_motion_wake();
@@ -219,7 +219,7 @@ impl App {
                         crate::motion_early_redraw::PacingAction::WaitUntil { deadline, arm_motion_wake } => {
                             let need_retry = if arm_motion_wake
                                 && attempt == 0
-                                && let Some(raw) = self.raw.as_ref()
+                                && let Some(raw) = self.feed.raw.as_ref()
                             {
                                 raw.arm_motion_wake(true);
                                 // Catch an event queued just before the wake was armed.
@@ -247,10 +247,10 @@ impl App {
                             while Instant::now() < target {
                                 self.drain_input();
                                 if allow_early_break
-                                    && self.early_redraw.can_break_spin(
+                                    && self.pace.early_redraw.can_break_spin(
                                         true,
                                         Instant::now(),
-                                        self.next_frame,
+                                        self.pace.next_frame,
                                         period,
                                     )
                                 {
@@ -258,7 +258,7 @@ impl App {
                                 }
                                 std::hint::spin_loop();
                             }
-                            self.early_redraw.mark_redraw_requested();
+                            self.pace.early_redraw.mark_redraw_requested();
                             el.set_control_flow(ControlFlow::Poll);
                             return PlayWait::DrawNow;
                         }
@@ -269,14 +269,14 @@ impl App {
                 self.clear_early_redraw();
             }
             let follow = self.follows_input();
-            let due = |app: &App| if follow { app.pacing.target(Instant::now(), app.next_frame, period) } else { app.next_frame };
+            let due = |app: &App| if follow { app.pace.input.target(Instant::now(), app.pace.next_frame, period) } else { app.pace.next_frame };
             let mut target = due(self);
             // Fresh input waits a fraction of a period at most: too short for a timer.
-            let margin = if self.pacing.is_fresh() { spin.max(FRESH_SPIN) } else { spin };
+            let margin = if self.pace.input.is_fresh() { spin.max(FRESH_SPIN) } else { spin };
             if target > Instant::now() + margin {
-                let wake = follow && self.sens.relative;
-                if let Some(raw) = self.raw.as_ref() {
-                    raw.wake_on_move(wake && !self.pacing.is_fresh());
+                let wake = follow && self.feed.sens.relative;
+                if let Some(raw) = self.feed.raw.as_ref() {
+                    raw.wake_on_move(wake && !self.pace.input.is_fresh());
                     if wake && !raw.is_empty() {
                         // A report came just before: look again at once.
                         el.set_control_flow(ControlFlow::Poll);
@@ -293,7 +293,7 @@ impl App {
                 return PlayWait::Sleep;
             }
             #[cfg(windows)]
-            let window_input = self.raw.is_none() || !self.sens.relative;
+            let window_input = self.feed.raw.is_none() || !self.feed.sens.relative;
             while Instant::now() < target {
                 #[cfg(windows)]
                 if window_input && window_input_waiting() {
@@ -302,7 +302,7 @@ impl App {
                 }
                 // The event loop cannot change modes here. Check only the producer's
                 // queue until an event arrives, avoiding an atomic swap on every spin.
-                if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
+                if self.feed.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
                     self.drain_input();
                     target = target.min(due(self));
                 }

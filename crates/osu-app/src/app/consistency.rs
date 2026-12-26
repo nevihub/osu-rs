@@ -42,7 +42,7 @@ impl App {
     fn manual_play(&self) -> bool {
         self.play
             && !self.args.auto
-            && self.replay.is_none()
+            && self.watch.replay.is_none()
             && self.args.exit_after.is_none()
             && !self.mods.assist.relax
             && !self.mods.assist.autopilot
@@ -51,14 +51,14 @@ impl App {
     fn drill_key(&self) -> String {
         let mut mods = self.mods;
         mods.rate = self.rate;
-        format!("{}-{:016x}", self.md5, fingerprint((mods, self.args.extras, self.pitch_kept, crate::settings::stable_rules())))
+        format!("{}-{:016x}", self.map_info.md5, fingerprint((mods, self.args.extras, self.music.pitch_kept, crate::settings::stable_rules())))
     }
 
     fn setup_snapshot(&self, a: &osu_audio::AudioStats) -> Setup {
         let mut s = Setup::new();
         s.insert("Refresh".into(), "Unknown".into());
-        s.insert("Mouse buttons".into(), if self.mouse_buttons { "On" } else { "Off" }.into());
-        let input = match (crate::settings::raw_input(), self.raw_mode_active(), self.sens.raw_thread_active) {
+        s.insert("Mouse buttons".into(), if self.feed.mouse_buttons { "On" } else { "Off" }.into());
+        let input = match (crate::settings::raw_input(), self.raw_mode_active(), self.feed.sens.raw_thread_active) {
             (false, ..) => "System cursor",
             (true, false, _) => "Relative unavailable",
             (_, true, true) => "Raw Input",
@@ -84,11 +84,11 @@ impl App {
         s.insert("Period".into(), format!("{} frames", a.period_frames));
         s.insert(
             "Global offset".into(),
-            format!("{:+.2} ms", self.offsets.fixed_ms - self.platform_offset_ms - offsets::tempo_offset_ms(self.rate, self.pitch_kept)),
+            format!("{:+.2} ms", self.timing.offsets.fixed_ms - self.timing.platform_ms - offsets::tempo_offset_ms(self.rate, self.music.pitch_kept)),
         );
-        s.insert("Extra offset".into(), format!("{:+.2} ms", self.offsets.extra_ms));
-        s.insert("Map".into(), self.md5.clone());
-        s.insert("Map offset".into(), format!("{:+.2} ms", self.offsets.beatmap_ms));
+        s.insert("Extra offset".into(), format!("{:+.2} ms", self.timing.offsets.extra_ms));
+        s.insert("Map".into(), self.map_info.md5.clone());
+        s.insert("Map offset".into(), format!("{:+.2} ms", self.timing.offsets.beatmap_ms));
         s
     }
 
@@ -117,7 +117,7 @@ impl App {
     }
 
     pub(super) fn consistency_key(&mut self, code: KeyCode, repeat: bool) -> bool {
-        if !self.ctrl || !self.manual_play() || crate::edition::pure() {
+        if !self.modifiers.ctrl || !self.manual_play() || crate::edition::pure() {
             return false;
         }
         if code == KeyCode::KeyJ {
@@ -159,7 +159,7 @@ impl App {
                 }
             }
             KeyCode::KeyY => {
-                if self.raw_mode_active() && !self.paused && self.screen == PlayPhase::Play {
+                if self.raw_mode_active() && !self.pause.paused && self.screen == PlayPhase::Play {
                     self.checks.mouse.advance();
                     self.checks.valid = false;
                     self.checks.status = "Use short passes away from screen edges".into();
@@ -252,7 +252,7 @@ impl App {
             return;
         }
         self.checks.refreshed = Some(now);
-        if self.checks.mouse.active() && (!self.raw_mode_active() || self.paused || !self.sens.focused) {
+        if self.checks.mouse.active() && (!self.raw_mode_active() || self.pause.paused || !self.feed.sens.focused) {
             self.checks.mouse = Default::default();
             self.checks.status = "Mouse test interrupted. Ctrl+Y to restart.".into();
         }

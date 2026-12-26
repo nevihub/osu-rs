@@ -14,13 +14,13 @@ pub(super) struct Controls {
 impl App {
     pub(super) fn pause_controls(&self) -> Option<Controls> {
         (!crate::edition::pure() && self.screen == PlayPhase::Pause
-            && self.paused
-            && !self.resume_wait
+            && self.pause.paused
+            && !self.resume.waiting
             && self.fail_at.is_none()
-            && self.replay.is_none()
+            && self.watch.replay.is_none()
             && !self.args.auto)
             .then_some(Controls {
-                lazer: self.lazer_play.is_some() && self.lazer_results(),
+                lazer: self.overlays.menus.is_some() && self.lazer_results(),
                 rate: self.rate,
                 ar: self.pf.map.difficulty.ar,
                 cs: self.pf.map.difficulty.cs,
