@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>osu-rs vs osu!lazer · Gameplay benchmarks</title>
-<meta name="description" content="At a 1,000 FPS cap, Pure used 75% less CPU and 79% less memory than osu!lazer on this PC. Pure had a shorter P99 frame gap in all eight rounds.">
+<meta name="description" content="Both clients ran close to the 1,000 FPS cap. On this PC, Pure used 75% less CPU and 79% less memory than osu!lazer.">
 <link rel="canonical" href="https://nevihub.github.io/osu-rs/compare.html">
 <link rel="icon" href="logo.png">
 <link rel="stylesheet" href="style.css">
 <meta property="og:title" content="osu-rs vs osu!lazer · Gameplay benchmarks">
-<meta property="og:description" content="At a 1,000 FPS cap, Pure used 75% less CPU and 79% less memory than osu!lazer on this PC. Pure had a shorter P99 frame gap in all eight rounds.">
+<meta property="og:description" content="Both clients ran close to the 1,000 FPS cap. On this PC, Pure used 75% less CPU and 79% less memory than osu!lazer.">
 <meta property="og:url" content="https://nevihub.github.io/osu-rs/compare.html">
 <meta property="og:image" content="https://nevihub.github.io/osu-rs/04-gameplay-argon-autoplay.png">
 </head>
@@ -17,17 +17,17 @@
 <header><a class="brand" href="./"><img src="logo.png" alt="" width="38" height="38">osu-rs</a>
 <nav><a href="compare.html">Benchmarks</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav></header>
 <main>
-<article><h1>Gameplay benchmarks</h1><p>At a 1,000 FPS cap, Pure used 75% less CPU and 79% less memory than osu!lazer on this PC. Pure had a shorter P99 frame gap in all eight rounds.</p>
+<article><h1>Gameplay benchmarks</h1><p>Both clients ran close to the 1,000 FPS cap. On this PC, Pure used 75% less CPU and 79% less memory than osu!lazer.</p><p>Pure also had a shorter P99 frame gap in all eight rounds. The median was 1.13 ms for Pure and 1.44 ms for lazer.</p>
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-1000-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="bench-1000-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="bench-1000-dark.svg">
   <img src="bench-1000-light.svg" alt="Pure used 185.5 MiB and 42.6% of one core versus 886.8 MiB and 168.3% for lazer. Median P99 frame gaps were 1.13 and 1.44 ms." width="100%">
-</picture><p class="note">December 25, 2026 · Gaster Blaster on autoplay · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060. Eight 60-second runs per client · Pure f10e239e and lazer 2026.1204.0-tachyon. Values above the round plot are medians. One logical core equals 100%.</p>
+</picture><p class="note">December 25, 2026 · Gaster Blaster on autoplay · 1080p borderless · 280 Hz · Ryzen 5 5600X and RTX 2060. Eight 60-second runs per client · Pure f10e239e and lazer 2026.1204.0-tachyon. One logical core equals 100%.</p>
 <h2>Frame pacing</h2>
-<table><thead><tr><th>Measurement</th><th>osu-pure</th><th>osu!lazer</th></tr></thead>
+<table><thead><tr><th>Median of eight runs</th><th>osu-pure</th><th>osu!lazer</th></tr></thead>
 <tbody><tr><td>Average FPS</td><td>1,000.0</td><td>994.9</td></tr><tr><td>P99 frame gap</td><td>1.13 ms</td><td>1.44 ms</td></tr><tr><td>P99.9 frame gap</td><td>1.38 ms</td><td>1.98 ms</td></tr><tr><td>P99 present to display</td><td>0.72 ms</td><td>1.61 ms</td></tr></tbody></table>
-<p>P99 is the gap that 99% of frames stayed at or below. Smaller is better. PresentMon tracked frame submissions and display timing. It cannot tell us how long a tap took to appear on screen.</p>
+<p>The cap limits both clients, so these results cannot establish maximum FPS. P99 is the gap that 99% of frames stayed at or below. Smaller is better. PresentMon tracked frame submissions and display timing. It cannot tell us how long a tap took to appear on screen.</p>
 <h2>What changed between runs?</h2><p>We alternated clients on one Windows 11 PC. PresentMon recorded hardware-composed independent flip in all 16 windows. Pure opened the map directly with Argon. Lazer started from its menus and its skin was unverified. Muting and exact start times also differed.</p>
 <p><a href="https://github.com/nevihub/osu-rs/tree/main/docs/bench#matched-borderless-runs">Versions and methodology</a> · <a href="https://github.com/nevihub/osu-rs/blob/main/docs/bench/windows-1000.json">All 16 runs</a></p></article><section><h2>Separate short playtest</h2>
 <p>On December 25, build f10e239e averaged <strong>999.4 FPS</strong> across six short plays on Windows with DX12 and an RTX 2060. Peak working set reached <strong>274 MiB</strong>.</p>
