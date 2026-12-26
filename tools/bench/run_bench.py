@@ -478,6 +478,8 @@ def refresh_hz():
 
 
 def client_exe(name, args):
+    if name == "lazer" and args.uncapped_pair:
+        return os.path.join(args.lazer_dir, "PaceBench.exe")
     return {"osu-rs": args.osu_rs, "lazer": os.path.join(args.lazer_dir, "osu!.exe"), "stable": args.stable}[name]
 
 
@@ -559,8 +561,10 @@ def prepare_client(name, args, sc, run_dir):
             raise Skip("Pure only supports the first search result")
         config = {"schema": 2, "display_mode": "fullscreen" if mode == "exclusive" else "borderless",
                   "frame_limit": cap, "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}
-        if cap == "1000":
+        if cap == "1000" or args.uncapped_pair:
             config.update(core.fullscreen_1000_settings(name, mode))
+            if args.uncapped_pair:
+                config["frame_limit"] = "unlimited"
         if pure and args.osu_rs_skin:
             config["skin"] = args.osu_rs_skin
         with open(settings, "w") as f:
@@ -598,8 +602,10 @@ def prepare_client(name, args, sc, run_dir):
         if others:
             raise Skip("another osu process is running (" + ", ".join(f"{n}:{p}" for p, n, _ in others) + "); lazer allows one instance and would hand over to it")
         notes["lazer_framework_ini_before"] = read_ini_keys(ini, {"WindowMode", "FrameSync", "ExecutionMode", "Renderer", "SizeFullscreen"})
-        changes = (core.fullscreen_1000_settings(name, mode) if cap == "1000" else
+        changes = (core.fullscreen_1000_settings(name, mode) if cap == "1000" or args.uncapped_pair else
                    {"WindowMode": LAZER_MODE[mode], "FrameSync": LAZER_SYNC[cap]})
+        if args.uncapped_pair:
+            notes["lazer_assembly"] = exe_identity(os.path.join(args.lazer_dir, "osu!.dll"))
         notes["lazer_framework_ini_requested"] = changes
         set_ini(ini, changes, os.path.join(run_dir, "lazer-framework.ini.bak"))
         return [exe], args.lazer_dir, env, notes, "lazer"
@@ -645,6 +651,9 @@ def pm_target_before_start(name, args):
 def run_one(name, args, sc, run_dir, idx):
     """One gameplay run of one client. Returns the result dict. Raises Skip when the client cannot be driven."""
     res = {"client": name, "round": idx}
+    if args.uncapped_pair and name == "lazer":
+        host_log = os.path.join(args.lazer_dir, "PaceBench.log")
+        offset = os.path.getsize(host_log) if os.path.isfile(host_log) else 0
     cmd, cwd, env, notes, keys_plan = prepare_client(name, args, sc, run_dir)
     res["notes"] = notes
     seconds = args.seconds
@@ -661,7 +670,7 @@ def run_one(name, args, sc, run_dir, idx):
         client = Client(cmd, cwd, env, subprocess.DEVNULL, subprocess.DEVNULL, registry=args._registry, resume=False)
         pid = client.pid
         res["pid"] = pid
-        pm = start_capture(args, pid, csv_path, timed=args.startup_timeout + 120 + seconds + 30, target=pm_target(name, pid))
+        pm = start_capture(args, pid, csv_path, timed=args.startup_timeout + 120 + seconds + 30, target=("pid", pid) if args.uncapped_pair else pm_target(name, pid))
         client.resume()
         log(f"{name}: started pid {pid}")
         hwnd, title, size, wpid = wait_window(client, 60)
@@ -683,7 +692,7 @@ def run_one(name, args, sc, run_dir, idx):
         pid = w[3]  # the process that owns the game window now (a re-launch changes it)
         res["measured_pid"] = pid
         def verify_display():
-            if sc["cap"] == "1000":
+            if sc["cap"] == "1000" or args.uncapped_pair:
                 current = client.biggest_window()
                 error = core.fullscreen_1000_error(current[2] if current else None, desktop_size(),
                                                    foreground_pid() == pid, refresh_hz(), args._pc["refresh_hz"])
@@ -729,7 +738,19 @@ def run_one(name, args, sc, run_dir, idx):
     if not os.path.isfile(csv_path):
         raise Skip("PresentMon wrote no CSV: " + pm_tail(pm_out) + " (PresentMon needs an administrator terminal: see tools/bench/README.md, \"Run the benchmark\")")
     stats = analyse_presents(csv_path, t0, t1, refresh_hz=args._pc.get("refresh_hz"),
-                            expected_pid=res["measured_pid"] if sc["cap"] == "1000" else None)
+                            expected_pid=res["measured_pid"] if sc["cap"] == "1000" or args.uncapped_pair else None)
+    if args.uncapped_pair:
+        if (stats.get("avg_fps") or 0) <= 1010:
+            raise Skip(f"cannot verify throughput above the stock cap: {stats.get('avg_fps')}")
+        res.update(qpc_bounds_ms=[t0 * 1000, t1 * 1000], presentmon_console=pm_out, present_buffer_size=16384)
+        if name == "lazer":
+            with open(host_log, "rb") as f:
+                f.seek(offset)
+                lines = f.read().decode("utf-8").splitlines()
+            proof = f" pid={pid} unlimited=True draw=2147483647 update=2147483647"
+            if not any(line.endswith(proof) for line in lines):
+                raise Skip("missing uncapped draw/update confirmation from the benchmark host")
+            res["host_rates"] = next(line for line in lines if line.endswith(proof))
     if sc["cap"] == "1000" and not (0 < (stats.get("avg_fps") or 0) <= 1010):
         raise Skip(f"missing frame intervals or average exceeds 1000 FPS by over 1%: {stats.get('avg_fps')}")
     res.update(stats)
@@ -1026,6 +1047,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scenario", choices=("exclusive", "borderless", "launch"), default="borderless",
                     help="exclusive / borderless: gameplay in that window mode, run separately; launch: start to usable main menu (borderless)")
+    ap.add_argument("--uncapped-pair", action="store_true", help="muted 1080p benchmark builds of Pure and lazer (PaceBench)")
     ap.add_argument("--cap", choices=("unlimited", "vsync", "1000"), default="unlimited", help="1000 selects the muted 1920x1080 osu-rs/lazer pair")
     ap.add_argument("--start", choices=("cold", "warm"), default="warm", help="launch scenario: cold needs --cold-cmd; warm primes the file cache first")
     ap.add_argument("--clients", default=",".join(CLIENTS), help="comma list of: osu-rs, lazer, stable (leaving one out makes no comparison)")
@@ -1093,6 +1115,12 @@ def validate(args):
         problems.append("a client is listed twice")
     if args.rounds < core.MIN_ROUNDS and not args.allow_few_rounds:
         problems.append(f"{args.rounds} rounds is below the {core.MIN_ROUNDS} that a comparison needs (--allow-few-rounds for a script check)")
+    if args.uncapped_pair:
+        if (args.cap != "unlimited" or args.scenario != "borderless" or args.backend != "dx12"
+                or os.path.basename(args.osu_rs).lower() != "osu-pure.exe"
+                or set(clients) != {"osu-rs", "lazer"} or args.osu_rs_sound or args.pm_check
+                or args.presentmon_mode == "off"):
+            problems.append("--uncapped-pair needs muted borderless unlimited Pure and lazer with DX12 and PresentMon")
     if args.cap == "1000":
         if set(clients) != {"osu-rs", "lazer"} or args.scenario not in ("exclusive", "borderless"):
             problems.append("--cap 1000 requires --clients osu-rs,lazer and exclusive or borderless gameplay")
@@ -1187,10 +1215,10 @@ def run_scenario(args, out, clients):
                 log(f"{name}: two failures and no good run, not tried again; the scenario will be marked incomplete")
             time.sleep(args.pause)
         # A mismatched path cannot become a valid matched pair by adding more rounds.
-        if sc["cap"] == "1000" and sc["window_mode"] == "borderless" and core.paired_mode_problems(runs, "borderless"):
+        if (sc["cap"] == "1000" or args.uncapped_pair) and sc["window_mode"] == "borderless" and core.paired_mode_problems(runs, "borderless"):
             log("Stopping after this round: borderless presentation paths differ.")
             break
-    if sc["cap"] == "1000":
+    if sc["cap"] == "1000" or args.uncapped_pair:
         mode_problems.extend(core.paired_mode_problems(runs, sc["window_mode"]))
     mode_problems = sorted(set(mode_problems))
     fixed = {"window_mode": sc["window_mode"], "cap": sc["cap"], "map_search": args.map_search, "seconds": args.seconds,
@@ -1319,8 +1347,8 @@ def main():
         sys.exit(pm_check(args, out))
     clients = [c.strip() for c in args.clients.split(",") if c.strip()]
     args._pc = pc_info()
-    if args.cap == "1000" and list(args._pc["desktop"]) != [1920, 1080]:
-        sys.exit("--cap 1000 needs a 1920x1080 desktop before launching either client")
+    if (args.cap == "1000" or args.uncapped_pair) and list(args._pc["desktop"]) != [1920, 1080]:
+        sys.exit("paired capture needs a 1920x1080 desktop before launching either client")
     log(f"output folder: {out}")
     log(f"desktop {args._pc['desktop'][0]}x{args._pc['desktop'][1]} at {args._pc['refresh_hz']} Hz; GPU/driver: {args._pc['gpu_driver']}; map search: {args.map_search!r}")
     sc = run_scenario(args, out, clients)

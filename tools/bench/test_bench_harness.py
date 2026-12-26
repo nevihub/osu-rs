@@ -397,7 +397,7 @@ class LaunchArming(unittest.TestCase):
             def start(self):
                 events.append("stdout reader armed")
 
-        args = mock.Mock(startup_timeout=0.3, _registry=None, _pm=mock.Mock(mode="direct"), _pc={}, osu_rs="osu-rs.exe",
+        args = mock.Mock(startup_timeout=0.3, uncapped_pair=False, _registry=None, _pm=mock.Mock(mode="direct"), _pc={}, osu_rs="osu-rs.exe",
                          lazer_dir="V:/lazer", stable="C:/s/osu!.exe")
         sc = {"window_mode": "borderless", "cap": "unlimited", "kind": "launch", "id": "launch-warm"}
         with tempfile.TemporaryDirectory() as d, \

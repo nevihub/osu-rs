@@ -7,17 +7,19 @@ from statistics import median
 CLIENTS = ("osu-rs", "lazer")
 CAPPED = ("exclusive-1000", "borderless-1000")
 UNLIMITED = "exclusive-unlimited"
-SCENARIOS = (*CAPPED, UNLIMITED)
+MATCHED = "borderless-unlimited"
+SCENARIOS = (*CAPPED, UNLIMITED, MATCHED)
 UNLIMITED_COLUMNS = [
     "round", "client", "avg_fps", "low_1pct_fps", "frame_ms_p99", "frame_ms_p99_9",
     "frame_ms_max", "cpu_percent_of_one_core_avg", "working_set_mb_peak", "frames_in_window",
 ]
 UNLIMITED_ROWS = [
-    ("frame_ms_max", "Worst stutter spike", "ms in 60 s · lower is better", ".2f"),
+    ("avg_fps", "Average FPS", "Higher is better", ",.0f"),
     ("low_1pct_fps", "1% low FPS", "Higher is better", ",.0f"),
     ("frame_ms_p99_9", "Frame time (P99.9)", "ms · rare hiccups · lower is better", ".2f"),
     ("frame_ms_p99", "Frame time (P99)", "ms · lower is better", ".2f"),
-    ("working_set_mb_peak", "Peak memory", "MiB · lower is better", ".0f"),
+    ("cpu_percent_of_one_core_avg", "CPU use", "% of one logical core", ".1f"),
+    ("working_set_mb_peak", "Peak working set", "MiB · lower is better", ".0f"),
 ]
 COLUMNS = [
     "round", "client", "avg_fps", "frame_ms_p99", "frame_ms_p99_9",
@@ -82,14 +84,14 @@ def extract(play, date, digest):
 
 def medians(data):
     rows, n, cols = data["runs"], data["rounds"], data["columns"]
-    unlimited = data["scenario"] == UNLIMITED
+    unlimited = data["scenario"] in (UNLIMITED, MATCHED)
     schemas = (UNLIMITED_COLUMNS,) if unlimited else (COLUMNS, LEGACY_COLUMNS)
     if (data.get("sample") or data["scenario"] not in SCENARIOS or cols not in schemas
             or n < 8 or n % 2 or len(rows) != 2 * n or data["refresh_hz"] <= 1 or data["seconds"] <= 0):
         raise ValueError("need at least eight complete, balanced rounds")
     if set(data["modes"]) != set(CLIENTS) or not all(data["modes"].values()):
         raise ValueError("missing presentation mode")
-    if data["scenario"] == "borderless-1000" and data["modes"]["osu-rs"] != data["modes"]["lazer"]:
+    if data["scenario"] in ("borderless-1000", MATCHED) and data["modes"]["osu-rs"] != data["modes"]["lazer"]:
         raise ValueError("borderless presentation paths differ")
     first = CLIENTS.index(rows[0][1])
     for i, row in enumerate(rows):
@@ -100,6 +102,8 @@ def medians(data):
             raise ValueError("invalid gameplay metric")
         if not unlimited and row[2] > 1010:
             raise ValueError("exceeded the 1,000 FPS cap")
+        if data["scenario"] == MATCHED and (data.get("edition") != "Pure" or row[2] <= 1010):
+            raise ValueError("expected Pure benchmark pair above the stock cap")
         if unlimited:
             _, _, fps, low, p99, p999, worst, _, _, frames = row
             if (low > fps or not p99 <= p999 <= worst or type(frames) is not int
@@ -110,8 +114,8 @@ def medians(data):
 
 def render(data, theme, wide):
     pure = data.get("scenario") == "pure-playtest"
-    unlimited = data["scenario"] == UNLIMITED
-    matched_pure = data.get("edition") == "Pure" and data["scenario"] == "borderless-1000"
+    unlimited = data["scenario"] in (UNLIMITED, MATCHED)
+    matched_pure = data.get("edition") == "Pure" and data["scenario"] in ("borderless-1000", MATCHED)
     client_name = "osu-pure" if matched_pure else "osu-rs"
     dark = theme["bg"].lower() != "#ffffff"
     bg, fg, muted, pink, blue, rail = (
@@ -135,6 +139,8 @@ def render(data, theme, wide):
         step = 68 if wide else 92
         height = 130 + step * len(rows) + (78 if wide else 94)
 
+    if matched_pure and unlimited:
+        title = "Both frame caps lifted"
     if matched_pure:
         height += 240
     parts = [
@@ -177,7 +183,7 @@ def render(data, theme, wide):
             text(x, 309, i+1, 14, muted, 400, "middle")
     else:
         text(pad, 88, f'1080p · {data["refresh_hz"]} Hz · median of {data["rounds"]} runs × {data["seconds"]:g} s', 14, muted)
-        for x, color, label in [(pad+5, pink, client_name), (pad+106, blue, "osu!lazer" + (" (cap lifted)" if unlimited else ""))]:
+        for x, color, label in [(pad+5, pink, client_name), (pad+106, blue, "osu!lazer" + (" (cap lifted)" if unlimited and not matched_pure else ""))]:
             dot(x, 111, color)
             text(x+12, 116, label, 15, color, 600)
         for i, (key, label, unit, fmt) in enumerate(rows):
@@ -199,8 +205,8 @@ def render(data, theme, wide):
         y = 130 + len(rows)*step
         line(pad, y, end)
         if matched_pure:
-            text(pad, y+30, "P99 frame gap by round (ms)", 17, fg, 700)
-            column = data["columns"].index("frame_ms_p99")
+            text(pad, y+30, "Average FPS by round" if unlimited else "P99 frame gap by round (ms)", 17, fg, 700)
+            column = data["columns"].index("avg_fps" if unlimited else "frame_ms_p99")
             gaps = {(r[0], r[1]): r[column] for r in data["runs"]}
             lo, hi = min(gaps.values()), max(gaps.values())
             stride = (end-pad) / data["rounds"]
@@ -211,11 +217,11 @@ def render(data, theme, wide):
                 for i, color in enumerate((pink, blue)):
                     dot(x, round(points[i]), color, 6)
                     offset = 22 if points[i] > points[1-i] or (points[0] == points[1] and i == 0) else -13
-                    text(x, round(points[i])+offset, f"{gaps[rnd,CLIENTS[i]]:.2f}", 14, color, 600, "middle")
+                    text(x, round(points[i])+offset, format(gaps[rnd,CLIENTS[i]], ",.0f" if unlimited else ".2f"), 14, color, 600, "middle")
                 text(x, y+222, rnd, 14, muted, 400, "middle")
             y += 240
             line(pad, y, end)
-        mode = "Borderless" if data["scenario"] == "borderless-1000" else "Fullscreen"
+        mode = "Borderless" if data["scenario"] in ("borderless-1000", MATCHED) else "Fullscreen"
         text(pad, y+25, f"{mode} requested in both clients", 14, fg, 600)
         names = {"Hardware: Legacy Flip": "Exclusive fullscreen", "Composed: Flip": "Composited by Windows"}
         for i, client in enumerate(CLIENTS):

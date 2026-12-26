@@ -29,11 +29,24 @@ class PublicPair(unittest.TestCase):
                 svg = (Path(out) / name).read_text(encoding="utf-8")
                 self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
                 labels = list(ET.fromstring(svg).itertext())
-                for value in ("2.16", "15.03", "1,684", "694", "0.70", "1.58",
-                              "0.52", "1.29", "209", "898", "2026-12-14"):
-                    self.assertIn(value, labels)
-                for label in ("Exclusive fullscreen", "Composited by Windows", "cap lifted"):
+                metrics = paired_chart.medians(self.uncapped)
+                for key, label, _, fmt in paired_chart.UNLIMITED_ROWS:
+                    self.assertIn(label, labels)
+                    for value in metrics[key]:
+                        self.assertIn(format(value, fmt), labels)
+                for label in ("Both frame caps lifted", "Average FPS by round", "osu-pure", "osu!lazer", "Borderless"):
                     self.assertIn(label, svg)
+                for row in self.uncapped["runs"]:
+                    self.assertIn(format(row[2], ",.0f"), labels)
+
+    def test_matched_uncapped_rejects_stock_cap_and_different_modes(self):
+        for change in (dict(edition="practice"), dict(modes={"lazer": "flip", "osu-rs": "other"})):
+            with self.assertRaises(ValueError):
+                paired_chart.medians({**self.uncapped, **change})
+        self.uncapped["runs"][0][2] = 1000
+        self.uncapped["runs"][0][-1] = 60000
+        with self.assertRaisesRegex(ValueError, "stock cap"):
+            paired_chart.medians(self.uncapped)
 
     def test_uncapped_data_cannot_be_used_as_a_capped_pair_or_vice_versa(self):
         for data, scenario in ((self.uncapped, "exclusive-1000"), (self.data, "exclusive-unlimited")):
@@ -131,6 +144,16 @@ class Capture(unittest.TestCase):
                        dict(presentmon_console="1 ETW buffers were lost\nStopped recording.")):
             with self.assertRaises(ValueError):
                 export_uncapped.check_run({**run, **change})
+
+    def test_matched_capture_accepts_only_process_name_warning(self):
+        run = dict(client="osu-rs", foreground_at_end=True, pid=5, measured_pid=5, present_buffer_size=16384,
+                   setup=dict(cap_requested="unlimited", window_mode_requested="borderless", exe=dict(path="osu-pure.exe")),
+                   notes=dict(backend_requested="dx12"), resolution=dict(window=[1920, 1080], desktop=[1920, 1080]),
+                   presentmon_console=export_uncapped.NAME_WARNING + "\nStarted recording.\nStopped recording.")
+        export_uncapped.check_run(run, matched=True)
+        for extra in ("warning: unknown", "1 ETW buffers were lost"):
+            with self.assertRaises(ValueError):
+                export_uncapped.check_run({**run, "presentmon_console": run["presentmon_console"] + "\n" + extra}, matched=True)
 
     def test_only_one_source_and_mode_inside_measured_window(self):
         with tempfile.TemporaryDirectory() as d:

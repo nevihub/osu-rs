@@ -70,10 +70,9 @@ not verify identical skins, audio workload or map timestamps.
 
 ### Rebuild the README graphics
 
-The README shows the [matched 1,000 FPS comparison](../../docs/bench/windows-1000.json)
-and the [six Pure plays](../../docs/bench/pure-20261225.json). The detailed results also show the
-[uncapped runs](../../docs/bench/windows-unlimited.json) with different presentation modes.
-Comparison bars show per-client medians. Pure bars show each play’s P99 interval.
+The README separates [uncapped throughput](../../docs/bench/windows-unlimited.json)
+from [efficiency near 1,000 FPS](../../docs/bench/windows-1000.json). Both comparisons use
+per-client medians. The separate [six Pure plays](../../docs/bench/pure-20261225.json) show each play’s P99 interval.
 Regenerate both sizes and themes, then copy the 12 SVGs to the root of the gh-pages checkout.
 
 ```sh
@@ -83,14 +82,36 @@ python -I tools/readme/bench_chart.py docs/bench/windows-1000.json
 python -I -m unittest discover tools/bench -p test_paired_chart.py
 ```
 
-The December 14 uncapped test used a separate launcher that enabled the framework's
-`AllowBenchmarkUnlimitedFrames` switch. The regular launcher keeps its ceiling even with
-`FrameSync=Unlimited`. To verify an existing capture from that test, run
-`python -I tools/bench/export_uncapped.py <exclusive-unlimited-directory>` and compare its JSON
-with the public file. This reads the recorded `run.json` and PresentMon CSV in each round folder.
-The source hash covers the SHA-256 digests of those two files in that order, in play order.
-The export omits process IDs, settings and local paths. The two clients used different
-presentation modes, recorded separately in the JSON and on the chart.
+### Uncapped Pure vs lazer
+
+Use isolated benchmark builds. At revision `63f55bb9`, remove only the
+`Self::Unlimited if crate::edition::pure() => 1000.0,` arm in `FrameLimit::cap_at`
+in a disposable checkout. Build with `cargo build --locked --release -p osu-app --bin osu-pure`.
+Keep the test executable separate from your installed game.
+
+For the portable copy of lazer 2026.1204.0-tachyon, use the [PaceBench entry point](PaceBench.cs)
+compiled against the portable osu.Framework and osu.Game assemblies with a Windows .NET apphost
+named `PaceBench.exe` loading `PaceBench.dll` beside `osu!.dll`. This launcher requires a muted
+portable framework.ini. It enables `AllowBenchmarkUnlimitedFrames` and logs the actual draw and
+update limits for its PID. The stock launcher keeps its ceiling even with `FrameSync=Unlimited`.
+
+With the desktop and map prepared as above, run from the main checkout in PowerShell.
+Replace the two example paths with your isolated builds.
+
+```powershell
+python -B tools/bench/run_bench.py --uncapped-pair --cap unlimited --scenario borderless --clients osu-rs,lazer --backend dx12 --rounds 8 --seconds 60 --start-attempts 1 --osu-rs D:/test/osu-pure.exe --lazer-dir V:/lazer-bench/pkg/lib/app --out D:/test/results
+python -I tools/bench/export_uncapped.py D:/test/results/borderless-unlimited
+```
+
+Check the run log and gameplay selection before saving the exported JSON. This preset targets PCs
+where **both** builds exceed 1,010 FPS in every run, so it can catch a stock build left in place.
+It cannot validate uncapping on slower hardware. Each capture targets a PID. The exporter accepts
+the specific PresentMon warning about process-name lookup for those PID captures and rejects
+other warnings, lost events, mismatched PIDs and changes in presentation mode.
+The source hash covers the SHA-256 digests of each run’s `run.json` and PresentMon CSV, in play order.
+The public export omits process IDs and local paths.
+
+### Capped pair
 
 To check a fresh **capped** capture, use an output directory outside the checkout.
 The export needs at least eight complete rounds in alternating order. It rejects missing metrics,

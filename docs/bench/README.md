@@ -2,7 +2,7 @@
 
 [Back to osu-rs](../../README.md) · [1,000 FPS](#1000-fps) · [macOS](#macos-gameplay)
 
-[Fresh Pure vs lazer comparison and all eight rounds](#matched-borderless-runs)
+[Uncapped gameplay](#uncapped-gameplay) · [Matched 1,000 FPS runs](#matched-borderless-runs)
 
 ## Pure playtest
 
@@ -28,48 +28,40 @@ On December 25, 2026, [Pure f10e239e](https://github.com/nevihub/osu-rs/commit/f
 
 ## Windows
 
-For the closest comparison, start with the [matched 1,000 FPS runs](#matched-borderless-runs). The uncapped and limiter sweep results predate Pure.
+### Uncapped gameplay
 
-We played *Gaster Blaster* on autoplay at 1920×1080 on a 280 Hz display. The PC ran Windows 11 with a Ryzen 5 5600X and a GeForce RTX 2060.
+**December 25, 2026** · With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer. Lazer submitted more frames in every round. Pure had shorter gaps among the slowest 1% of frames in every round.
 
-### Uncapped gameplay · December 14, 2026
+<picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="bench-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="bench-dark.svg">
+  <img src="bench-light.svg" alt="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer." width="100%">
+</picture>
 
-osu-rs submitted more frames in all eight rounds. **The fullscreen modes differed.** osu-rs used exclusive fullscreen with Vulkan. Windows composited osu!lazer. For a comparison with the same display mode, see the [borderless results](#matched-borderless-runs).
-
-<p align="center">
-  <picture>
-    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="bench-dark-narrow.svg">
-    <source media="(max-width: 700px)" srcset="bench-light-narrow.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="bench-dark.svg">
-    <img alt="Windows at 1080p with both frame caps lifted. osu-rs ran in exclusive fullscreen and Windows composited lazer. The table below gives the measurements." src="bench-light.svg" width="100%">
-  </picture>
-</p>
-
-Each client ran for 60 seconds per round. We alternated which went first. These are the medians of the eight runs per client.
-
-| Measurement | osu-rs | osu!lazer |
+| Median of eight runs | osu-pure | osu!lazer |
 | --- | ---: | ---: |
-| Average FPS | 2,756 | 2,140 |
-| 1% low FPS | 1,684 | 694 |
-| Frame gap (P99) | 0.520 ms | 1.294 ms |
-| Frame gap (P99.9) | 0.702 ms | 1.578 ms |
-| CPU use (one logical core = 100%) | 100.4% | 231.3% |
-| Peak memory (working set) | 209 MiB | 898 MiB |
+| Average FPS | 1,747 | 1,863 |
+| 1% low FPS | 921 | 736 |
+| Frame gap (P99) | 0.986 ms | 1.143 ms |
+| Frame gap (P99.9) | 1.169 ms | 1.561 ms |
+| CPU use (one logical core = 100%) | 65.2% | 218.0% |
+| Peak working set | 233 MiB | 905 MiB |
 
-FPS counts frames submitted to Windows. The monitor still refreshed at 280 Hz. Neither test measured the delay from a tap to a pixel or a hitsound.
+We alternated which client went first on *Gaster Blaster* in muted autoplay. Each run measured 60 seconds on Windows 11 with a Ryzen 5 5600X and GeForce RTX 2060. All 16 runs used 1920×1080 borderless at 280 Hz. PresentMon recorded hardware-composed independent flip throughout.
+
+FPS counts frames submitted to Windows. The monitor still refreshed at 280 Hz. We calculated each run’s 1% low by averaging the longest 1% of frame intervals, rounding the count up, then dividing 1,000 by that average in milliseconds. Neither metric measures input latency.
 
 <details>
-<summary>How we lifted the cap and checked the numbers</summary>
+<summary>How we lifted both caps and verified the runs</summary>
 
-A test launcher ran osu!lazer 2026.1204.0-tachyon with the framework’s `AllowBenchmarkUnlimitedFrames` switch enabled. We checked that both the draw and update limits were lifted in each run. Normal gameplay has a 1,000 FPS ceiling. The osu-rs build tested the Vulkan change merged in [1f36bc6b](https://github.com/nevihub/osu-rs/commit/1f36bc6ba40b81e164a56d0f0424f5aa097d4f3b). It used MathiTuna. We couldn’t verify lazer’s skin.
-
-We checked 2,329,937 frame records against the measured processes and time windows. PresentMon reported one presentation mode per client and no lost events. It gave a zero swap-chain address for osu-rs, so we could not verify the swap chain’s identity. CPU use and memory came from process samples taken once a second.
-
-For each run, we calculated 1% low FPS by averaging the longest 1% of frame gaps, rounding the number of gaps up, then dividing 1,000 by that average in milliseconds. The single longest gap across all eight runs was 3.37 ms for osu-rs and 16.83 ms for lazer.
-
-[All 16 uncapped runs](windows-unlimited.json) · [Rebuild the charts](../../tools/bench/README.md#rebuild-the-readme-graphics)
+- We built [Pure 63f55bb9](https://github.com/nevihub/osu-rs/commit/63f55bb96ef6c7754b57bc2c2aafbc1a8aaed73b) with one change. We removed the 1,000 FPS ceiling for Unlimited in `FrameLimit::cap_at`. The [benchmark launcher](../../tools/bench/PaceBench.cs) enabled `AllowBenchmarkUnlimitedFrames` for portable lazer 2026.1204.0-tachyon. We checked its draw and update limits on each launch. These numbers apply to the benchmark builds.
+- Pure opened the map directly with Argon and DX12 requested. Lazer used its menus and automatic renderer selection. Its skin was unverified. Startup, muting and the exact section of the map could differ.
+- We rechecked 1,731,709 frame records against the measured process IDs and time windows. PresentMon warned about name lookup for short-lived or other users’ processes. We captured by PID and detected no lost events. CPU and working set came from one-second process samples.
 
 </details>
+
+[All 16 uncapped runs and build hashes](windows-unlimited.json) · [Capture and rebuild the charts](../../tools/bench/README.md#uncapped-pure-vs-lazer)
 
 ### 1,000 FPS
 

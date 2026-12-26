@@ -26,7 +26,20 @@ Pick a map from your library, choose your mods and play for a local score. Pure 
 
 **Parity is a work in progress.** We’re testing timing, skins and the offline interface against lazer before adding extras. There’s no login, ranked submission, multiplayer, editor or support for other rulesets. [See what we test](docs/LAZER-PORT.md) and [what’s still missing](docs/PORT-CHECKLIST.md).
 
-## How much lighter?
+## Uncapped gameplay
+
+With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer.
+
+<picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
+  <img src="docs/bench/bench-light.svg" alt="With both caps lifted, lazer averaged 1,863 FPS and Pure averaged 1,747 FPS. Pure’s 1% low was 25% higher at 921 FPS versus 736 FPS for lazer." width="100%">
+</picture>
+
+These are medians of eight 60-second runs per client on one PC. Both benchmark builds bypassed the normal 1,000 FPS limit. [See the test setup and all 16 runs](docs/bench/README.md#uncapped-gameplay).
+
+## CPU and memory at 1,000 FPS
 
 Both clients ran close to the 1,000 FPS cap. On this PC, Pure used **75% less CPU and 79% less memory** than osu!lazer.
 
