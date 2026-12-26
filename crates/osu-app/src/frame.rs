@@ -220,6 +220,10 @@ mod transition_tests {
         assert_eq!(frames.len(), 189);
         let mut gate = PracticeEntry::new(-572.0, -572.0);
         gate.attach(true, false);
+        // Captures travel between hosts. Identify the clock by the first present sample,
+        // not the OS running this test. Check the entire trace against one clock.
+        let windows_clock = frames[63]["gameplay_time"].as_f64().unwrap() == 7.5;
+        let mut entered = None;
         for (i, frame) in frames.iter().enumerate() {
             let time = frame["time"].as_f64().unwrap();
             assert_eq!(time, (i * 4) as f64);
@@ -231,7 +235,24 @@ mod transition_tests {
                 gate.holding = false;
             }
             assert_eq!(!gate.holding, node["present"].as_bool().unwrap(), "presence at {time}");
-            assert_eq!(!gate.holding, frame["gameplay_time"].as_f64().unwrap() > 0.0, "playback at {time}");
+            let expected = if gate.holding {
+                0.0
+            } else {
+                let elapsed = time - *entered.get_or_insert(time);
+                if windows_clock {
+                    // lazer: FramedBeatmapClock.cs FramedBeatmapClock and InterpolatingFramedClock.ProcessFrame.
+                    // Windows HDDT capture starts at 7.5 ms. After three steps the one-step
+                    // lead over the source decays with the beatmap clock’s 80 ms half-life.
+                    let drift = 6.0 * (1.0 - (-(elapsed - 12.0).max(0.0) / 80.0).exp2());
+                    7.5 + elapsed * 1.5 - drift
+                } else {
+                    // lazer: UiGame.OnHostStep precedes the player update. On the zero-offset
+                    // trace TrackVirtualManual.UpdateState takes the next step as its reference.
+                    (elapsed - 4.0).max(0.0) * 1.5
+                }
+            };
+            let actual = frame["gameplay_time"].as_f64().unwrap();
+            assert!((expected - actual).abs() < 1e-9, "playback at {time}: expected {expected}, got {actual}");
         }
     }
 

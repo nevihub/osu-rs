@@ -115,7 +115,7 @@ def medians(data):
 def render(data, theme, wide):
     pure = data.get("scenario") == "pure-playtest"
     unlimited = data["scenario"] in (UNLIMITED, MATCHED)
-    matched_pure = data.get("edition") == "Pure" and data["scenario"] in ("borderless-1000", MATCHED)
+    matched_pure = data.get("edition") == "Pure" and data["scenario"] in (*CAPPED, MATCHED)
     client_name = "osu-pure" if matched_pure else "osu-rs"
     dark = theme["bg"].lower() != "#ffffff"
     bg, fg, muted, pink, blue, rail = (
@@ -221,7 +221,7 @@ def render(data, theme, wide):
                 text(x, y+222, rnd, 14, muted, 400, "middle")
             y += 240
             line(pad, y, end)
-        mode = "Borderless" if data["scenario"] in ("borderless-1000", MATCHED) else "Fullscreen"
+        mode = "Borderless" if data["scenario"] in ("borderless-1000", MATCHED) else "Exclusive fullscreen" if matched_pure else "Fullscreen"
         text(pad, y+25, f"{mode} requested in both clients", 14, fg, 600)
         names = {"Hardware: Legacy Flip": "Exclusive fullscreen", "Composed: Flip": "Composited by Windows"}
         for i, client in enumerate(CLIENTS):

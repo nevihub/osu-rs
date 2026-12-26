@@ -28,6 +28,17 @@ class CaptureTests(unittest.TestCase):
                               snapshots=[dict(host_time=n * 4, time=4, sample=value)]), indent=2)
         path.write_bytes((raw + "\n").encode())
 
+    def test_old_oracle_refusal_stops_before_publication_or_retry(self):
+        def refuse(cmd, **kwargs):
+            self.assertIn("--require-silent-audio", cmd)
+            raise port.subprocess.CalledProcessError(1, cmd)
+
+        with patch.object(port.subprocess, "run", side_effect=refuse) as run:
+            with self.assertRaises(port.subprocess.CalledProcessError):
+                port.capture(self.oracle, "dotnet", self.output, ["hud-hddt"], False)
+        run.assert_called_once()
+        self.assertEqual(list(self.output.rglob("*.json")), [])
+
     def test_hitsound_repeats_must_match_the_actual_sample_store(self):
         attempts = []
         def run(cmd, **kwargs):

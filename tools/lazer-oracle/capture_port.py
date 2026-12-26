@@ -199,7 +199,8 @@ def repeat(scratch, rel, command, env):
     for attempt in range(1, tries + 1):
         out = scratch / str(attempt) / rel
         out.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([*command, "-o", str(out)], cwd=ROOT, env=env, check=True, timeout=120)
+        # Older builds accept "No sound" but can still open the speakers. Force those builds to reject the command.
+        subprocess.run([*command, "--require-silent-audio", "-o", str(out)], cwd=ROOT, env=env, check=True, timeout=120)
         key = fingerprint(out)
         if key in seen:
             print(f"{rel} matched on runs {seen[key]} and {attempt}", flush=True)

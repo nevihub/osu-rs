@@ -94,7 +94,7 @@ def capture_player(c, out, fps, size):
     env.setdefault("ORACLE_TIMEOUT_S", "1800")  # the oracle steps every 4 ms from time 0: a late start takes long
     ot = sorted({gf.BG_TIME_MS} | {float(-(-(t - lead + gf.CLOCK_START_MS) // 4) * 4) for t in times})
     t0 = time.time()
-    run([oracle_exe(), "ui-tree", "player", "--map", mp, "--only-present", "--skin", skin, "--pixels", "--size", size,
+    run([oracle_exe(), "ui-tree", "player", "--require-silent-audio", "--map", mp, "--only-present", "--skin", skin, "--pixels", "--size", size,
          "--times", ",".join(f"{t:g}" for t in ot), "-o", oracle_json], env)
     secs_oracle = time.time() - t0
     osnaps = sorted((s for s in json.load(open(oracle_json))["snapshots"] if s["time"] != gf.BG_TIME_MS), key=lambda s: s["time"])
@@ -125,7 +125,7 @@ def capture_screen(c, out, fps, size):
     env.setdefault("ORACLE_TIMEOUT_S", "1800")
     oracle_json = os.path.join(out, "oracle.json")
     times_arg = ",".join(f"{t:g}" for t in ot)
-    cmd = [oracle_exe(), "ui-tree", c["target"], "--map", mp, "--pixels", "--size", size, "--times", times_arg, "-o", oracle_json]
+    cmd = [oracle_exe(), "ui-tree", c["target"], "--require-silent-audio", "--map", mp, "--pixels", "--size", size, "--times", times_arg, "-o", oracle_json]
     if c.get("inactive"):
         cmd += ["--window-inactive", "--freeze-player-load"]
     if c.get("scores"):

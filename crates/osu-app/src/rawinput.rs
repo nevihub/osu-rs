@@ -8,10 +8,11 @@
 //! Which keys: Z and X by scan code (the physical key, like winit's `KeyCode::KeyZ`), the left and right mouse
 //! buttons. Everything else, typing in the menu included, still comes through winit.
 //!
-//! Cursor: each raw mouse report makes the thread sample the cursor with `GetCursorPos` and turn it into window
-//! (client) pixels; a button event is always preceded by a move event with the position at that instant. Raw input
-//! itself only gives relative motion, and lazer judges with absolute positions, so the cursor the user sees is the
-//! one that counts. The alternative, winit's `CursorMoved` with a time taken at the top of the handler, is stamped
+//! Cursor: a mouse only reports relative motion, so each of its reports makes the thread sample the cursor with
+//! `GetCursorPos` and turn it into window (client) pixels. A pen (OpenTabletDriver's absolute mode) reports where it is,
+//! and that position is taken from the report itself: it needs no assumption that Windows has already moved the cursor,
+//! and it keeps the fractions of a pixel. A button event is always preceded by a move event with the position at that
+//! instant. The alternative, winit's `CursorMoved` with a time taken at the top of the handler, is stamped
 //! when the event thread gets to it, which is what this module exists to avoid.
 //!
 //! All `unsafe` code of the app's input is in this file.
@@ -26,9 +27,10 @@ pub enum RawKind {
     /// `client` is the cursor (window pixels) when the button changed, so a press is judged where it happened
     /// even when the `Move` events before it were dropped.
     Button { button: Button, down: bool, client: [i32; 2] },
-    /// The cursor, in window pixels (client coordinates). `delta` is the report's own raw movement (`lLastX/Y`);
-    /// `None` for an absolute report, whose coordinates are not a movement.
-    Move { client: [i32; 2], delta: Option<[i32; 2]> },
+    /// The cursor, in window pixels (client coordinates): a pen's own position, fractions included (see [`absolute_point`]),
+    /// or the OS cursor. `delta` is the report's own raw movement (`lLastX/Y`); `None` for an absolute report, whose
+    /// coordinates are not a movement.
+    Move { client: [f32; 2], delta: Option<[i32; 2]> },
 }
 
 /// One stamped event: `qpc` is the `QueryPerformanceCounter` value when it arrived.
@@ -75,11 +77,24 @@ pub fn push_event(out: &mut rtrb::Producer<RawEvent>, o: &Overflow, ev: RawEvent
     true
 }
 
+/// The screen position of an absolute report (`lLastX/Y`) in pixels, fractions included. `area` is the screen the report
+/// spans as x, y, width, height. Kept on its last pixel, as Windows keeps the cursor.
+// lazer: osu-framework/osu.Framework/Platform/Windows/WindowsMouseHandler.SDL2.cs WindowsMouseHandler.onWndProcSDL2
+// (the origin of `area` is added and a report without MOUSE_VIRTUAL_DESKTOP spans the primary screen, as Windows documents for
+// RAWMOUSE: lazer uses its window there, which is the same thing in fullscreen on that screen)
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn absolute_point(last: [i32; 2], area: [i32; 4]) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        let (origin, size) = (area[i] as f32, area[i + 2] as f32);
+        origin + (last[i] as f32 / 65535.0 * size).clamp(0.0, (size - 1.0).max(0.0))
+    })
+}
+
 pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
 
 #[cfg(windows)]
 mod imp {
-    use super::{push_event, Overflow, RawEvent, RawKind, QUEUE_CAPACITY};
+    use super::{absolute_point, push_event, Overflow, RawEvent, RawKind, QUEUE_CAPACITY};
     use crate::motion_early_redraw::MotionWakeLatch;
     use crate::timed::Button;
     use std::sync::atomic::{fence, AtomicBool, AtomicIsize, Ordering};
@@ -97,9 +112,10 @@ mod imp {
         RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
         PostThreadMessageW, RegisterClassW, UnregisterClassW, HWND_MESSAGE, MSG, RI_KEY_BREAK, RI_KEY_E0, RI_MOUSE_LEFT_BUTTON_DOWN,
-        RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WM_QUIT,
+        RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, SM_CXSCREEN,
+        SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WM_QUIT,
         WNDCLASSW,
     };
 
@@ -173,6 +189,12 @@ mod imp {
             (to as i128 - from as i128) as f64 * 1000.0 / self.freq as f64
         }
     }
+
+    /// `RAWMOUSE.usFlags`: the report's coordinates are a position / over all screens / pixels already (lazer knows this last
+    /// one from the osu!tablet).
+    const MOUSE_MOVE_ABSOLUTE: u32 = 1;
+    const MOUSE_VIRTUAL_DESKTOP: u32 = 2;
+    const MOUSE_IN_PIXELS: u32 = 64;
 
     struct Shared {
         /// The game thread sleeps and wants the next cursor move to wake it (once: an 8 kHz mouse must not flood it).
@@ -361,16 +383,39 @@ mod imp {
         push_event(out, &shared.over, ev)
     }
 
-    /// The cursor in the game window's client pixels, if the game window is the foreground window.
-    fn cursor_client(shared: &Shared) -> Option<[i32; 2]> {
+    /// The game window, if it is the foreground window.
+    fn front_window(shared: &Shared) -> Option<HWND> {
         let hwnd = HWND(shared.hwnd.load(Ordering::Acquire) as *mut _);
         if hwnd.0.is_null() {
             return None;
         }
         // SAFETY: no arguments; returns the foreground window's handle (possibly null).
-        if unsafe { GetForegroundWindow() } != hwnd {
+        (unsafe { GetForegroundWindow() } == hwnd).then_some(hwnd)
+    }
+
+    /// Where an absolute report puts the cursor, in the game window's client pixels. `None` when the game window is not in front.
+    fn report_client(shared: &Shared, last: [i32; 2], flags: u32) -> Option<[f32; 2]> {
+        let hwnd = front_window(shared)?;
+        // SAFETY: plain calls, no arguments but the metric's index.
+        let area = unsafe {
+            if flags & MOUSE_VIRTUAL_DESKTOP != 0 {
+                [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| GetSystemMetrics(m))
+            } else {
+                [0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)]
+            }
+        };
+        let mut origin = POINT::default();
+        // SAFETY: `hwnd` is the game window's handle (a stale one makes the call fail, which is checked); `origin` is a valid POINT.
+        if !unsafe { ScreenToClient(hwnd, &mut origin) }.as_bool() {
             return None;
         }
+        let p = absolute_point(last, area);
+        Some([p[0] + origin.x as f32, p[1] + origin.y as f32])
+    }
+
+    /// The cursor in the game window's client pixels, if the game window is the foreground window.
+    fn cursor_client(shared: &Shared) -> Option<[i32; 2]> {
+        let hwnd = front_window(shared)?;
         let mut p = POINT::default();
         // SAFETY: `p` is a valid, writable POINT.
         unsafe { GetCursorPos(&mut p).ok()? };
@@ -429,16 +474,24 @@ mod imp {
             if !moved && !any_button {
                 return;
             }
-            let Some(client) = cursor_client(shared) else { return };
-            // MOUSE_MOVE_ABSOLUTE is bit 0 of usFlags: an absolute report's lastX/lastY are coordinates, not a movement.
-            let absolute = u32::from(m.usFlags.0) & 1 != 0;
+            // An absolute report's lastX/lastY are coordinates, not a movement.
+            let mode = u32::from(m.usFlags.0);
+            let absolute = mode & MOUSE_MOVE_ABSOLUTE != 0;
+            let at = if moved && absolute && mode & MOUSE_IN_PIXELS == 0 {
+                report_client(shared, [m.lLastX, m.lLastY], mode)
+            } else {
+                cursor_client(shared).map(|p| p.map(|v| v as f32))
+            };
+            let Some(at) = at else { return };
+            // A click carries the OS cursor, which a confined window stops at its edge.
+            let client = if any_button { cursor_client(shared).unwrap_or(at.map(|v| v.floor() as i32)) } else { [0; 2] };
             moved_on = moved;
             if moved {
                 // Pen timing (tablet_view): one stamp per report that moved the cursor.
                 crate::tablet_view::RING.note(qpc, absolute);
             }
             // The position first: a report's movement happens before its click.
-            let move_pushed = push(out, shared, RawEvent { qpc, kind: RawKind::Move { client, delta: (!absolute).then_some([m.lLastX, m.lLastY]) } });
+            let move_pushed = push(out, shared, RawEvent { qpc, kind: RawKind::Move { client: at, delta: (!absolute).then_some([m.lLastX, m.lLastY]) } });
             moved_pushed = moved && move_pushed;
             for (f, button, down) in buttons {
                 if flags & f != 0 {
@@ -595,6 +648,24 @@ type _Unused = Instant;
 mod tests {
     use super::*;
 
+    /// OpenTabletDriver sends `(int)(position / screen * 65535)` over the virtual screen: the position comes back to a
+    /// fifteenth of a pixel, with screens to the left and above, and never past the last pixel.
+    #[test]
+    fn an_absolute_report_gives_the_pens_own_position() {
+        // WindowsMouseHandler divides then multiplies in f32. Widening the division shifts this by one ULP.
+        assert_eq!(absolute_point([19, 0], [0, 0, 1920, 1080])[0], (19.0_f32 / 65535.0) * 1920.0);
+        for area in [[0, 0, 1920, 1080], [-2560, -360, 4480, 1440]] {
+            for want in [[0.5f64, 0.25], [960.37, 540.81], [1800.62, 1000.4]] {
+                let last: [i32; 2] = std::array::from_fn(|i| ((want[i] - f64::from(area[i])) / f64::from(area[i + 2]) * 65535.0) as i32);
+                let got = absolute_point(last, area);
+                for i in 0..2 {
+                    assert!((f64::from(got[i]) - want[i]).abs() < 0.07, "{got:?} is not {want:?}");
+                }
+            }
+            assert_eq!(absolute_point([65535, 65535], area), [(area[0] + area[2] - 1) as f32, (area[1] + area[3] - 1) as f32]);
+        }
+    }
+
     #[test]
     fn qpc_stamps_map_to_instants_within_microseconds() {
         let base = QpcBase::new();
@@ -619,7 +690,7 @@ mod queue_tests {
     use std::sync::atomic::Ordering;
 
     fn mv(i: i32) -> RawEvent {
-        RawEvent { qpc: i64::from(i), kind: RawKind::Move { client: [i, i], delta: None } }
+        RawEvent { qpc: i64::from(i), kind: RawKind::Move { client: [i as f32; 2], delta: None } }
     }
     fn btn(button: Button, down: bool, at: [i32; 2]) -> RawEvent {
         RawEvent { qpc: 0, kind: RawKind::Button { button, down, client: at } }

@@ -543,7 +543,7 @@ impl App {
                         let prev_pointer = self.pointer;
                         let d = delta.map(|d| [d[0] as f32, d[1] as f32]);
                         let before = self.sens.cursor.virtual_position();
-                        let shown = self.sens_move([client[0] as f32, client[1] as f32], d);
+                        let shown = self.sens_move(client, d);
                         self.checks.mouse.record(d, before, shown, e.qpc);
                         let Some(r) = self.renderer.as_ref() else { continue };
                         let cursor = r.screen_to_playfield(osu_render::window_to_view(shown));

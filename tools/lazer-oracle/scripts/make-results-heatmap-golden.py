@@ -24,7 +24,7 @@ def run(map_name, out_dir, tag):
     with open(script, "w") as f:
         json.dump(SCRIPT, f)
     out = os.path.join(out_dir, f"{map_name}.{tag}.json")
-    subprocess.run([ORACLE, "ui-tree", "results", "--map", f"reference/maps/{map_name}.osu", "--size", "1920x1080", "--times", "0,5000", "--hit-events", "--script", script, "-o", out], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([ORACLE, "ui-tree", "results", "--require-silent-audio", "--map", f"reference/maps/{map_name}.osu", "--size", "1920x1080", "--times", "0,5000", "--hit-events", "--script", script, "-o", out], check=True, stdout=subprocess.DEVNULL)
     return json.load(open(out))
 
 

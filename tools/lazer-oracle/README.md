@@ -2,6 +2,12 @@
 
 Runs osu!lazer's own code (NuGet `ppy.osu.Game` and `ppy.osu.Game.Rulesets.Osu`, pinned to 2026.1203.0) and writes its answers as JSON. Golden file format: `reference/golden/SCHEMA.md`.
 
+## Silent operation
+
+Rebuild before use. Run `dotnet path/to/lazer-oracle.dll --check-silence` to test device selection with simulated devices only. Stop if this fails. The framework can fall back to the speakers even when configured for "No sound". The oracle therefore blocks physical and default output devices before starting any command, including captures and child processes. Only the BASS silent mixer is allowed. The guard must install successfully on every run.
+
+The Python capture scripts pass `--require-silent-audio` so older builds reject the command before capture. If that option is unknown, rebuild the oracle. Keep the option in place.
+
 ## Build and run
 
 ```sh

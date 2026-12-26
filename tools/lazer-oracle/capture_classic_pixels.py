@@ -30,7 +30,7 @@ SKINS = {"nopieces": "no-slider-pieces", "oldspin": "old-spinner"}
 
 def command(name, dotnet, oracle):
     chart, times = CASES[name]
-    cmd = [dotnet, str(oracle), "ui-tree", "player", "--only-present", "--step-ms", "4",
+    cmd = [dotnet, str(oracle), "ui-tree", "player", "--require-silent-audio", "--only-present", "--step-ms", "4",
            "--skin", "classic", "--size", "1920x1080", "--pixels", "--playfield-only",
            "--window", "hidden", "--map", str(ROOT / f"reference/maps/{chart}.osu"),
            "--times", ",".join(map(str, times))]

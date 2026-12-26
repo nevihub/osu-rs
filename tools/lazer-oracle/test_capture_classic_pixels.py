@@ -77,6 +77,7 @@ class ClassicCaptureTests(unittest.TestCase):
             cmd = classic.command(name, "dotnet", Path("oracle.dll"))
             self.assertEqual(times, sorted(set(times)))
             self.assertTrue(all(t % 4 == 0 for t in times))
+            self.assertIn("--require-silent-audio", cmd)
             self.assertIn("--playfield-only", cmd)
             self.assertEqual(cmd[cmd.index("--window") + 1], "hidden")
             self.assertEqual("--skin-folder" in cmd, name in classic.SKINS)

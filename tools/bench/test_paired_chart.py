@@ -103,6 +103,15 @@ class PublicPair(unittest.TestCase):
                     bench_chart.write_all({**self.data, **changes}, out)
                 self.assertFalse(list(Path(out).iterdir()))
 
+    def test_pure_exclusive_keeps_client_name_and_actual_modes(self):
+        data = {**self.data, "scenario": "exclusive-1000",
+                "modes": {"osu-rs": "Hardware: Legacy Flip", "lazer": "Composed: Flip"}}
+        for layout in ("wide", "narrow"):
+            svg = bench_chart.render(data, "dark", layout)
+            self.assertIn("Exclusive fullscreen requested in both clients", svg)
+            self.assertIn("osu-pure · Exclusive fullscreen", svg)
+            self.assertIn("osu!lazer · Composited by Windows", svg)
+
     def test_borderless_needs_the_same_path(self):
         data = json.loads((DOCS / "windows-exclusive-1000.json").read_bytes())
         self.assertIn("Fullscreen requested", bench_chart.render(data, "dark", "wide"))

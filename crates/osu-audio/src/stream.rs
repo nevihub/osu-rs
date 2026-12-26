@@ -1365,6 +1365,12 @@ mod tests {
             assert!(Instant::now() < deadline, "the song's file is still open after truncation");
             std::thread::sleep(Duration::from_millis(1));
         }
+        // close_file drops the handle before the worker publishes its error.
+        // The weak reference alone does not synchronise with record_error.
+        while buf.state.error().is_none() {
+            assert!(Instant::now() < deadline, "the worker never reported the truncation");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(buf.state.error().as_deref().is_some_and(|e| e.contains("got shorter")));
     }
 

@@ -115,7 +115,7 @@ def main():
         env.setdefault("DOTNET_ROOT", os.path.abspath(os.path.join(HERE, "../../.tools/dotnet")))
         # an oracle time is a multiple of the 4 ms step: take the first step at or after the wanted gameplay time
         ot = sorted({BG_TIME_MS} | {float(-(-(t - lead + CLOCK_START_MS) // 4) * 4) for t in times})
-        cmd = [exe, "ui-tree", "player", "--map", args.map, "--only-present", "--skin", args.skin, "--trace", "--pixels", "--size", args.size,
+        cmd = [exe, "ui-tree", "player", "--require-silent-audio", "--map", args.map, "--only-present", "--skin", args.skin, "--trace", "--pixels", "--size", args.size,
                "--times", ",".join(f"{t:g}" for t in ot), "-o", oracle_json]
         if args.mods:
             cmd += ["--mods", args.mods]

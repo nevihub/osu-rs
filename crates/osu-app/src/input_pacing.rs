@@ -33,6 +33,12 @@ const OVERRUN: f64 = 1.15;
 const SHORT: f64 = 1.03;
 /// Longest wait for a report that is late by its usual jitter, in periods.
 const SLACK: f64 = 0.3;
+/// Longest report interval that counts as the cap's own rate, in periods.
+const MATCHED: f64 = 1.03;
+/// Longest distance between frames while a report at the cap's own rate is late, in periods.
+const PATIENCE: f64 = 1.5;
+/// How long the lead may hold back a report that comes at the cap's own rate, in periods.
+const HELD: f64 = 0.15;
 /// Report intervals looked at to predict the next report.
 const INTERVALS: usize = 5;
 
@@ -45,6 +51,8 @@ pub struct InputPacing {
     at: usize,
     /// Input came since the last frame looked.
     fresh: bool,
+    /// A button change must not be held for the next cursor report.
+    button_pending: bool,
 }
 
 impl InputPacing {
@@ -66,6 +74,7 @@ impl InputPacing {
 
     /// A press or release: worth a frame, no report rate.
     pub fn press(&mut self) {
+        self.button_pending = true;
         self.fresh = true;
     }
 
@@ -82,6 +91,7 @@ impl InputPacing {
     /// The frame took all the input there was.
     pub fn input_taken(&mut self) {
         self.fresh = false;
+        self.button_pending = false;
     }
 
     pub fn is_fresh(&self) -> bool {
@@ -133,13 +143,26 @@ impl InputPacing {
         let slack = (m * 0.1).min(p * 0.15).max(stray.min(p * SLACK));
         if m * OVERRUN >= p {
             // A frame for every report, and even steps between them.
+            let per_report = Self::frames_per_report(m / p);
+            let expected = report + secs(m);
+            // Reports at the cap's own rate leave no spare frame to pay the lead back with.
+            let matched = per_report == 1.0 && m <= p * MATCHED;
             if self.fresh {
+                // The lead is used up, and frames would stay this far behind every report from here on. Fall back to the
+                // next report instead, over two frames when one gap would be too long.
+                if matched && !self.button_pending && earliest > report + secs(p * HELD) && earliest > last + secs(p * MIN_GAP) {
+                    let stretched = last + secs(p * STRETCH);
+                    return earliest.max(if expected <= stretched { expected + secs(slack) } else { stretched });
+                }
                 return earliest;
             }
-            let step = m / Self::frames_per_report(m / p);
+            let step = m / per_report;
             let done = (last.saturating_duration_since(report).as_secs_f64() / step).round();
             let at = report + secs((done + 1.0) * step);
-            let expected = report + secs(m);
+            if matched {
+                // A frame just before a late report shows the pen where it was and costs the reports after it their place.
+                return (expected + secs(slack)).max(last + secs(p * PATIENCE));
+            }
             // The frame before the report is left out when the cap has no room for it.
             let full = step * OVERRUN < p && next > at + period;
             return if at + secs(step * 0.5) > expected || full { at.max(expected + secs(slack)) } else { at };
@@ -170,6 +193,11 @@ mod tests {
     /// Ten seconds at `cap` with a device at `hz` that jitters by up to `jitter` ms, moving during `moving` of each second.
     /// Waits end up to 60 us late and a frame takes `work` ms.
     fn simulate(cap: f64, hz: f64, jitter: f64, moving: f64, adaptive: bool) -> Run {
+        simulate_late(cap, hz, jitter, moving, adaptive, 0.0, 0.0)
+    }
+
+    /// [`simulate`] with a share `late` of the reports up to `by` ms later than their jitter (USB polling, a busy driver).
+    fn simulate_late(cap: f64, hz: f64, jitter: f64, moving: f64, adaptive: bool, late: f64, by: f64) -> Run {
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut rnd = move || {
             seed ^= seed << 13;
@@ -181,7 +209,7 @@ mod tests {
         let t0 = Instant::now();
         let ms = |t: f64| t0 + Duration::from_secs_f64(t / 1000.0);
         let reports: Vec<f64> = (0..(hz * 10.0) as usize)
-            .map(|i| 0.37 + i as f64 * 1000.0 / hz + (rnd() - 0.5) * 2.0 * jitter)
+            .map(|i| 0.37 + i as f64 * 1000.0 / hz + (rnd() - 0.5) * 2.0 * jitter + if late > 0.0 && rnd() < late { rnd() * by } else { 0.0 })
             .filter(|t| (t / 1000.0).fract() < moving)
             .collect();
         let period = Duration::from_secs_f64(1.0 / cap);
@@ -267,6 +295,47 @@ mod tests {
             // A plain cap out of step with the reports: up to a period, evenly spread.
             assert!(at(&run.delay, 0.5) <= p * 0.5 && at(&run.delay, 0.95) <= p * 0.95, "{what}: worse than a plain cap");
         }
+    }
+
+    /// OpenTabletDriver at 1000 Hz and a 1000 fps cap, with the report gaps of a real play (p99 1.09 to 1.15 ms): a late report
+    /// used to bring an extra frame, and once those had used up the lead every report waited up to a period.
+    #[test]
+    fn late_reports_of_a_1000_hz_pen_do_not_hold_the_later_ones_back() {
+        for hz in [999.9, 1000.0, 1000.1, 1000.6] {
+            for (late, by) in [(0.01, 0.3), (0.03, 0.3), (0.01, 0.8)] {
+                let run = simulate_late(1000.0, hz, 0.03, 1.0, true, late, by);
+                let what = format!("reports {hz} late {late} by {by}");
+                eprintln!(
+                    "{what}: delay p50 {:.3} p95 {:.3} p99 {:.3} max {:.3}, gap p99 {:.3} p99.9 {:.3} max {:.3}, fps {:.1}",
+                    at(&run.delay, 0.5), at(&run.delay, 0.95), at(&run.delay, 0.99), at(&run.delay, 1.0),
+                    at(&run.gaps, 0.99), at(&run.gaps, 0.999), at(&run.gaps, 1.0), run.fps
+                );
+                assert!(at(&run.delay, 0.95) < 0.1 && at(&run.delay, 0.99) < 0.5, "{what}: reports wait");
+                assert!(at(&run.gaps, 0.99) < 1.3 && at(&run.gaps, 1.0) < 1.6, "{what}: uneven frames");
+                assert!(run.fps > 990.0 && run.fps < 1003.0, "{what}: {} fps", run.fps);
+            }
+        }
+    }
+
+    #[test]
+    fn a_button_does_not_wait_for_the_next_pen_report_to_realign_frames() {
+        let period = Duration::from_millis(1);
+        let mut pacing = InputPacing::default();
+        let start = Instant::now();
+        let last = start + period * INTERVALS as u32;
+        for i in 0..=INTERVALS as u32 {
+            pacing.report(start + period * i);
+        }
+        pacing.frame_entered(last - Duration::from_micros(800));
+        let next = last + Duration::from_micros(2250);
+        let earliest = last + Duration::from_micros(250);
+        assert!(pacing.target(last, next, period) > earliest);
+        pacing.press();
+        assert_eq!(pacing.target(last, next, period), earliest);
+        pacing.input_taken();
+        pacing.frame_entered(last + Duration::from_micros(200));
+        pacing.report(last + period);
+        assert!(pacing.target(last + period, next + period, period) > earliest + period);
     }
 
     /// The rate of reports that have stopped must not let the frames run past the cap from then on.

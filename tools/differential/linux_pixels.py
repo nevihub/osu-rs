@@ -44,7 +44,7 @@ def capture(oracle, golden, name, command, times, size=HD, *, atlas="atlas.jsonl
     env = dict(os.environ, ORACLE_ISOLATE="1", ORACLE_TIMEOUT_S="1150", ORACLE_ATLAS_LOG=str(base.parent / atlas),
                SDL_AUDIO_DRIVER="dummy", ORACLE_HIDE_REPLAY_OVERLAY="0")
     env.update(extra or {})
-    args = [oracle, "ui-tree", *command.split(), "--size", size, "--times", times,
+    args = [oracle, "ui-tree", *command.split(), "--require-silent-audio", "--size", size, "--times", times,
             "--pixels", "--renderer", "vulkan", "--window", "hidden", "-o", f"{base}.json"]
     print("Capturing", name, flush=True)
     subprocess.run(args, cwd=ROOT, env=env, check=True, timeout=1200)

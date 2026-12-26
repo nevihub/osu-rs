@@ -106,7 +106,7 @@ def capture_lazer(c, wav, music, replay, env):
     end = c["start"] + c["dur"]
     # the oracle's clock starts 256 ms after its screen settled, at the lead-in start (never before -5000 ms on the maps used here)
     host_end = ORACLE_CLOCK_START_MS + (end + 5000.0) / rate + 200.0
-    cmd = [oracle_exe(), "ui-tree", "player", "--map", mp, "--only-present", "--skin", "argon", "--size", "640x480",
+    cmd = [oracle_exe(), "ui-tree", "player", "--require-silent-audio", "--map", mp, "--only-present", "--skin", "argon", "--size", "640x480",
            "--step-ms", f"{STEP_MS:g}", "--times", f"{host_end * 4:.0f}", "--audio-until", f"{end + 300.0:.0f}", "--audio-wav", os.path.abspath(wav), "--audio-file", os.path.abspath(os.path.join(ROOT, MUSIC)),
            "-o", os.path.abspath(wav) + ".tree.json"]
     if c["mods"]:

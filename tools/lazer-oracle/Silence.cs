@@ -1,17 +1,74 @@
 using System;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using HarmonyLib;
+using ManagedBass;
+using osu.Framework.Audio;
+using osu.Framework.Threading;
 
 namespace LazerOracle
 {
-    /// <summary>
-    /// Mutes this process's own Windows audio session (the default session every shared-mode stream of the process joins).
-    /// osu-framework's AudioManager.initCurrentDevice does not find "No sound" (the headless host's default) among the device
-    /// names and falls back to the system's default device, so a headless run would play the map out loud. Muting the
-    /// session silences the speakers and changes nothing lazer computes or the oracle records.
-    /// </summary>
     internal static class Silence
     {
-        public static void MuteThisProcess()
+        // AudioManager.initCurrentDevice tries the default output before BASS device zero,
+        // even when the host requested "No sound". Reject real devices on every selection,
+        // including retries after a device change. Keep the silent mixer for audio traces.
+        public static void RequireSilentAudio()
+        {
+            muteWindowsSession();
+            var harmony = new Harmony("lazer-oracle.silent-audio");
+            guard(harmony, typeof(AudioManager), "InitBass", [typeof(int)], nameof(allowSilentDevice));
+            guard(harmony, typeof(AudioThread), "InitDevice", [typeof(int), typeof(bool)], nameof(allowSilentBackend));
+        }
+
+        private static void guard(Harmony harmony, Type type, string name, Type[] args, string prefix)
+        {
+            var method = type.GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic, null, args, null);
+            if (method?.ReturnType != typeof(bool) ||
+                harmony.Patch(method, prefix: new HarmonyMethod(typeof(Silence), prefix)) == null)
+                throw new InvalidOperationException($"Cannot enforce silent audio at {type.Name}.{name}. Refusing to run.");
+        }
+
+        // A skipped bool method returns false, so the framework continues to its silent fallback.
+        private static bool allowSilentDevice(int __0) => __0 == Bass.NoSoundDevice;
+
+        private static bool allowSilentBackend(int __0, bool __1) => allowSilentDevice(__0) && !__1;
+
+        // Exercise the same prefixes on stand-ins. Never ask an actual driver to open a device.
+        public static void CheckGuard()
+        {
+            var harmony = new Harmony("lazer-oracle.silent-audio-test");
+            guard(harmony, typeof(Probe), "select", [typeof(int)], nameof(allowSilentDevice));
+            guard(harmony, typeof(Probe), "open", [typeof(int), typeof(bool)], nameof(allowSilentBackend));
+            new Probe().Check();
+            Console.WriteLine("Silent audio guard passed (simulated devices only).");
+        }
+
+        private sealed class Probe
+        {
+            private int calls;
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            private bool select(int device) { calls++; return true; }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            private bool open(int device, bool wasapi) { calls++; return true; }
+
+            public void Check()
+            {
+                foreach (int device in new[] { -1, 1, 2, 0, 3, 1, 0 })
+                {
+                    int before = calls;
+                    if (select(device) != (device == 0) || open(device, false) != (device == 0) ||
+                        open(device, true) || calls != before + (device == 0 ? 2 : 0))
+                        throw new InvalidOperationException($"Silent audio guard failed for device {device}.");
+                }
+            }
+        }
+
+        // Additional Windows-only protection. Never change the system volume.
+        private static void muteWindowsSession()
         {
             if (!OperatingSystem.IsWindows()) return;
             try
@@ -32,7 +89,7 @@ namespace LazerOracle
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"lazer-oracle: could not mute its audio session ({e.Message}); the run may be audible");
+                Console.Error.WriteLine($"lazer-oracle: could not mute its audio session ({e.Message}); the device guard is still required");
             }
         }
 

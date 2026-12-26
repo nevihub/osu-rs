@@ -1092,8 +1092,8 @@ fn drain_key_press_in_the_same_round_as_motion_judges_at_the_moved_cursor() {
             // plus the integer delta — compute the expectation the same way.
             let d = [(target[0] - seed[0]) as i32, (target[1] - seed[1]) as i32];
             shown_surface = [seed[0] as i32 as f32 + d[0] as f32, seed[1] as i32 as f32 + d[1] as f32];
-            events.push(RawEvent { qpc, kind: RawKind::Move { client: [seed[0] as i32, seed[1] as i32], delta: Some([0, 0]) } });
-            events.push(RawEvent { qpc, kind: RawKind::Move { client: [999, 999], delta: Some(d) } });
+            events.push(RawEvent { qpc, kind: RawKind::Move { client: seed.map(f32::trunc), delta: Some([0, 0]) } });
+            events.push(RawEvent { qpc, kind: RawKind::Move { client: [999.0, 999.0], delta: Some(d) } });
         }
         let os = [target[0] as i32, target[1] as i32];
         events.push(RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: os } });
@@ -1106,6 +1106,26 @@ fn drain_key_press_in_the_same_round_as_motion_judges_at_the_moved_cursor() {
     crate::settings::update_live(|s| *s = saved);
 }
 
+/// A pen's reports keep their fractions of a pixel up to the judge, and a tap in the same round lands on the last one, not on
+/// the OS cursor's whole pixel.
+#[test]
+fn drain_keeps_a_pens_sub_pixel_position_for_the_tap_behind_it() {
+    use crate::rawinput::{RawEvent, RawKind};
+    let saved = crate::settings::current();
+    let (mut app, _dev) = pointer_app(true, 1.0);
+    let qpc = crate::rawinput::qpc_now();
+    let at = [300.37_f32, 200.62];
+    app.raw = Some(crate::rawinput::RawInput::test_queue(vec![
+        RawEvent { qpc, kind: RawKind::Move { client: [280.0, 190.0], delta: None } },
+        RawEvent { qpc, kind: RawKind::Move { client: at, delta: None } },
+        RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: [280, 190] } },
+    ]));
+    app.drain_input();
+    let want = app.renderer.as_ref().unwrap().screen_to_playfield(osu_render::window_to_view(at));
+    crate::settings::update_live(|s| *s = saved);
+    assert!(app.input.z);
+    assert_eq!(app.input.cursor, want);
+}
 /// Bug c: a click fed to the resume target while the Notifications panel is shown must not resume —
 /// the panel took it. Once the panel closes, the same click on the target resumes as before.
 #[test]
@@ -1195,7 +1215,7 @@ fn drain_click_over_the_volume_overlay_never_reaches_gameplay() {
     assert_eq!(app.sens_move(over, Some([0.0, 0.0])), over, "the drawn cursor is seeded over the overlay");
     let qpc = crate::rawinput::qpc_now();
     app.raw = Some(crate::rawinput::RawInput::test_queue(vec![
-        RawEvent { qpc, kind: RawKind::Move { client: [over[0] as i32, over[1] as i32], delta: Some([0, 0]) } },
+        RawEvent { qpc, kind: RawKind::Move { client: over.map(f32::trunc), delta: Some([0, 0]) } },
         RawEvent { qpc, kind: RawKind::Button { button: Button::MouseLeft, down: true, client: [over[0] as i32, over[1] as i32] } },
     ]));
     app.drain_input();

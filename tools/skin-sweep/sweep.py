@@ -110,7 +110,7 @@ def run_oracle(dotnet, dll, skin_dir, case, dest_json, timeout):
     """Capture one case; retry the known cold-start catch-up cutoff. Returns error str or None."""
     chart, times, extra = CASES[case]
     dest_json.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [dotnet, str(dll), "ui-tree", "player", "--only-present", "--step-ms", "4",
+    cmd = [dotnet, str(dll), "ui-tree", "player", "--require-silent-audio", "--only-present", "--step-ms", "4",
            "--skin", "classic", "--skin-folder", str(skin_dir), "--size", "1920x1080",
            "--pixels", "--playfield-only", "--window", "hidden",
            "--map", str(ROOT / f"reference/maps/{chart}.osu"),

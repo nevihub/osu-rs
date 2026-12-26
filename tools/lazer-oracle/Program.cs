@@ -67,9 +67,15 @@ namespace LazerOracle
 
         public static int Main(string[] args)
         {
-            Silence.MuteThisProcess();
             try
             {
+                Silence.RequireSilentAudio();
+                if (args is ["--check-silence"])
+                {
+                    Silence.CheckGuard();
+                    return 0;
+                }
+
                 // judge runs in a copy of this program with one lazer constant changed (see LazerPatch)
                 if (args.Length > 0 && args[0] is "judge" or "pp-replay" && Environment.GetEnvironmentVariable("ORACLE_PATCHED") == null && Environment.GetEnvironmentVariable("ORACLE_NO_PATCH") == null)
                     return LazerPatch.RunPatched(args);
@@ -113,6 +119,9 @@ namespace LazerOracle
 
                     options[a == "-o" ? "--out" : a] = args[++i];
                 }
+                // A stale oracle rejects this option before dispatch. The guard is mandatory even without it.
+                else if (a == "--require-silent-audio")
+                    continue;
                 else if (a == "--only-present")
                     onlyPresent = true;
                 else if (a == "--pixels")
