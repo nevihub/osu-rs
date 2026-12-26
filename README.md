@@ -28,7 +28,9 @@ Pick a map from your library, choose your mods and play for a local score. Pure 
 
 ## How much lighter?
 
-At a 1,000 FPS cap, Pure used **75% less CPU and 79% less memory** than osu!lazer on this PC. Pure had a shorter P99 frame gap in all eight rounds.
+Both clients ran close to the 1,000 FPS cap. On this PC, Pure used **75% less CPU and 79% less memory** than osu!lazer.
+
+Pure also had a shorter P99 frame gap in all eight rounds. The median was 1.13 ms for Pure and 1.44 ms for lazer.
 
 <picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-1000-dark-narrow.svg">
@@ -37,9 +39,7 @@ At a 1,000 FPS cap, Pure used **75% less CPU and 79% less memory** than osu!laze
   <img src="docs/bench/bench-1000-light.svg" alt="Pure used 185.5 MiB and 42.6% of one core versus 886.8 MiB and 168.3% for lazer. Median P99 frame gaps were 1.13 and 1.44 ms." width="100%">
 </picture>
 
-Across eight runs per client, median FPS was **1,000.0 for Pure** and **994.9 for lazer**. The chart shows medians above the individual rounds.
-
-December 25, 2026 · *Gaster Blaster* on autoplay · 60 seconds per run · 1080p borderless at 280 Hz · Ryzen 5 5600X and RTX 2060. Pure `f10e239e` and lazer `2026.1204.0-tachyon` used the same presentation mode. Skin and startup paths could differ. [Setup and all 16 runs](docs/bench/README.md#matched-borderless-runs)
+December 25, 2026 · *Gaster Blaster* on autoplay · eight 60-second runs per client · 1080p borderless at 280 Hz · Ryzen 5 5600X and RTX 2060. Pure `f10e239e` and lazer `2026.1204.0-tachyon` used the same presentation mode. Skin and startup paths could differ. [Setup and all 16 runs](docs/bench/README.md#matched-borderless-runs)
 
 ## Play Pure
 

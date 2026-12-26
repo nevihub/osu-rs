@@ -84,7 +84,7 @@ Both used the new default of zero microseconds of busy waiting. The [six recorde
 
 ### Matched borderless runs
 
-**December 25, 2026** · Pure and lazer alternated starting order over eight rounds of 60 seconds each. PresentMon recorded Hardware Composed: Independent Flip throughout all 16 measured windows. Each table value is the median of eight runs. Pure averaged 1,000.0 FPS at the median and lazer 994.9 FPS.
+**December 25, 2026** · Pure and lazer alternated starting order over eight rounds of 60 seconds each. PresentMon recorded Hardware Composed: Independent Flip throughout all 16 measured windows. Each table value is the median of eight runs. Both clients ran close to the 1,000 FPS cap, so this test cannot tell us how fast either client could run uncapped.
 
 <p align="center">
   <picture>
@@ -95,8 +95,9 @@ Both used the new default of zero microseconds of busy waiting. The [six recorde
   </picture>
 </p>
 
-| During gameplay (lower is better) | osu-pure | osu!lazer |
+| Measurement | osu-pure | osu!lazer |
 | --- | ---: | ---: |
+| Average FPS | 1,000.0 | 994.9 |
 | Present → display (P99) | 0.72 ms | 1.61 ms |
 | Frame submission interval (P99) | 1.13 ms | 1.44 ms |
 | Tail frame interval (P99.9) | 1.38 ms | 1.98 ms |
