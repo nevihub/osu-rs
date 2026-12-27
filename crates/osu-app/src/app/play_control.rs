@@ -71,24 +71,32 @@ impl App {
     // InputManager.cs GetPendingInputs and FrameStabilityContainer.cs UpdateSubTree. The parent
     // delivers keys before the mouse, while the gameplay clock still holds the preceding update.
     pub(super) fn feed_events(&mut self, events: &[TimedInput]) {
+        self.feed_from(events, self.input_path());
+    }
+
+    pub(super) fn feed_from(&mut self, events: &[TimedInput], path: probe::Path) {
         let time_ms = self.feed.feeder.fed_to();
         if !self.args.lazer_input_timing || !time_ms.is_finite() || self.pause.paused || self.resume.waiting
             || self.entry.practice.holding || !self.play || self.screen != PlayPhase::Play || self.watch.replay.is_some() || self.over
         {
-            self.apply_events(events, true);
+            self.apply_events(events, path, true);
             return;
         }
-        self.note_reports(events);
-        for &event in events {
-            let ev = TimedInput { time_ms, ..event };
+        self.note_reports(events, false);
+        let step = self.live_step();
+        for (i, &ev) in events.iter().enumerate() {
+            if let Some(step) = step {
+                self.advance_live(ev.time_ms, step, false);
+            }
             if matches!(ev.kind, InputKind::Button { button: Button::Z | Button::X, .. }) {
-                self.apply_events(&[ev], false);
+                self.apply_events(&[ev], path, false);
             } else {
                 // Bound pending input if redraws stall even as the window continues to receive motion.
                 if self.feed.frame_mouse.len() == DRAIN_BATCH {
                     self.flush_frame_mouse();
                 }
-                self.feed.frame_mouse.push(ev);
+                let press_position = matches!(ev.kind, InputKind::Move { .. }) && is_press_position(events, i);
+                self.feed.frame_mouse.push(PendingPointer { event: ev, path, press_position });
             }
         }
     }
@@ -96,9 +104,12 @@ impl App {
     pub(super) fn flush_frame_mouse(&mut self) {
         if !self.feed.frame_mouse.is_empty() {
             let mut events = std::mem::take(&mut self.feed.frame_mouse);
-            // These share a timestamp. Keep every position and button in mouse handler order.
-            for ev in events.drain(..) {
-                self.apply_events(&[ev], false);
+            // Keep every position and button in mouse handler order.
+            for PendingPointer { event, path, press_position } in events.drain(..) {
+                if matches!(event.kind, InputKind::Move { .. }) && !press_position {
+                    self.stats.pending_motion.get_or_insert(event.stamp_qpc);
+                }
+                self.apply_events(&[event], path, false);
             }
             self.feed.frame_mouse = events;
         }
@@ -106,21 +117,23 @@ impl App {
 
     /// Tells the frame pacing and the stats what the devices sent. Once per event, when it arrives: input held back for
     /// lazer's update timing counts from its report, not from the frame that applies it.
-    fn note_reports(&mut self, events: &[TimedInput]) {
+    fn note_reports(&mut self, events: &[TimedInput], direct: bool) {
         for (i, ev) in events.iter().enumerate() {
             match ev.kind {
                 InputKind::Move { .. } if is_press_position(events, i) => {}
                 InputKind::Move { .. } => {
                     self.pace.input.report(self.feed.qpc.instant_of(ev.stamp_qpc));
-                    self.stats.pending_motion.get_or_insert(ev.stamp_qpc);
+                    if direct {
+                        self.stats.pending_motion.get_or_insert(ev.stamp_qpc);
+                    }
                 }
                 InputKind::Button { .. } => self.pace.input.press(),
             }
         }
     }
 
-    /// `arriving`: straight from the device, not noted by [`App::note_reports`] yet.
-    fn apply_events(&mut self, events: &[TimedInput], arriving: bool) {
+    /// `arriving` means the reports still need counting and use event-time judging.
+    fn apply_events(&mut self, events: &[TimedInput], path: probe::Path, arriving: bool) {
         if events.is_empty() || !self.play || self.watch.replay.is_some() {
             return;
         }
@@ -155,7 +168,7 @@ impl App {
                             self.close_menu();
                             if self.args.lazer_input_timing && start < events.len() {
                                 // Later events in the same drain are already live gameplay.
-                                return self.feed_events(&events[start..]);
+                                return self.feed_from(&events[start..], path);
                             }
                         }
                     }
@@ -173,7 +186,7 @@ impl App {
         }
         let events = &events[start..];
         if arriving {
-            self.note_reports(events);
+            self.note_reports(events, true);
         }
         // lazer: OsuFlashlight and LegacyCursorParticleSpewer receive every OnMouseMove before judge input merging.
         // Autopilot moves the cursor itself (lazer: OsuModAutopilot disables the mouse's position input), so the light follows that.
@@ -186,7 +199,7 @@ impl App {
                 }
             }
         }
-        let (qpc, path) = (self.feed.qpc, self.input_path());
+        let qpc = self.feed.qpc;
         let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
         let (sounds, sound_buf) = (&mut self.sound.player, &mut self.sound.buf);
         let key_overlay = &mut self.key_overlay;
@@ -195,7 +208,9 @@ impl App {
         // Feeder calls us after judging. Give the completing press the state from before
         // that event, even if a second button arrives in the same raw input batch.
         let mut completed = self.judge.score_completed();
-        self.feed.feeder.run(self.judge.as_mut(), &mut self.input, events, self.feed.mouse_buttons, |judge, input, ev, t| {
+        let mut outcomes = stats.trace.as_ref().map_or(0, |_| self.judge.played_judgements().len());
+        let after = |judge: &mut dyn Judging, input: &InputFrame, ev: &TimedInput, t: f64| {
+            let seen = if stats.trace.is_some() || matches!(ev.kind, InputKind::Button { .. }) { rawinput::qpc_now() } else { 0 };
             if let InputKind::Button { button, down: false } = ev.kind && *resume == Some(button) {
                 *resume = None;
             }
@@ -204,7 +219,6 @@ impl App {
             // The stamps of a key press, for the audio latency breakdown: the raw-input thread's reading and ours now.
             let mut stamps = osu_audio::HitStamps::default();
             if let InputKind::Button { down, .. } = ev.kind {
-                let seen = rawinput::qpc_now();
                 if down {
                     stamps = hit_stamps(path, ev.stamp_qpc, seen);
                 }
@@ -222,6 +236,11 @@ impl App {
                     stats.pending_stamp.get_or_insert(ev.stamp_qpc);
                 }
             }
+            if let Some(trace) = stats.trace.as_mut() {
+                let played = judge.played_judgements();
+                trace.record(ev, path, input.cursor, t, seen, &played[outcomes..]);
+                outcomes = played.len();
+            }
             if let Some(p) = sounds.as_mut() {
                 judge.take_sounds(sound_buf);
                 p.apply_timed(audio, sound_buf, stamps);
@@ -230,7 +249,12 @@ impl App {
             if input.mouse_seen {
                 trail.push(t, input.cursor, key_overlay.cursor.scale(t));
             }
-        });
+        };
+        if arriving {
+            self.feed.feeder.run(self.judge.as_mut(), &mut self.input, events, self.feed.mouse_buttons, after);
+        } else {
+            self.feed.feeder.before_update(self.judge.as_mut(), &mut self.input, events, self.feed.mouse_buttons, after);
+        }
     }
 
     /// lazer: DrawableOsuRuleset.load adds the analysis overlay for a ReplayPlayer.

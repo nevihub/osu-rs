@@ -241,9 +241,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
     // The mouse ownership in force at the load boundary: raw relative mode only with the thread running and
     // the retained high-precision setting on; `sync_raw_mode` keeps it there as the setting toggles.
     let sens = SensState::for_play(raw.is_some(), !args.no_raw_input && replay.is_none());
-    // The one analysis of this replay, started here at prepare (off the frame path) from the
-    // frames and map the replay player uses (a `.osr`, any other replay file, or autoplay);
-    // empty for a live play.
+    // Only Practice needs the background analysis for its mistake keys and timeline.
     let replay_stats = replay.as_ref().map_or_else(crate::replay_stats::ReplayStatsHolder::empty, |r| crate::replay_stats::ReplayStatsHolder::for_player(r, &pf.map, &args.extras));
     let frame_mouse = if args.lazer_input_timing && replay.is_none() {
         crate::diag::info("input_timing", "lazer update clock, keyboard before mouse");
@@ -251,6 +249,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
     } else {
         Vec::new()
     };
+    let trace = if replay.is_none() && !args.auto { super::input_trace::InputTrace::configured(&audio) } else { None };
     let app = App {
         args,
         pf,
@@ -391,6 +390,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         lead_in,
         start: now,
         pace: FramePace {
+            #[cfg(windows)]
+            frame_waiter: Default::default(),
             last_frame: now,
             next_frame: now,
             input: Default::default(),
@@ -400,7 +401,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         },
         // No clock reading yet. (Starting at 0.0 flagged every map whose lead-in is negative as a clock that
         // went backwards: the first frame reads, say, -785 ms.)
-        stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },
+        stats: Stats { last_clock: f64::NEG_INFINITY, trace, ..Stats::default() },
         done: false,
         failed: None,
         from_menu,

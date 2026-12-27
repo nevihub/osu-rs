@@ -277,6 +277,12 @@ pub trait Judging {
         self.frame(time_ms, input);
     }
 
+    /// A live report delivered before the next update advances the gameplay clock.
+    /// Preserve each press and release, but leave continuous tracking to the update.
+    fn before_update(&mut self, time_ms: f64, input: &InputFrame) {
+        self.input(time_ms, input);
+    }
+
     /// Instant restart: forget everything that happened.
     fn reset(&mut self) {}
 
@@ -373,6 +379,11 @@ pub trait Judging {
 
     /// Appends the judgements raised since the last call, in order (each pass of the judge, input events included).
     fn take_field_judgements(&mut self, _out: &mut Vec<osu_judge::Judgement>) {}
+
+    /// Non-consuming view for the optional input trace. Does not depend on HUD/skin feeds.
+    fn played_judgements(&self) -> &[osu_judge::Judgement] {
+        &[]
+    }
 
     /// What lazer's HUD reads from the score and health processors at map time `time_ms` (keys and performance points are the
     /// host's). Health has drained to `time_ms`, as lazer's `DrainingHealthProcessor` does at every frame.

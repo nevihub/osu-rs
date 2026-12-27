@@ -196,6 +196,7 @@ impl App {
     pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) -> PlayWait {
         self.expire_window_click();
         self.drain_input();
+        let update = self.tick_while_waiting();
         if self.window.is_none() || crate::pacing::occluded_wait(el, &self.window, &mut self.pace.occluded_tick, self.pace.occluded) {
             self.clear_early_redraw();
             return PlayWait::Sleep;
@@ -283,13 +284,14 @@ impl App {
                         return PlayWait::Sleep;
                     }
                 }
+                let wake_at_time = update.map_or(target - margin, |tick| tick.min(target - margin));
                 #[cfg(target_os = "macos")]
                 if spin.is_zero() {
-                    wake_at(target);
+                    wake_at(wake_at_time);
                 }
                 #[cfg(windows)]
                 crate::wake_clock::hold();
-                el.set_control_flow(ControlFlow::WaitUntil(target - margin));
+                el.set_control_flow(ControlFlow::WaitUntil(wake_at_time));
                 return PlayWait::Sleep;
             }
             #[cfg(windows)]

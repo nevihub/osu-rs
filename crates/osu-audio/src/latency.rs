@@ -342,6 +342,7 @@ pub struct HitLatencyBuckets {
 
 /// Lock-free recorder, written by the audio callback, read by anyone.
 pub(crate) struct LatencyRecorder {
+    pub trace: std::sync::OnceLock<crate::hit_trace::HitLog>,
     freq: i64,
     hits: AtomicU64,
     keyed: AtomicU64,
@@ -360,6 +361,7 @@ pub(crate) struct LatencyRecorder {
 impl LatencyRecorder {
     pub fn new() -> Self {
         Self {
+            trace: std::sync::OnceLock::new(),
             freq: qpc_freq(),
             hits: AtomicU64::new(0),
             keyed: AtomicU64::new(0),
@@ -379,6 +381,9 @@ impl LatencyRecorder {
     /// Records one hit sound the mixer started. `queued` is the trigger's own reading, `rendered` the callback's.
     #[inline]
     pub fn record(&self, stamps: HitStamps, queued: i64, rendered: i64, device_ns: u64) {
+        if let Some(log) = self.trace.get() {
+            log.record(crate::MixedHit { stamps, queued_qpc: queued, rendered_qpc: rendered, device_ns });
+        }
         self.record_parts(Parts::of(stamps, queued, rendered, device_ns, self.freq));
     }
 

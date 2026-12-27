@@ -222,6 +222,122 @@ mod window_mouse {
         assert!((a - b).abs() < 2.0, "{a} is not {b}");
     }
 
+    /// At 60 Hz VSync the gameplay updates are 4.167 ms apart. Keep the audio clock
+    /// running while the window thread is blocked on a frame and cannot deliver input.
+    fn before_wait(app: &mut App, qpc: i64, clock: f64) -> f64 {
+        crate::fps_view::set_monitor_hz(60.0);
+        crate::settings::update_live(|s| s.frame_limit = crate::settings::FrameLimit::VSync);
+        app.timing.offsets.extra_ms += clock + 1.0 - app.stamp_time(qpc);
+        app.feed.feeder.frame(app.judge.as_mut(), &app.input, clock);
+        let step = app.live_step().unwrap();
+        assert_eq!(step, 1000.0 / 240.0);
+        step
+    }
+
+    #[test]
+    fn a_surface_wait_cannot_move_a_window_press_across_a_grade_boundary() {
+        let _pure = crate::edition::TestPure::start();
+        let (mut app, _device) = live(true);
+        let down = ago(20.0);
+        let step = before_wait(&mut app, down, 1048.0);
+        queue(&mut app, vec![raw(Button::MouseLeft, true, down)]);
+        app.user_event();
+        app.tick_while_waiting();
+        app.advance_live(1064.0, step, true);
+        click(&mut app, MouseButton::Left, true);
+        app.advance_live(1080.0, step, true);
+        let hit = app.judge.result(0).unwrap();
+        assert_eq!((hit.time_ms, hit.kind), (1048.0, Judgement::Great));
+        assert_eq!(changes(&app), [(1048.0, true, false)]);
+    }
+
+    #[test]
+    fn a_surface_wait_cannot_let_a_raw_key_overtake_an_earlier_window_move() {
+        let _pure = crate::edition::TestPure::start();
+        let (mut app, _device) = live(true);
+        app.input.cursor = [12.0, 12.0];
+        let motion = ago(20.0);
+        let step = before_wait(&mut app, motion, 1038.0);
+        let key = motion + (9.0 * qpc_ticks_per_ms()) as i64;
+        assert_eq!(app.judge.field_judge().unwrap().cursor(), osu_core::Vec2::new(12.0, 12.0));
+        queue(&mut app, vec![
+            RawEvent { qpc: motion, kind: RawKind::Move { client: [40.0, 80.0], delta: Some([1, 1]) } },
+            raw(Button::Z, true, key),
+        ]);
+        app.user_event();
+        app.tick_while_waiting();
+        app.advance_live(1054.0, step, true);
+        // The OS position, not the raw packet's sampled client coordinates, owns the aim.
+        app.winit_event(InputKind::Move { cursor: [256.0, 192.0] });
+        app.drain_input();
+        app.advance_live(1080.0, step, true);
+        let hit = app.judge.result(0).expect("the previous update already moved onto the circle");
+        assert_eq!(hit.kind, Judgement::Great);
+        assert!((hit.time_ms - (1038.0 + 2.0 * step)).abs() < 1e-8);
+    }
+
+    #[test]
+    fn undelivered_moves_do_not_invent_aim_or_stall_keys_after_the_window_queue_drains() {
+        let _pure = crate::edition::TestPure::start();
+        let (mut app, _device) = live(true);
+        let motion = ago(20.0);
+        let step = before_wait(&mut app, motion, 1038.0);
+        let key = motion + (9.0 * qpc_ticks_per_ms()) as i64;
+        let moved = RawEvent { qpc: motion, kind: RawKind::Move { client: [30.0, 30.0], delta: None } };
+        queue(&mut app, vec![moved, moved, raw(Button::Z, true, key)]);
+        app.user_event();
+        app.expire_window_click();
+        app.advance_live(1080.0, step, true);
+        assert_eq!(app.input.cursor, [256.0, 192.0]);
+        assert!(app.input.z && app.feed.raw.as_ref().unwrap().is_empty());
+        assert_eq!(app.judge.result(0).unwrap().kind, Judgement::Great);
+    }
+
+    #[test]
+    fn a_coalesced_window_move_cannot_aim_a_press_that_preceded_it() {
+        let _pure = crate::edition::TestPure::start();
+        let (mut app, _device) = live(true);
+        app.input.cursor = [12.0, 12.0];
+        let motion = ago(22.0);
+        let step = before_wait(&mut app, motion, 1038.0);
+        let at = |ms| motion + (ms * qpc_ticks_per_ms()) as i64;
+        queue(&mut app, vec![
+            RawEvent { qpc: motion, kind: RawKind::Move { client: [30.0, 60.0], delta: Some([1, 1]) } },
+            raw(Button::Z, true, at(9.0)),
+            RawEvent { qpc: at(14.0), kind: RawKind::Move { client: [400.0, 300.0], delta: Some([2, 3]) } },
+        ]);
+        app.user_event();
+        app.tick_while_waiting();
+        // Only the final position reaches CursorMoved. The key was already down.
+        app.feed.sens.os.note([400.0, 300.0]);
+        app.winit_event(InputKind::Move { cursor: [256.0, 192.0] });
+        app.drain_input();
+        app.advance_live(1080.0, step, true);
+        assert!(app.input.z);
+        assert_eq!(app.input.cursor, [256.0, 192.0]);
+        assert!(app.judge.result(0).is_none());
+    }
+
+    #[test]
+    fn delayed_window_clicks_in_one_live_update_still_follow_the_keyboard() {
+        let _pure = crate::edition::TestPure::start();
+        let (mut app, _device) = live(true);
+        let down = ago(20.0);
+        let step = before_wait(&mut app, down, 1048.0);
+        let later = down + (0.5 * qpc_ticks_per_ms()) as i64;
+        queue(&mut app, vec![
+            RawEvent { qpc: down, kind: RawKind::Move { client: [10.0, 10.0], delta: Some([0, 0]) } },
+            raw(Button::MouseRight, true, down), raw(Button::Z, true, later), raw(Button::MouseRight, false, later),
+        ]);
+        app.user_event();
+        app.tick_while_waiting();
+        click(&mut app, MouseButton::Right, true);
+        click(&mut app, MouseButton::Right, false);
+        app.advance_live(1080.0, step, true);
+        assert_eq!(changes(&app), [(1048.0, true, false), (1048.0, true, true), (1048.0, true, false)]);
+        assert!(app.feed.sens.clicks.waiting.is_none());
+    }
+
     #[test]
     fn a_window_click_after_its_raw_report_is_judged_at_the_stamp_and_before_a_later_key() {
         let (mut app, _device) = live(false);
@@ -364,6 +480,7 @@ mod window_mouse {
     #[test]
     fn lazer_frame_timing_never_waits_and_takes_keys_before_window_clicks() {
         let (mut app, _device) = live(true);
+        app.stats.trace = Some(super::super::input_trace::InputTrace::new(&app.audio, 0.0));
         let update = app.feed.feeder.fed_to();
         queue(&mut app, vec![raw(Button::MouseRight, true, ago(30.0)), raw(Button::Z, true, ago(20.0))]);
         click(&mut app, MouseButton::Right, true);
@@ -371,6 +488,10 @@ mod window_mouse {
         app.flush_frame_mouse();
         assert!(app.feed.sens.clicks.waiting.is_none());
         assert_eq!(changes(&app), [(update, true, false), (update, true, true)]);
+        assert_eq!(app.stats.raw_buttons, 1);
+        let trace = app.stats.trace.as_ref().unwrap().export(&app.audio, app.feed.qpc);
+        assert_eq!(trace["events"][0]["source"], "Raw");
+        assert_eq!(trace["events"][1]["source"], "Winit");
     }
 
     #[test]
@@ -394,4 +515,364 @@ mod window_mouse {
             }
         }
     }
+}
+
+// Reuse play() at OD5, first circle at 1000 ms, previous update at 1048.75 ms.
+// lazer: SDLGameHost.cs CreateAvailableInputHandlers, InputManager.cs GetPendingInputs,
+// DrawableHitObject.cs UpdateResult, OsuHitWindows.cs SetDifficulty.
+#[test]
+fn same_grade_window_isolates_aim_when_crossing_the_circle() {
+    let centre = [256.0, 192.0];
+    let outside = [64.0, 32.0];
+    for frame_clock in [false, true] {
+        for entering in [false, true] {
+            for split in [false, true] {
+                let (mut app, _device) = play(frame_clock);
+                let (from, to) = if entering {
+                    (outside, centre)
+                } else {
+                    (centre, outside)
+                };
+                // Establish the earlier aim in a separate update, before the tested batch.
+                app.feed_events(&[TimedInput {
+                    time_ms: 1048.8125,
+                    kind: InputKind::Move { cursor: from },
+                    stamp_qpc: 0,
+                }]);
+                app.flush_frame_mouse();
+                app.feed
+                    .feeder
+                    .frame(app.judge.as_mut(), &app.input, 1048.875);
+                let events = [
+                    TimedInput {
+                        time_ms: 1049.0,
+                        kind: InputKind::Move { cursor: to },
+                        stamp_qpc: 0,
+                    },
+                    TimedInput {
+                        time_ms: 1049.25,
+                        ..button(Button::Z, true)
+                    },
+                ];
+                for part in events.chunks(if split { 1 } else { 2 }) {
+                    app.feed_events(part);
+                }
+                app.flush_frame_mouse();
+                let expected_aim = if frame_clock { from } else { to };
+                let frames = app.judge.recorded_frames().unwrap();
+                let press = frames.iter().find(|f| f.left).unwrap();
+                assert_eq!([press.x, press.y], expected_aim);
+                assert_eq!(press.time, if frame_clock { 1048.875 } else { 1049.25 });
+                assert_eq!(
+                    app.judge.result(0).map(|h| h.kind),
+                    (expected_aim == centre).then_some(Judgement::Great)
+                );
+                assert_eq!(app.input.cursor, to);
+            }
+        }
+    }
+}
+
+#[test]
+fn stationary_aim_isolates_the_inclusive_great_boundary() {
+    for frame_clock in [false, true] {
+        for stamp in [1049.375, 1049.5, 1049.625] {
+            let (mut app, _device) = play(frame_clock);
+            app.feed_events(&[TimedInput {
+                time_ms: stamp,
+                ..button(Button::Z, true)
+            }]);
+            app.flush_frame_mouse();
+            let t = if frame_clock { 1048.75 } else { stamp };
+            let hit = app.judge.result(0).unwrap();
+            assert_eq!(hit.time_ms, t);
+            assert_eq!(
+                hit.kind,
+                if t <= 1049.5 {
+                    Judgement::Great
+                } else {
+                    Judgement::Ok
+                }
+            );
+        }
+    }
+}
+
+// lazer: SliderInputManager.OnMouseMove stores the latest position. Update checks the
+// resulting action set and aim together, after all the input handlers have run.
+fn slider_batch(swap_keys: bool, finish_held: bool, strict: bool) {
+    let mut mods = Mods::none();
+    mods.assist.strict_tracking = strict;
+    let (mut app, _device) = super::resume_tests::test_app_with_mods(
+        b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,600,4,2,0,100,1,0\n[HitObjects]\n100,192,1000,2,0,L|240:192,1,140\n",
+        mods,
+    );
+    app.args.lazer_input_timing = true;
+    app.entry.practice.holding = false;
+    app.input.seed_pointer([100.0, 192.0]);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 500.0);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1000.0);
+    let key = |button, down| TimedInput { time_ms: 1100.2, kind: InputKind::Button { button, down }, stamp_qpc: 0 };
+    app.feed_events(&[TimedInput { time_ms: 1000.2, ..key(Button::Z, true) }]);
+    assert_eq!(app.judge.result(0).unwrap().kind, Judgement::Great);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1001.0);
+    // Two radii away keeps a hold, but can't recover a lost one.
+    let r = app.judge.field_judge().unwrap().map().objects[0].radius() as f32;
+    let aim = TimedInput { time_ms: 1099.5, kind: InputKind::Move { cursor: [123.0, 192.0 + 2.0 * r] }, stamp_qpc: 0 };
+    app.feed_events(&[aim]);
+    app.flush_frame_mouse();
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1100.0);
+    assert_eq!(app.judge.field_judge().unwrap().slider_tracking(0), Some(true));
+    if swap_keys {
+        app.feed_events(&[key(Button::Z, false)]);
+        if finish_held {
+            app.feed_events(&[key(Button::X, true)]);
+        }
+    } else {
+        app.feed_events(&[TimedInput { time_ms: 1100.1, ..moved() }]);
+        if finish_held {
+            app.feed_events(&[TimedInput { time_ms: 1100.3, ..aim }]);
+        }
+    }
+    app.flush_frame_mouse();
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1101.0);
+    assert_eq!(app.judge.field_judge().unwrap().slider_tracking(0), Some(finish_held));
+    if strict {
+        use osu_judge::{HitResult, NestedKind};
+        // The slider tail is force-missed on a real break, even if we recover before the end.
+        let tail = |a: &App| a.judge.played_judgements().iter()
+            .find(|j| j.nested == Some(NestedKind::Tail)).map(|j| j.result);
+        // lazer: DrawableSlider.Update copies the previous child update's tracking state.
+        assert_eq!(tail(&app), None);
+        for at in 1102..=1601 {
+            let cursor = [100.0 + (at - 1000) as f32 * 140.0 / 600.0, 192.0];
+            app.feed_events(&[TimedInput { time_ms: at as f64 - 0.1, kind: InputKind::Move { cursor }, stamp_qpc: 0 }]);
+            app.flush_frame_mouse();
+            app.feed.feeder.frame(app.judge.as_mut(), &app.input, at as f64);
+            if at == 1102 {
+                assert_eq!(tail(&app), (!finish_held).then_some(HitResult::LargeTickMiss));
+            }
+        }
+        assert_eq!(tail(&app), Some(if finish_held { HitResult::SliderTailHit } else { HitResult::LargeTickMiss }));
+    }
+}
+
+#[test]
+fn swapping_keys_in_one_update_does_not_drop_a_slider() {
+    slider_batch(true, true, false);
+    slider_batch(true, false, false);
+}
+
+#[test]
+fn a_pointer_excursion_in_one_update_does_not_drop_a_slider() {
+    slider_batch(false, true, false);
+    slider_batch(false, false, false);
+}
+
+#[test]
+fn strict_tracking_misses_the_tail_only_if_a_batch_ends_out_of_tracking() {
+    for swap in [true, false] {
+        for held in [true, false] {
+            slider_batch(swap, held, true);
+        }
+    }
+}
+
+// lazer: GameHost.updateFrameSyncMode, InputManager.Update, FrameStabilityContainer.UpdateSubTree.
+// At 60 Hz VSync and 2x draw limits both run gameplay at 240 Hz. Deliver the same reports
+// individually or as one drain after a slow present. The key belongs to the second update.
+#[test]
+fn pure_uses_the_previous_gameplay_update_even_when_drawing_stalls() {
+    use crate::settings::FrameLimit;
+    let _pure = crate::edition::TestPure::start();
+    crate::fps_view::set_monitor_hz(60.0);
+    for limit in [FrameLimit::VSync, FrameLimit::Limit2x] {
+        crate::settings::update_live(|s| s.frame_limit = limit);
+        for rate in [0.75, 1.0, 1.5] {
+            for stalled in [false, true] {
+                let (mut app, _device) = play(true);
+                app.rate = rate;
+                let start = app.feed.feeder.fed_to();
+                let step = app.live_step().unwrap();
+                assert_eq!(step, 1000.0 * rate / 240.0);
+                let reports = [
+                    TimedInput { time_ms: start + rate, ..moved() },
+                    TimedInput { time_ms: start + rate * 5.0, ..button(Button::Z, true) },
+                    TimedInput { time_ms: start + rate * 6.0, ..button(Button::Z, false) },
+                ];
+                if stalled {
+                    app.feed_events(&reports);
+                } else {
+                    app.feed_events(&reports[..1]);
+                    app.advance_live(start + step, step, true);
+                    app.feed_events(&reports[1..]);
+                }
+                app.advance_live(start + 40.0 * rate, step, true);
+                assert!(app.judge.result(0).is_none());
+                let frames = app.judge.recorded_frames().unwrap();
+                let down = frames.iter().find(|f| f.left).unwrap();
+                assert_eq!((down.time, down.x, down.y), (start + step, 64.0, 32.0));
+                assert!(!app.input.z);
+            }
+        }
+    }
+}
+
+#[test]
+fn pure_clock_does_not_round_a_press_to_the_draw_or_the_next_update() {
+    let _pure = crate::edition::TestPure::start();
+    crate::settings::update_live(|s| s.frame_limit = crate::settings::FrameLimit::Unlimited);
+    for (delay, assigned, grade) in [(1.0, 1048.75, Judgement::Great), (1.125, 1049.75, Judgement::Ok)] {
+        let (mut app, _device) = play(true);
+        let start = app.feed.feeder.fed_to();
+        let step = app.live_step().unwrap();
+        assert_eq!(step, 1.0);
+        app.advance_live(start + 0.5, step, true);
+        assert_eq!(app.feed.feeder.fed_to(), start);
+        app.feed_events(&[TimedInput { time_ms: start + delay, ..button(Button::Z, true) }]);
+        app.advance_live(start + 16.0, step, true);
+        let head = app.judge.result(0).unwrap();
+        assert_eq!((head.time_ms, head.kind), (assigned, grade));
+    }
+}
+
+#[test]
+fn live_clock_is_isolated_from_practice_replay_pause_and_non_play_screens() {
+    let (mut app, _device) = play(true);
+    assert!(app.live_step().is_none());
+    let _pure = crate::edition::TestPure::start();
+    assert!(app.live_step().is_some());
+    app.pause.paused = true;
+    assert!(app.live_step().is_none());
+    app.pause.paused = false;
+    app.args.lazer_input_timing = false;
+    assert!(app.live_step().is_none());
+    app.args.lazer_input_timing = true;
+    app.screen = PlayPhase::Results;
+    assert!(app.live_step().is_none());
+    app.watch_result();
+    assert!(app.watching_replay());
+    assert!(app.live_step().is_none());
+}
+
+#[test]
+fn watching_a_result_in_pure_keeps_lazer_replay_frames_without_practice_analysis() {
+    for pure in [false, true] {
+        let _edition = pure.then(crate::edition::TestPure::start);
+        let (mut app, _device) = play(true);
+        app.feed_events(&[button(Button::Z, true)]);
+        app.flush_frame_mouse();
+        let recorded = app.judge.recorded_frames().unwrap();
+        let press = recorded.iter().find(|f| f.left).unwrap();
+        app.screen = PlayPhase::Results;
+        app.watch_result();
+        assert!(app.watching_replay());
+        let replay = app.watch.replay.as_mut().unwrap();
+        // The built-in lazer ReplayAnalysisOverlay and the replay stepper both need the input.
+        assert_eq!(replay.analysis_frames().len(), recorded.len());
+        let frame = std::iter::from_fn(|| replay.take_until(1100.0)).find(|f| f.left).unwrap();
+        assert_eq!((frame.time, frame.x, frame.y), (press.time, press.x, press.y));
+        assert_eq!(app.watch.stats.analyses(), u32::from(!pure));
+        assert_eq!(app.watch.stats.generation() == 0, pure);
+    }
+}
+
+#[test]
+fn diagnostics_preserve_live_clock_after_a_stall_and_skip_unpresented_frames() {
+    let _pure = crate::edition::TestPure::start();
+    crate::settings::update_live(|s| s.frame_limit = crate::settings::FrameLimit::Unlimited);
+    let (mut app, _device) = play(true);
+    assert!(app.diag_record("play").get("input_trace").is_none());
+    app.stats.trace = Some(super::input_trace::InputTrace::new(&app.audio, 1000.0));
+    let start = app.feed.feeder.fed_to();
+    app.feed_from(&[button(Button::Z, true)], probe::Path::Winit);
+    app.advance_live(start + 102.0, app.live_step().unwrap(), true);
+    let trace = app.stats.trace.as_mut().unwrap();
+    trace.submitted(10, None, None);
+    trace.submitted(11, Some(400), Some(500));
+    app.over = true;
+    let diag = app.diag_record("quit");
+    let t = &diag["input_trace"];
+    assert_eq!(t["events"][0]["next_frame"], 10);
+    assert!(t["events"][0]["present_return_ms"].is_null());
+    assert_eq!(t["events"][0]["source"], "Winit");
+    assert_eq!(t["last_step_map_ms"], 1.0);
+    assert_eq!(t["live_updates"], 67);
+    assert_eq!(t["coalesced_ticks"], 35);
+    assert_eq!(t["pending"], 0);
+}
+
+#[test]
+fn frame_motion_latency_starts_when_a_real_report_reaches_the_drawn_cursor() {
+    for lazer in [true, false] {
+        let (mut app, _device) = play(lazer);
+        let key = TimedInput { stamp_qpc: 12, ..button(Button::Z, true) };
+        let motion = TimedInput { stamp_qpc: 13, ..moved() };
+        app.feed_events(&[TimedInput { time_ms: key.time_ms, stamp_qpc: 12, ..moved() }, key]);
+        app.flush_frame_mouse();
+        assert!(app.stats.pending_motion.is_none());
+        app.feed_events(&[motion]);
+        assert_eq!(app.stats.pending_motion.is_none(), lazer);
+        app.flush_frame_mouse();
+        assert_eq!(app.stats.pending_motion, Some(13));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_raw_press_can_be_followed_to_judgement_fake_mixer_and_next_presentation() {
+    use crate::sounds::plan::{self, Layers, PlanSettings, Resolved, Layer, Outcome};
+    struct Samples;
+    impl Layers for Samples {
+        fn hit(&self, sample: &osu_core::HitSample) -> Result<Resolved, String> {
+            self.plain(sample.name.as_str())
+        }
+        fn plain(&self, name: &str) -> Result<Resolved, String> {
+            let data = crate::wav_bytes(1, 48_000, 32, &0.2_f32.to_le_bytes().repeat(2400));
+            Ok(Resolved { outcome: Outcome::Found(Layer::Skin), lookup: name.into(), file: Some((name.into(), data)) })
+        }
+    }
+    let (mut app, mut device) = play(true);
+    let dev = device.downcast_mut::<osu_audio::FakeAudioDevice>().unwrap();
+    // Exercise the same zero master gain as --mute. Mixing must still publish timing,
+    // and no signal may reach even this simulated output.
+    crate::track_fx::set_volumes(&app.audio, &app.sound.settings.muted());
+    let map = Arc::clone(&app.pf.map);
+    let plan = Arc::new(plan::build(&map, &Samples, PlanSettings {
+        hitsound: 1.0, effect: 1.0, positional: 0.0, always_play_first_combo_break: true,
+    }).unwrap());
+    let (player, report) = SoundPlayer::load(&app.audio, Arc::clone(&plan)).unwrap();
+    assert!(report.undecodable.is_empty());
+    app.sound.player = Some(player);
+    app.judge = Box::new(PlayMode::new(map).with_sounds(plan));
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1048.75);
+    dev.step();
+    app.stats.trace = Some(super::input_trace::InputTrace::new(&app.audio, 1000.0));
+    let stamp = rawinput::qpc_now() - rawinput::qpc_ticks_per_ms() as i64;
+    app.feed_from(&[TimedInput { stamp_qpc: stamp, ..button(Button::Z, true) }], probe::Path::Raw);
+    let pending = app.stats.trace.as_ref().unwrap().export(&app.audio, app.feed.qpc);
+    assert_eq!(pending["pending"], 1);
+    assert!(pending["events"][0]["present_return_ms"].is_null());
+    let output = dev.step();
+    assert!(!output.is_empty() && output.iter().all(|&v| v == 0.0));
+    let trace = app.stats.trace.as_mut().unwrap();
+    trace.submitted(71, Some(rawinput::qpc_now()), Some(rawinput::qpc_now()));
+    let output = trace.export(&app.audio, app.feed.qpc);
+    let e = &output["events"][0];
+    assert_eq!(e["source"], "Raw");
+    assert_eq!(e["kind"], "Z_down");
+    assert_eq!(e["assigned_map_ms"], 1048.75);
+    assert_eq!(e["report_map_ms"], 1051.25);
+    assert_eq!(e["dispatch_results"][0]["grade"], "Great");
+    assert_eq!(e["dispatch_results"][0]["offset_ms"], 48.75);
+    assert_eq!(e["next_frame"], 71);
+    assert_eq!(output["unmatched_sounds"], 0);
+    let sound = &e["mixed_sounds"][0];
+    let judge = e["judged_ms"].as_f64().unwrap();
+    let queued = sound["queued_ms"].as_f64().unwrap();
+    let mix = sound["mix_ms"].as_f64().unwrap();
+    let render = e["render_start_ms"].as_f64().unwrap();
+    let present = e["present_return_ms"].as_f64().unwrap();
+    assert!(0.0 <= judge && judge <= queued && queued <= mix && mix <= render && render <= present);
+    assert_eq!(output["pending"], 0);
 }

@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 mod image_pack;
 mod targets;
 use targets::*;
+#[cfg(windows)]
+mod frame_waiter;
+#[cfg(windows)]
+pub use frame_waiter::FrameWaiter;
 mod frame_block;
 use frame_block::{FrameBlock, Globals, GlobalsSlots};
 mod rounded;
@@ -224,7 +228,7 @@ struct ImagePage {
 
 enum Target {
     Window {
-        surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, _window: Arc<winit::window::Window>,
+        surface: Arc<wgpu::Surface<'static>>, config: wgpu::SurfaceConfiguration, _window: Arc<winit::window::Window>,
         #[cfg(windows)]
         exclusive: Option<std::sync::atomic::AtomicBool>,
     },
@@ -1398,83 +1402,97 @@ impl Renderer {
     /// blocked about 1 s and returned a frame that cannot be drawn.
     pub fn acquire(&self) -> Result<Frame, RenderError> {
         let t0 = Instant::now();
-        match &self.target {
-            Target::Offscreen { view, .. } => Ok(Frame { surface: None, view: Some(view.clone()), acquire_time: t0.elapsed() }),
-            Target::Window { surface, config, .. } => {
-                use std::sync::atomic::Ordering::Relaxed;
-                use wgpu::CurrentSurfaceTexture as C;
-                let skip = || Ok(Frame { surface: None, view: None, acquire_time: t0.elapsed() });
-                let lost = || self.device_lost.load(Relaxed);
-                // A lost device cannot be repaired by configuring: say so, as before.
-                if lost() {
-                    return Err(RenderError::Surface("the GPU device was lost".into()));
-                }
-                // After a failed configure wgpu holds no swap chain, and asking it for a texture then reports to its
-                // panicking default handler: configure first, and never ask while the surface is unconfigured.
-                if !self.surface_ok.load(Relaxed) {
-                    match configure_checked(&self.device, surface, config) {
-                        Ok(()) => self.surface_ok.store(true, Relaxed),
-                        Err(e) => {
-                            let now = Instant::now();
-                            let started = self.bad_streak_started(now);
-                            if !self.configure_warned.swap(true, Relaxed) {
-                                eprintln!("gfx: surface configure failed ({e}); frames are skipped until it works");
-                            }
-                            return match failure_verdict(lost(), started, now, CONFIGURE_FAIL_LIMIT) {
-                                Verdict::Skip => skip(),
-                                Verdict::Fail => Err(RenderError::Surface(format!("surface configure keeps failing: {e}"))),
-                            };
-                        }
+        if let Some(frame) = self.prepare_acquire(t0)? {
+            return Ok(frame);
+        }
+        self.complete_acquire(t0, None)
+    }
+
+    // Surface configuration and exclusive-mode transitions stay on the window thread.
+    fn prepare_acquire(&self, t0: Instant) -> Result<Option<Frame>, RenderError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (surface, config) = match &self.target {
+            Target::Offscreen { view, .. } => return Ok(Some(Frame { surface: None, view: Some(view.clone()), acquire_time: t0.elapsed() })),
+            Target::Window { surface, config, .. } => (surface, config),
+        };
+        let lost = || self.device_lost.load(Relaxed);
+        // A lost device cannot be repaired by configuring: say so, as before.
+        if lost() {
+            return Err(RenderError::Surface("the GPU device was lost".into()));
+        }
+        // After a failed configure wgpu holds no swap chain, and asking it for a texture then reports to its
+        // panicking default handler: configure first, and never ask while the surface is unconfigured.
+        if !self.surface_ok.load(Relaxed) {
+            match configure_checked(&self.device, surface, config) {
+                Ok(()) => self.surface_ok.store(true, Relaxed),
+                Err(e) => {
+                    let now = Instant::now();
+                    let started = self.bad_streak_started(now);
+                    if !self.configure_warned.swap(true, Relaxed) {
+                        eprintln!("gfx: surface configure failed ({e}); frames are skipped until it works");
                     }
+                    return match failure_verdict(lost(), started, now, CONFIGURE_FAIL_LIMIT) {
+                        Verdict::Skip => Ok(Some(Frame { surface: None, view: None, acquire_time: t0.elapsed() })),
+                        Verdict::Fail => Err(RenderError::Surface(format!("surface configure keeps failing: {e}"))),
+                    };
                 }
-                #[cfg(windows)]
-                if let Err(e) = self.target.sync_exclusive(&self.device) {
-                    self.surface_ok.store(false, Relaxed);
-                    return Err(RenderError::Surface(e));
-                }
-                // Native acquisition reports validation through the device's uncaptured error handler.
-                #[cfg(not(target_arch = "wasm32"))]
-                let get = || surface.get_current_texture();
-                #[cfg(target_arch = "wasm32")]
-                let get = || {
-                    let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-                    let t = surface.get_current_texture();
-                    // Dropping the guard pops immediately and discards the validation error.
-                    // get_current_texture already reports it as Validation.
-                    drop(scope);
-                    t
-                };
-                let mut tex = get();
-                if matches!(tex, C::Outdated | C::Lost | C::Validation) {
-                    // The swap chain no longer fits (resize, mode switch): configure again and try once more.
-                    self.surface_ok.store(false, Relaxed);
-                    if configure_checked(&self.device, surface, config).is_ok() {
-                        self.surface_ok.store(true, Relaxed);
-                        tex = get();
-                    }
-                }
-                let tex = match tex {
-                    C::Success(t) | C::Suboptimal(t) => {
-                        self.clear_bad_streak();
-                        self.configure_warned.store(false, Relaxed);
-                        t
-                    }
-                    // Occluded, minimised or timed out: nothing to draw this frame.
-                    C::Timeout | C::Occluded => return skip(),
-                    C::Outdated | C::Lost | C::Validation => {
-                        self.surface_ok.store(false, Relaxed);
-                        let now = Instant::now();
-                        let started = self.bad_streak_started(now);
-                        return match failure_verdict(lost(), started, now, ACQUIRE_FAIL_LIMIT) {
-                            Verdict::Skip => skip(),
-                            Verdict::Fail => Err(RenderError::Surface("surface validation error".into())),
-                        };
-                    }
-                };
-                let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Ok(Frame { surface: Some(tex), view: Some(view), acquire_time: t0.elapsed() })
             }
         }
+        #[cfg(windows)]
+        if let Err(e) = self.target.sync_exclusive(&self.device) {
+            self.surface_ok.store(false, Relaxed);
+            return Err(RenderError::Surface(e));
+        }
+        Ok(None)
+    }
+
+    fn complete_acquire(&self, t0: Instant, acquired: Option<wgpu::CurrentSurfaceTexture>) -> Result<Frame, RenderError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        use wgpu::CurrentSurfaceTexture as C;
+        let Target::Window { surface, config, .. } = &self.target else { unreachable!("offscreen frame already acquired") };
+        let skip = || Ok(Frame { surface: None, view: None, acquire_time: t0.elapsed() });
+        let lost = || self.device_lost.load(Relaxed);
+        // Native acquisition reports validation through the device's uncaptured error handler.
+        #[cfg(not(target_arch = "wasm32"))]
+        let get = || surface.get_current_texture();
+        #[cfg(target_arch = "wasm32")]
+        let get = || {
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let t = surface.get_current_texture();
+            // Dropping the guard pops immediately and discards the validation error.
+            // get_current_texture already reports it as Validation.
+            drop(scope);
+            t
+        };
+        let mut tex = acquired.unwrap_or_else(get);
+        if matches!(tex, C::Outdated | C::Lost | C::Validation) {
+            // The swap chain no longer fits (resize, mode switch): configure again and try once more.
+            self.surface_ok.store(false, Relaxed);
+            if configure_checked(&self.device, surface, config).is_ok() {
+                self.surface_ok.store(true, Relaxed);
+                tex = get();
+            }
+        }
+        let tex = match tex {
+            C::Success(t) | C::Suboptimal(t) => {
+                self.clear_bad_streak();
+                self.configure_warned.store(false, Relaxed);
+                t
+            }
+            // Occluded, minimised or timed out: nothing to draw this frame.
+            C::Timeout | C::Occluded => return skip(),
+            C::Outdated | C::Lost | C::Validation => {
+                self.surface_ok.store(false, Relaxed);
+                let now = Instant::now();
+                let started = self.bad_streak_started(now);
+                return match failure_verdict(lost(), started, now, ACQUIRE_FAIL_LIMIT) {
+                    Verdict::Skip => skip(),
+                    Verdict::Fail => Err(RenderError::Surface("surface validation error".into())),
+                };
+            }
+        };
+        let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Ok(Frame { surface: Some(tex), view: Some(view), acquire_time: t0.elapsed() })
     }
 
     /// Draw one frame: [`acquire`](Self::acquire) then [`render_to`](Self::render_to). `FrameStats::cpu_time` includes

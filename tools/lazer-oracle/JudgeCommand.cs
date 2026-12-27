@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using osu.Framework;
 using osu.Framework.Platform;
+using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Screens;
 using osu.Game;
@@ -30,7 +31,7 @@ namespace LazerOracle
     /// <c>judge</c>: feeds replay frames through lazer's real gameplay (ReplayPlayer in a headless game host)
     /// and writes every judgement lazer produces.
     /// </summary>
-    public static class JudgeCommand
+    public static partial class JudgeCommand
     {
         /// <summary>One update frame of the judge run, in ms of game time (62.5 fps; a power of two keeps every sum exact, so the pass times do not depend on rounding). ORACLE_STEP_MS overrides it for experiments.</summary>
         public const double DEFAULT_STEP_MS = 16.0;
@@ -70,7 +71,7 @@ namespace LazerOracle
             };
         }
 
-        public static void Run(string mapPath, string framesPath, string? modsArgument, string outPath, bool collectPp = false)
+        public static void Run(string mapPath, string framesPath, string? modsArgument, string outPath, bool collectPp = false, bool traceInput = false)
         {
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(framesPath));
 
@@ -129,7 +130,7 @@ namespace LazerOracle
 
             JudgeGame play(LoadedMap m)
             {
-                var g = new JudgeGame(m, makeReplay()) { RunTag = m == map ? "final" : "warm-up", CollectPp = collectPp };
+                var g = new JudgeGame(m, makeReplay()) { RunTag = m == map ? "final" : "warm-up", CollectPp = collectPp, TraceInput = traceInput };
 
                 using (var host = new SteppedHost("lazer-oracle-judge-" + Guid.NewGuid().ToString("N"), stepMs))
                 {
@@ -169,28 +170,27 @@ namespace LazerOracle
             // Guard against a capture fault seen twice (2026-12-11): a judge run with a speed mod
             // (e.g. --mods "DT:SpeedChange=1.25") came out with the play running at rate 1 because
             // the track adjustments never bound. Early in the play the recorded passes must advance
-            // by step_ms * rate per host step. InterpolatingFramedClock may split one host step into
-            // several passes (at high rates two), so the check uses the median early increment times
-            // the passes-per-step it implies, and fails the run (no file is written) when that does
-            // not match step_ms * rate.
+            // by step_ms * rate per host step. Check the last gameplay time of each actual host
+            // update. FrameStabilityContainer may split a 24 ms step into unequal passes of
+            // 16.667 and 7.333 ms, or into even more passes at replay inputs.
             {
                 double rate = ModUtils.CalculateRateWithMods(map.Mods);
-                var times = game.Passes?.Times;
-                if (times != null && times.Count > 110)
+                var times = game.HostFrameTimes;
+                if (game.Passes?.Times.Count > 110)
                 {
+                    if (times.Count < 12)
+                        throw new InvalidOperationException("judge: too few running host frames to verify play rate");
                     var diffs = new List<double>();
-                    for (int i = 10; i < 110; i++)
+                    for (int i = 10; i < times.Count - 1; i++)
                         diffs.Add(times[i + 1] - times[i]);
                     diffs.Sort();
                     double median = diffs.Count % 2 == 0
                         ? (diffs[diffs.Count / 2 - 1] + diffs[diffs.Count / 2]) / 2
                         : diffs[diffs.Count / 2];
                     double expected = game.StepMs * rate;
-                    int perStep = Math.Max(1, (int)Math.Round(expected / median));
-                    double advance = median * perStep;
-                    if (Math.Abs(advance - expected) > 0.02 * expected)
+                    if (!double.IsFinite(median) || Math.Abs(median - expected) > 0.02 * expected)
                         throw new InvalidOperationException(
-                            $"judge: early passes advance by {advance:F3} ms per host step (median increment {median:F3} x {perStep}), " +
+                            $"judge: early gameplay advances by a median {median:F3} ms per host step, " +
                             $"but step_ms x rate is {expected:F3} (step {game.StepMs} x rate {rate}); the track adjustments did not bind, refusing to write the capture");
                 }
             }
@@ -332,6 +332,29 @@ namespace LazerOracle
                 ("would_fail", game.WouldFailJson!),
             };
 
+            if (game.TraceInput)
+            {
+                var passes = game.Passes!;
+                if (passes.Inputs.Count != passes.Times.Count)
+                    throw new InvalidOperationException("judge: missing gameplay input pass");
+                header.Add(("input_passes", JsonOut.Compact(w =>
+                {
+                    w.WriteStartArray();
+                    for (int i = 0; i < passes.Times.Count; i++)
+                    {
+                        if (passes.Times[i] > game.LastJudgementPassTime) continue;
+                        var sample = passes.Inputs[i];
+                        w.WriteStartArray();
+                        w.WriteNumberValue(sample.position.X);
+                        w.WriteNumberValue(sample.position.Y);
+                        w.WriteNumberValue(sample.buttons);
+                        foreach (int index in sample.tracked) w.WriteNumberValue(index);
+                        w.WriteEndArray();
+                    }
+                    w.WriteEndArray();
+                })));
+            }
+
             var lines = new List<string>();
 
             if (game.Records.Count != game.Results.Count)
@@ -424,6 +447,9 @@ namespace LazerOracle
             /// <summary>Called once per update frame, before the frame's clock is processed, with the step in ms.</summary>
             public Action<double>? OnStep;
             public Action? AfterFrame;
+            public osu.Framework.Input.Handlers.InputHandler[]? ScriptedHandlers;
+            protected override IEnumerable<osu.Framework.Input.Handlers.InputHandler> CreateAvailableInputHandlers()
+                => ScriptedHandlers ?? base.CreateAvailableInputHandlers();
             public long Frames;
             public double HostTime => clock.CurrentTime;
             public osu.Framework.Timing.IClock StepSource => clock;
@@ -530,12 +556,15 @@ namespace LazerOracle
             public readonly List<double> Healths = new List<double>();
 
             public Func<double>? HealthProbe;
+            public readonly List<(Vector2 position, int buttons, int[] tracked)> Inputs = new();
+            public Func<(Vector2, int, int[])>? InputProbe;
 
             protected override void Update()
             {
                 base.Update();
                 Times.Add(Time.Current);
                 Healths.Add(HealthProbe!());
+                if (InputProbe != null) Inputs.Add(InputProbe());
             }
         }
 
@@ -552,6 +581,7 @@ namespace LazerOracle
             public int CatchUpCutOffs;
             public string RunTag = "";
             public bool CollectPp;
+            public bool TraceInput;
 
             /// <summary>
             /// FrameStabilityContainer.UpdateSubTree repeats its passes to catch up with the gameplay clock, but stops after 10 ms of
@@ -561,6 +591,8 @@ namespace LazerOracle
             /// </summary>
             public void CheckCatchUp()
             {
+                if (HostFrameTimes.Count < 111 && Passes?.Times.Count > 0 && player!.GameplayClockContainer.IsRunning)
+                    HostFrameTimes.Add(Passes.Times[^1]);
                 if (catchUpPending?.Invoke() == true)
                 {
                     CatchUpCutOffs++;
@@ -570,6 +602,7 @@ namespace LazerOracle
 
 
 
+            public readonly List<double> HostFrameTimes = new();
             public PassRecorder? Passes;
             public double StepMs;
             public double LastJudgementPassTime = double.NegativeInfinity;
@@ -606,7 +639,7 @@ namespace LazerOracle
             /// (osu.Framework InterpolatingFramedClock.realtimeClock). Real elapsed time differs from run to run, so the gameplay
             /// time did too (by up to a few ms). The stopwatch is replaced by the host's fixed-step clock.
             /// </summary>
-            private static void removeRealTimeFromGameplayClock(osu.Game.Screens.Play.GameplayClockContainer container, osu.Framework.Timing.IClock stepSource)
+            internal static void removeRealTimeFromGameplayClock(osu.Game.Screens.Play.GameplayClockContainer container, osu.Framework.Timing.IClock stepSource)
             {
                 const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
 
@@ -755,12 +788,43 @@ namespace LazerOracle
 
                     catchUpPending = WatchReplayCatchUp(player.DrawableRuleset);
                     Passes = new PassRecorder { HealthProbe = () => healthProcessor.Health.Value };
+                    if (TraceInput)
+                    {
+                        // Observe the state after the real input handler and slider updates, never the replay file.
+                        var ruleset = player.DrawableRuleset;
+                        var field = ruleset.Playfield;
+                        var input = ruleset.GetType().GetProperty("KeyBindingInputManager",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(ruleset)
+                            as OsuInputManager ?? throw new InvalidOperationException("Missing gameplay input manager");
+                        var lookup = buildLookup((OsuBeatmap)PlayableBeatmap);
+                        // Capture the f32 value before screen scaling. The inverse transform is not exact and
+                        // the first layout can change between replay delivery and the playfield's update.
+                        var handler = input.ReplayInputHandler ?? throw new InvalidOperationException("Missing replay input handler");
+                        var toScreen = field.GamefieldToScreenSpace;
+                        Vector2? position = null;
+                        handler.GamefieldToScreenSpace = p => { position = p; return toScreen(p); };
+                        Passes.InputProbe = () =>
+                        {
+                            int buttons = (input.PressedActions.Contains(OsuAction.LeftButton) ? 1 : 0)
+                                          | (input.PressedActions.Contains(OsuAction.RightButton) ? 2 : 0);
+                            var tracked = field.AllHitObjects.OfType<osu.Game.Rulesets.Osu.Objects.Drawables.DrawableSlider>()
+                                               .Where(s => s.SliderInputManager.Tracking)
+                                               .Select(s => lookup[s.HitObject].index).Order().ToArray();
+                            return (position ?? throw new InvalidOperationException("No replay cursor at input pass"), buttons, tracked);
+                        };
+                    }
                     var addInternal = typeof(osu.Framework.Graphics.Containers.CompositeDrawable).GetMethod("AddInternal", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
                                       ?? throw new InvalidOperationException("CompositeDrawable.AddInternal not found");
                     addInternal.Invoke(player.DrawableRuleset.Playfield, new object[] { Passes });
                 };
 
-                stack.Push(player);
+                // RulesetConfigCache.LoadComplete fills the config dictionary on the update thread.
+                // Starting the async player load earlier can race it and fail in DrawableRulesetDependencies.
+                var configs = (osu.Game.Rulesets.RulesetConfigCache)Dependencies.Get<osu.Game.Rulesets.IRulesetConfigCache>();
+                if (configs.IsLoaded)
+                    stack.Push(player);
+                else
+                    configs.OnLoadComplete += _ => stack.Push(player);
                 wallStart = Environment.TickCount64;
             }
 

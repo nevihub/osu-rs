@@ -552,6 +552,15 @@ pub fn run_replay_at_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame]
 
 /// [`run_replay_at_autopilot`] with the fail conditions of Sudden Death or Perfect on.
 pub fn run_replay_at_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, passes: &[f64]) -> ReplayOutcome {
+    run_replay_at_observed(map, frames, autopilot, conditions, passes, |_, _| {})
+}
+
+/// Replay on the oracle's clock. Observe the position delivered by the replay handler before screen
+/// scaling, the gameplay actions (including Relax), and the resulting state after every pass.
+pub fn run_replay_at_observed(
+    map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>,
+    conditions: FailConditions, passes: &[f64], mut observer: impl FnMut(&ReplayFrame, &Judge),
+) -> ReplayOutcome {
     let mut judge = replay_judge(&map, autopilot, conditions, None);
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut cursor = FrameCursor::new(frames);
@@ -562,6 +571,8 @@ pub fn run_replay_at_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame
         let time = cursor.set_frame_from_time(t);
         let (pos, left, right) = cursor.input();
         judge.update(time, pos, left, right, &mut out);
+        let [left, right] = judge.pressed_buttons();
+        observer(&ReplayFrame { time, x: pos.x, y: pos.y, left, right }, &judge);
         seen.push(time);
         pass_health.push(judge.health());
     }

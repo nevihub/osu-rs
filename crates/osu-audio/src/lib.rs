@@ -17,6 +17,8 @@ pub mod fail;
 mod filter;
 mod decode;
 mod latency;
+mod hit_trace;
+pub use hit_trace::{HitTrace, MixedHit};
 mod levels;
 mod mixer;
 mod resample;

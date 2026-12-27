@@ -18,6 +18,15 @@ pub(super) struct WindowClicks {
     pub(super) waiting: Option<(Button, bool, i64)>,
     /// The stamp of the window's button event being handled.
     pub(super) arrived: Option<i64>,
+    /// While the window owns the cursor, an earlier move can be queued behind a draw.
+    /// Only CursorMoved may supply its position. Windows can coalesce several reports.
+    motion: Option<(i64, [f32; 2])>,
+}
+
+enum WindowMoves {
+    AwaitPosition,
+    Drained,
+    Coalesced(usize),
 }
 
 fn window_button(button: MouseButton) -> Option<Button> {
@@ -34,11 +43,21 @@ impl App {
     }
 
     fn mouse_held(&self, button: Button) -> bool {
+        // A window press may still be waiting for its update when the release arrives.
+        if self.live_step().is_some()
+            && let Some(down) = self.feed.frame_mouse.iter().rev().find_map(|ev| match ev.event.kind {
+                InputKind::Button { button: b, down } if b == button => Some(down),
+                _ => None,
+            })
+        {
+            return down;
+        }
         if button == Button::MouseLeft { self.input.mouse_left } else { self.input.mouse_right }
     }
 
     /// Whether the window is about to deliver this raw button change to a live play. A press while the button is down
-    /// (or a release while it is up) is one the window has delivered already. Lazer's update timing needs no stamps.
+    /// (or a release while it is up) is one the window has delivered already. Pure needs
+    /// the stamp to choose the update even when it judges on the previous clock.
     fn window_click_expected(&self, button: Button, down: bool, client: [f32; 2]) -> bool {
         self.play
             && self.watch.replay.is_none()
@@ -46,7 +65,7 @@ impl App {
             && !self.pause.paused
             && !self.resume.waiting
             && !self.entry.practice.holding
-            && !self.args.lazer_input_timing
+            && (!self.args.lazer_input_timing || self.live_step().is_some())
             && self.feed.mouse_buttons
             && self.mouse_held(button) != down
             && !(down && crate::input_modes::cursor_outside_window(client, self.sens_bounds()))
@@ -57,10 +76,37 @@ impl App {
         self.feed.sens.clicks.waiting.map(|(_, _, qpc)| self.stamp_time(qpc))
     }
 
+    /// The raw queue is stopped at the first undelivered window report.
+    pub(super) fn pending_window_time(&self) -> Option<f64> {
+        self.feed.sens.clicks.motion.map(|(qpc, _)| self.stamp_time(qpc)).or_else(|| self.waiting_click_time())
+    }
+
+    fn window_move_stamp(&mut self) -> Option<i64> {
+        let (first, sample) = self.feed.sens.clicks.motion.take()?;
+        let os = self.feed.sens.os;
+        if os.seen && sample != os.position
+            && let Some((count, stamp)) = self.feed.raw.as_mut()?.queued_window_move(os.position)
+        {
+            // A key before the delivered position must still see the old cursor.
+            self.drain_raw(WindowMoves::Coalesced(count));
+            return Some(stamp);
+        }
+        Some(first)
+    }
+
+    /// At the next button or the end of the window queue any undelivered moves were
+    /// coalesced or routed elsewhere. Never manufacture a position from a raw packet.
+    fn finish_window_moves(&mut self) {
+        if self.feed.sens.clicks.motion.take().is_some() {
+            self.drain_raw(WindowMoves::Drained);
+        }
+    }
+
     /// The raw stamp of the button event the window delivers now, if there is one. The window keeps the order of the
     /// clicks, so an earlier one still waiting was never sent to it.
     pub(super) fn take_window_click(&mut self, button: MouseButton, down: bool) -> Option<i64> {
         let which = window_button(button)?;
+        self.finish_window_moves();
         // No raw report waits for a change to the state the play already has (the release of an overlay's click).
         if self.mouse_held(which) == down {
             return None;
@@ -70,7 +116,7 @@ impl App {
             if (b, d) == (which, down) {
                 return Some(qpc);
             }
-            self.drain_input();
+            self.drain_raw(WindowMoves::Drained);
         }
     }
 
@@ -84,18 +130,20 @@ impl App {
     /// Stops waiting for the window's clicks and judges the raw input behind them: a pause, seek or restart comes next.
     /// Their window copies are then timed when they arrive.
     pub(super) fn settle_window_click(&mut self) {
+        self.finish_window_moves();
         while self.feed.sens.clicks.waiting.take().is_some() {
-            self.drain_input();
+            self.drain_raw(WindowMoves::Drained);
         }
     }
 
     /// The message queue is empty: a click the window should have had by now is not coming.
     pub(super) fn expire_window_click(&mut self) {
+        self.finish_window_moves();
         while let Some((_, _, qpc)) = self.feed.sens.clicks.waiting
             && self.feed.qpc.ms_between(qpc, rawinput::qpc_now()) > CLICK_WAIT_MS
         {
             self.feed.sens.clicks.waiting = None;
-            self.drain_input();
+            self.drain_raw(WindowMoves::Drained);
         }
     }
 
@@ -110,12 +158,18 @@ impl App {
             return;
         }
         let now = self.map_time();
-        let (time_ms, stamp_qpc) = match (kind, self.feed.sens.clicks.arrived) {
-            (InputKind::Button { button: Button::MouseLeft | Button::MouseRight, .. }, Some(qpc)) => (self.stamp_time(qpc), qpc),
-            _ => (self.waiting_click_time().map_or(now, |click| now.min(click)), rawinput::qpc_now()),
+        let stamp = match kind {
+            InputKind::Button { button: Button::MouseLeft | Button::MouseRight, .. } =>
+                self.feed.sens.clicks.arrived.map(|qpc| (qpc, probe::Path::Raw)),
+            InputKind::Move { .. } => self.window_move_stamp().map(|qpc| (qpc, probe::Path::Winit)),
+            _ => None,
+        };
+        let (time_ms, stamp_qpc, path) = match stamp {
+            Some((qpc, source)) => (self.stamp_time(qpc), qpc, source),
+            None => (self.waiting_click_time().map_or(now, |click| now.min(click)), rawinput::qpc_now(), probe::Path::Winit),
         };
         let ev = TimedInput { time_ms, kind, stamp_qpc };
-        self.feed_events(&[ev]);
+        self.feed_from(&[ev], path);
     }
 
     /// A hit key was rebound (the settings opened during play): the button that was held on the old key never gets its release, so both
@@ -453,6 +507,10 @@ impl App {
     /// time (see [`WindowClicks`]): what comes after it stays queued until that copy arrives. Absolute tablet reports are unscaled
     /// when high precision is on.
     pub(super) fn drain_input(&mut self) {
+        self.drain_raw(WindowMoves::AwaitPosition);
+    }
+
+    fn drain_raw(&mut self, moves: WindowMoves) {
         // Before the raw-less early return: a high-precision toggle takes effect here, at the top of every
         // drain, with or without a raw thread.
         self.sync_raw_mode();
@@ -466,11 +524,15 @@ impl App {
         let mut events = std::mem::take(&mut self.feed.events);
         // At most DRAIN_BATCH entries per round, and a button can add two (its position, then itself), so the buffer
         // never grows; a longer queue is fed in several rounds, in order.
+        let mut remaining = match moves {
+            WindowMoves::Coalesced(count) => count,
+            _ => usize::MAX,
+        };
         let mut done = false;
         while !done {
             events.clear();
             while events.len() + 2 <= DRAIN_BATCH {
-                if self.feed.sens.clicks.waiting.is_some() {
+                if remaining == 0 || self.feed.sens.clicks.waiting.is_some() || self.feed.sens.clicks.motion.is_some() {
                     done = true;
                     break;
                 }
@@ -478,6 +540,7 @@ impl App {
                     done = true;
                     break;
                 };
+                remaining -= 1;
                 let time_ms = self.timing.offsets.map_time(self.clock.now_ms_at(self.feed.qpc.instant_of(e.qpc)), self.rate);
                 let in_play_or_resume = self.screen == PlayPhase::Play || self.resume.waiting;
                 let kind = match e.kind {
@@ -538,7 +601,19 @@ impl App {
                         InputKind::Button { button, down }
                     }
                     // The menus use winit's pointer; only the play and resume overlay judge the cursor from here.
-                    RawKind::Move { .. } if !in_play_or_resume || !self.feed.sens.relative => continue,
+                    RawKind::Move { client, delta } if !in_play_or_resume || !self.feed.sens.relative => {
+                        // lazer: MouseHandler queues moves independently of the draw thread.
+                        // Wait for the window's authoritative position before a later key.
+                        // The raw thread also emits a zero-delta position for a click alone.
+                        if matches!(moves, WindowMoves::AwaitPosition) && !self.feed.sens.relative && delta != Some([0, 0])
+                            && (!self.feed.sens.os.seen || client != self.feed.sens.os.position)
+                            && self.live_step().is_some()
+                            && !crate::input_modes::cursor_outside_window(client, self.sens_bounds())
+                        {
+                            self.feed.sens.clicks.motion = Some((e.qpc, client));
+                        }
+                        continue;
+                    }
                     RawKind::Move { client, delta } => {
                         let prev_pointer = self.pointer;
                         let d = delta.map(|d| [d[0] as f32, d[1] as f32]);

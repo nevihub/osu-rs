@@ -88,7 +88,7 @@ fn the_limiter_offers_lazers_list_and_unlimited_stops_at_1000() {
     assert_eq!(fps_view::cap_hz(FrameLimit::Unlimited), Some(1000.0));
 }
 
-/// PROVEN against the frame-sync oracle rows: Pure's cap is lazer's for every mode and refresh rate.
+/// PROVEN against the frame-sync oracle rows for single-thread draw and multi-thread update targets.
 #[test]
 fn every_limit_matches_the_frame_sync_oracle() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/golden/frame-sync/limits.json");
@@ -96,14 +96,23 @@ fn every_limit_matches_the_frame_sync_oracle() {
     let golden: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let _pure = TestPure::start();
     let mut unlimited = 0;
-    for row in golden["rows"].as_array().unwrap().iter().filter(|r| r["execution"] == "SingleThread") {
+    let mut update_rows = 0;
+    for row in golden["rows"].as_array().unwrap() {
         let limit = FrameLimit::from_lazer(row["frame_sync"].as_str().unwrap()).unwrap();
+        if row["execution"] == "MultiThreaded" {
+            let hz = super::live_updates::update_hz(limit, row["refresh_hz"].as_f64().unwrap());
+            assert!((hz - row["update_hz"].as_f64().unwrap()).abs() < 1e-8, "{row}");
+            update_rows += 1;
+            continue;
+        }
+        assert_eq!(row["execution"], "SingleThread");
         unlimited += usize::from(limit == FrameLimit::Unlimited);
         let cap = limit.cap_at(row["refresh_hz"].as_f64().unwrap()).unwrap();
         assert!((cap - row["draw_hz"].as_f64().unwrap()).abs() < 1e-8, "{row}");
         assert_eq!(limit.present() == osu_render::PresentPreference::Vsync, row["vsync"], "{row}");
     }
     assert!(unlimited > 0);
+    assert_eq!(update_rows, 48);
 }
 
 #[test]

@@ -98,6 +98,9 @@ impl FollowPointRenderer {
             self.rewind(tree);
         }
         self.last_time = time;
+        // lazer: FollowPointConnection.scheduleRefresh sets LifetimeEnd after
+        // LifetimeEntryManager.Update. A new connection cannot expire until the next pass.
+        let mut existing = self.active.len();
         // newly alive entries as time increases
         while let Some(&i) = self.future.get(self.future_next) {
             let state = get_state(&self.entries[i], time);
@@ -115,7 +118,7 @@ impl FollowPointRenderer {
         }
         // newly dead entries
         let mut k = 0;
-        while k < self.active.len() {
+        while k < existing {
             let i = self.active[k];
             if get_state(&self.entries[i], time) == State::Past {
                 self.entries[i].state = State::Past;
@@ -125,6 +128,7 @@ impl FollowPointRenderer {
                 self.entries[i].circulars.clear();
                 self.entries[i].anims.clear();
                 self.active.remove(k);
+                existing -= 1;
             } else {
                 k += 1;
             }
@@ -362,4 +366,23 @@ fn get_state(e: &Entry, time: f64) -> State {
     } else {
         State::Current
     }
+}
+
+#[test]
+fn a_short_connection_can_expire_during_its_first_update() {
+    // Like the empty FollowPointConnection on linear at 6720 ms. The fraction for
+    // the first point exceeds one, so the connection first appears after its end.
+    let bytes = b"osu file format v14\n[HitObjects]\n256,192,1000,1,0\n261,192,1100,1,0\n";
+    let map = osu_core::load_playable(bytes, &osu_core::Mods::none()).unwrap();
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let chevron = Texture::from_rgba("test-point", "test", vec![255; 4], 1, 1, 1.0).unwrap();
+    let mut renderer = FollowPointRenderer::new(&mut tree, root, &map.objects, chevron, false, None);
+    let time = renderer.entries[0].life_start;
+    assert!(time.is_finite() && time > 1000.0);
+    renderer.update(&mut tree, &map.objects, time);
+    assert_eq!(renderer.entries[0].life_end, 1000.0);
+    assert!(renderer.entries[0].connection.is_some());
+    renderer.update(&mut tree, &map.objects, time);
+    assert!(renderer.entries[0].connection.is_none());
 }

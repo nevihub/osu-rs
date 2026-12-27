@@ -1,0 +1,29 @@
+osu file format v14
+
+[General]
+Mode:0
+AudioFilename: silence.mp3
+
+[Metadata]
+Title:Timing test
+Artist:Local
+Creator:Test
+Version:Test
+
+[Difficulty]
+CircleSize:4
+OverallDifficulty:5
+ApproachRate:5
+SliderMultiplier:1.4
+SliderTickRate:1
+
+[TimingPoints]
+0,600,4,2,0,100,1,0
+
+[HitObjects]
+100,192,1000,2,0,L|240:192,1,140
+256,192,2000,1,0
+174,192,2500,1,0
+360,192,3000,1,0
+100,192,3500,2,0,L|240:192,1,140
+256,192,5400,1,0

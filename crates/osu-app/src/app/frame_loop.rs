@@ -62,7 +62,7 @@ impl App {
         // below still runs, so judging by audio time, sounds and the clock go on exactly as they did when a
         // minimised window's acquire first came back undrawable (which still skips the scene build below).
         let image = match self.renderer.as_ref().filter(|_| !self.pace.occluded) {
-            Some(r) => match r.acquire() {
+            Some(_) => match self.acquire_for_play() {
                 Ok(f) => Some(f),
                 Err(e) => {
                     crate::diag_warn!("render error: {e}");
@@ -117,7 +117,9 @@ impl App {
         crate::track_fx::set_volumes(&self.audio, &self.sound.settings);
         // Drain both input sources before the frame's gameplay clock advances.
         self.drain_input();
-        self.flush_frame_mouse();
+        if self.live_step().is_none() {
+            self.flush_frame_mouse();
+        }
         self.pace.input.input_taken();
         self.pace.early_redraw.on_frame_input_consumed();
         // The pen reports this frame's input took (the stats overlay's pen timing).
@@ -182,7 +184,9 @@ impl App {
             // A live play's cursor starts where the pointer is (carried over from song select) and moves only with input; the auto
             // cursor along the objects is for Auto and the offscreen paths.
             self.seed_live_cursor();
-            if !self.entry.practice.holding {
+            if let Some(step) = self.live_step() {
+                self.advance_live(t, step, true);
+            } else if !self.entry.practice.holding {
                 // A click the window has not delivered yet keeps the judge at its time, so it can still be judged there.
                 let judge_t = self.waiting_click_time().map_or(t, |click| t.min(click.max(self.feed.feeder.fed_to())));
                 self.feed.feeder.frame(self.judge.as_mut(), &self.input, judge_t);
@@ -260,6 +264,9 @@ impl App {
         // Minimised or hidden: nothing is drawn (the play went on above).
         if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
             self.stats.d.skip_present();
+            if let Some(trace) = &mut self.stats.trace {
+                trace.submitted(self.stats.frames, None, None);
+            }
             self.stats.pending_stamp = None;
             self.stats.pending_motion = None;
             return;
@@ -425,10 +432,15 @@ impl App {
             let r = host;
             let image = image.expect("acquired frame");
             crate::screenshot::before_frame(r);
+            let trace_start = self.stats.trace.as_ref().map(|_| rawinput::qpc_now());
             let render_started = Instant::now();
             let rendered = r.render_to(image, &self.scene);
             let returned = Instant::now();
             let presented = rawinput::qpc_now();
+            if let Some(trace) = &mut self.stats.trace {
+                let submitted = rendered.as_ref().is_ok_and(|s| s.presented);
+                trace.submitted(self.stats.frames, trace_start, submitted.then_some(presented));
+            }
             self.stats.d.render_us((returned - render_started).as_micros() as u64);
             crate::screenshot::after_frame(r);
             if let Ok(s) = &rendered {

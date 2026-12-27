@@ -277,6 +277,24 @@ impl Director {
     // lazer: osu.Game/Skinning/PausableSkinnableSound.cs PausableSkinnableSound.Play
     pub(crate) fn on_pass(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
         let dt = if self.last_time.is_finite() { (time - self.last_time).max(0.0) } else { 0.0 };
+        self.on_judgements(time, judge, raised, out, samples_disabled);
+        self.update_spinners(time, dt, judge, raised, out, samples_disabled);
+        self.update_sliders(time, judge, raised, out, samples_disabled);
+        self.last_time = self.last_time.max(time);
+    }
+
+    /// Play the press now, without advancing the continuous slider and spinner samples.
+    pub(crate) fn on_input(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>) {
+        self.on_judgements(time, judge, raised, out, false);
+        for j in raised {
+            if j.nested == Some(NestedKind::Head) && j.result.is_hit() {
+                mark_touched(&mut self.touched, &mut self.touch_flags, j.index);
+                self.slides[j.index].seen_tracking = judge.slider_tracking(j.index).unwrap_or(false);
+            }
+        }
+    }
+
+    fn on_judgements(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
         for j in raised {
             if !samples_disabled {
                 self.judged(time, j, judge, out);
@@ -284,9 +302,6 @@ impl Director {
             // lazer: ComboEffects uses SkinnableSound for combo breaks.
             self.combo_result(time, j.combo, samples_disabled, out);
         }
-        self.update_spinners(time, dt, judge, raised, out, samples_disabled);
-        self.update_sliders(time, judge, raised, out, samples_disabled);
-        self.last_time = self.last_time.max(time);
     }
 
     fn judged(&mut self, time: f64, j: &Judgement, judge: &Judge, out: &mut Vec<TimedSound>) {
@@ -377,10 +392,7 @@ impl Director {
             // lazer: `DrawableSlider.Update` copies `SliderInputManager.Tracking` into `Tracking` before the manager (its child)
             // updates, so the sample sees what the manager held after the previous pass; a head hit in this pass's input updates the
             // manager at once (PostProcessHeadJudgement), before that copy.
-            // The judge keeps the last flag of a judged slider; the manager's own drops on the update after the slider is judged
-            // (SliderInputManager.updateTracking: `!allJudged || Time.Current <= EndTime`).
-            let judged_at = judge.object_result(i).map(|(_, t)| t);
-            let manager = judge.slider_tracking(i).unwrap_or(false) && !judged_at.is_some_and(|t| time > t);
+            let manager = judge.slider_tracking(i).unwrap_or(false);
             if raised.iter().any(|j| j.index == i && j.nested == Some(NestedKind::Head) && j.result.is_hit()) {
                 self.slides[i].seen_tracking = manager;
             }

@@ -25,6 +25,98 @@ fn step(j: &mut Judge, time: f64, cursor: Vec2, left: bool) -> Vec<Judgement> {
     out
 }
 
+// lazer: OsuModRelax.Update skips hits, but keeps testing a forced miss while it still hovers.
+// Captured by the trace campaign with generated seed 7, mixed, RX.
+#[test]
+fn relax_can_press_over_a_circle_after_a_forced_miss_without_scoring_it_again() {
+    let mut mods = Mods::none();
+    mods.assist.relax = true;
+    let map = load_playable(map_text("245,141,6000,1,0\n282,88,6000,1,0\n354,112,6075,1,0").as_bytes(), &mods).unwrap();
+    let mut j = Judge::new(Arc::new(map));
+    let c = Vec2::new(282.0, 88.0);
+    assert!(step(&mut j, 5800.0, c, false).is_empty());
+    assert_eq!(step(&mut j, 6000.0, c, false)[0].index, 1);
+    let out = step(&mut j, 6064.0, Vec2::new(352.0, 111.0), false);
+    assert_eq!((out[0].index, out[0].result), (0, HitResult::Miss));
+    assert_eq!(j.pressed_buttons(), [true, false]);
+    let back = Vec2::new(265.8, 133.96);
+    assert!(step(&mut j, 6125.0, back, false).is_empty());
+    assert_eq!(j.pressed_buttons(), [false, true]);
+    assert!(step(&mut j, 6128.0, back, false).is_empty());
+    assert_eq!(j.pressed_buttons(), [true, false]);
+    assert!(step(&mut j, 6180.0, back, false).is_empty());
+    assert_eq!(j.pressed_buttons(), [false, false]);
+}
+
+#[test]
+fn relax_stops_hovering_a_forced_miss_when_its_fade_has_finished() {
+    let mut mods = Mods::none();
+    mods.assist.relax = true;
+    let map = load_playable(map_text("245,141,6000,1,0\n282,88,6000,1,0\n354,112,6038,1,0").as_bytes(), &mods).unwrap();
+    let mut j = Judge::new(Arc::new(map));
+    let c = Vec2::new(282.0, 88.0);
+    step(&mut j, 5800.0, c, false);
+    step(&mut j, 5988.0, c, false);
+    let out = step(&mut j, 6026.0, Vec2::new(354.0, 112.0), false);
+    assert_eq!((out[0].index, out[0].result), (0, HitResult::Miss));
+    let back = Vec2::new(245.0, 141.0);
+    for t in 6037..=6127 {
+        let before = j.pressed_buttons();
+        assert!(step(&mut j, t as f64, back, false).is_empty());
+        assert_ne!(j.pressed_buttons(), before);
+    }
+    let last = j.pressed_buttons();
+    step(&mut j, 6128.0, back, false);
+    assert_eq!(j.pressed_buttons(), last);
+    step(&mut j, 6178.0, back, false);
+    assert_eq!(j.pressed_buttons(), [false, false]);
+}
+
+// lazer: OsuModRelax.Update and DrawableSliderHead's inherited hit-circle fade.
+#[test]
+fn relax_can_hold_a_slider_without_repressing_its_faded_missed_head() {
+    let mut mods = Mods::none();
+    mods.assist.relax = true;
+    let map = load_playable(map_text("100,192,6000,2,0,L|240:192,1,140\n235,192,6650,2,0,L|375:192,1,140").as_bytes(), &mods).unwrap();
+    let mut j = Judge::new(Arc::new(map));
+    let outside = Vec2::new(40.0, 40.0);
+    let head = Vec2::new(235.0, 192.0);
+    for t in 5400..6480 {
+        step(&mut j, t as f64, outside, false);
+    }
+    // Returning to slider 0 presses over slider 1 too early, forcing a miss on the second head.
+    let out = step(&mut j, 6480.0, Vec2::new(218.0, 192.0), false);
+    assert_eq!((out[0].index, out[0].nested, out[0].result), (1, Some(NestedKind::Head), HitResult::Miss));
+    for t in 6481..6638 {
+        step(&mut j, t as f64, if t <= 6530 { head } else { outside }, false);
+    }
+    for t in 6638..=6660 {
+        step(&mut j, t as f64, head, false);
+        assert_eq!(j.pressed_buttons(), [true, false], "at {t}");
+        assert_eq!(j.slider_tracking(1), Some(true));
+    }
+}
+
+// lazer: OsuModRelax.Update uses the slider parent's follow area, before the next child update.
+#[test]
+fn relax_holds_through_the_last_expanded_follow_area_of_a_slider() {
+    let mut mods = Mods::none();
+    mods.assist.relax = true;
+    let map = load_playable(map_text("100,192,1000,2,0,L|240:192,1,140").as_bytes(), &mods).unwrap();
+    let mut j = Judge::new(Arc::new(map));
+    let start = Vec2::new(100.0, 192.0);
+    step(&mut j, 500.0, start, false);
+    step(&mut j, 1000.0, start, false);
+    step(&mut j, 1001.0, start, false);
+    step(&mut j, 1048.0, Vec2::new(10.0, 5.0), false);
+    assert_eq!(j.slider_tracking(0), Some(false));
+    let outer = Vec2::new(112.0, 264.0);
+    step(&mut j, 1051.0, outer, false);
+    assert_eq!(j.pressed_buttons(), [false, true]);
+    step(&mut j, 1052.0, outer, false);
+    assert_eq!(j.pressed_buttons(), [false, false]);
+}
+
 /// The result of a single circle at 1000 ms clicked `offset` ms after its time (negative: early).
 fn click_result(offset: f64) -> Option<(HitResult, f64)> {
     let mut j = judge_for("256,192,1000,1,0");
@@ -113,6 +205,30 @@ fn a_click_goes_to_the_earliest_circle_under_the_cursor() {
 /// A 140 px horizontal slider from (100, 192) at 1000 ms. SliderMultiplier 1.4 at 600 ms per beat: 600 ms long.
 fn slider_judge() -> Judge {
     judge_for("100,192,1000,2,0,L|240:192,1,140")
+}
+
+#[test]
+fn slider_hold_expires_after_the_final_judgement_without_releasing_the_key() {
+    let pos = Vec2::new(100.0, 192.0);
+    let tail = Vec2::new(240.0, 192.0);
+    // Two 240 Hz live captures straddled the slider end by less than 0.000001 ms.
+    // Keep the exact comparison and the extra pass in both cases.
+    for offset in [-0.00000005, 0.0, 0.00000010] {
+        let mut j = slider_judge();
+        step(&mut j, 500.0, pos, false);
+        step(&mut j, 1000.0, pos, true);
+        let at = 1600.0 + offset;
+        step(&mut j, at, tail, true);
+        assert_eq!(j.all_judged(), offset >= 0.0);
+        assert_eq!(j.slider_tracking(0), Some(true));
+        let tick = 1000.0 / 240.0;
+        let next = step(&mut j, at + tick, tail, true);
+        assert_eq!(next.len(), usize::from(offset < 0.0));
+        assert!(j.all_judged());
+        assert_eq!(j.slider_tracking(0), Some(offset < 0.0));
+        assert!(step(&mut j, at + 2.0 * tick, tail, true).is_empty());
+        assert_eq!(j.slider_tracking(0), Some(false));
+    }
 }
 
 #[test]

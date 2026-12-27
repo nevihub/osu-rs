@@ -59,9 +59,10 @@ impl ReplayStatsHolder {
     /// `extras`): the same frames and map the player uses, for a watched `.osr`, an
     /// own play being rewatched from the results, or autoplay — rejudged by the same
     /// [`ReplayAnalysis::analyze_frames`] a `.osr` takes (through `analyze_with`). A replay
-    /// without frames leaves the holder empty, with no thread started.
+    /// without frames leaves the holder empty, with no thread started. Pure's built-in
+    /// ReplayAnalysisOverlay reads the replay frames directly in App::bind_replay_source.
     pub fn for_player(replay: &crate::offscreen::Replay, map: &Arc<osu_core::PlayableBeatmap>, extras: &crate::mod_extras::ModExtras) -> Self {
-        if replay.analysis_frames().is_empty() {
+        if crate::edition::pure() || replay.analysis_frames().is_empty() {
             return Self::empty();
         }
         let frames = replay.analysis_frames().to_vec();

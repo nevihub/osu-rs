@@ -98,6 +98,11 @@ impl App {
         m.insert("skin".into(), json!({ "name": self.stats.d.skin_name, "load_ms": self.stats.d.skin_load_ms }));
         m.insert("load".into(), crate::diag::load_stages());
         m.insert("raw_input".into(), json!(self.feed.raw.is_some()));
+        if let Some(trace) = &self.stats.trace {
+            m.insert("input_trace".into(), trace.export(&self.audio, self.feed.qpc));
+            m.insert("lazer_input_timing".into(), json!(self.args.lazer_input_timing));
+            m.insert("raw_dropped".into(), json!(self.feed.raw.as_ref().map(|r| r.dropped().saturating_sub(self.feed.raw_dropped_base))));
+        }
         m.insert("music_gate_waits".into(), json!({ "count": waits.saturating_sub(self.stats.d.gate_base.0), "total_ms": ((wait_ms - self.stats.d.gate_base.1) * 1000.0).round() / 1000.0 }));
         m.insert("audio".into(), crate::latency_view::audio_json(&a, self.stats.audio_reopens, self.sound.player.as_ref().map(|p| p.stats.dropped)));
         m.insert("audio_latency".into(), crate::latency_view::to_json(&self.audio.hit_latency(), &self.audio.hit_latency_buckets(), &a));

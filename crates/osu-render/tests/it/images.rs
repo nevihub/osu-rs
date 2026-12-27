@@ -238,6 +238,29 @@ fn legacy_slider_ramp() {
     assert!(rim[0] < 40 && rim[1] < 40, "rim is shadow, got {rim:?}");
 }
 
+/// lazer: SnakingSliderBody.setRange, ArgonSliderBody.DrawableSliderPath.ColourAt.
+/// On linear at 6320 ms the fully snaked body still colours the fading ball's rim.
+#[test]
+fn argon_snaking_to_either_endpoint_keeps_only_the_round_cap() {
+    let mut r = renderer_bg(1280, 720, [0.0, 0.0, 0.0, 1.0]);
+    let k = r.layout().scale;
+    let origin = r.layout().offset;
+    let pts = [[80.0, 80.0], [240.0, 80.0]];
+    for (end, x) in [(1.0, 240.0), (0.0, 80.0)] {
+        let mut scene = Scene::new();
+        let rim = [0.0, 1.0, 0.0, 1.0];
+        let body = [0.0, 0.2, 0.0, 1.0];
+        scene.slider_body_lazer(SliderId(1), &pts, 30.0, rim, body, None, 0.2, None, 0.8, end, end);
+        r.render(&scene).unwrap();
+        let img = r.read_pixels().unwrap();
+        let green = |u: f32, v: f32| px(&img, (origin[0] + u * k) as u32, (origin[1] + v * k) as u32)[1];
+        assert!(green(x, 53.0) > 180, "missing rim at {end}");
+        assert!((30..55).contains(&green(x, 80.0)), "wrong fill at {end}");
+        assert_eq!(green(x, 48.0), 0);
+        assert_eq!(green(160.0, 80.0), 0);
+    }
+}
+
 /// The lazer path texture with a shadow ring (`slider_body_lazer` with `shadow`): the rim is dark, the border band white, the centre the
 /// inner colour; without the shadow the rim is the border colour.
 #[test]

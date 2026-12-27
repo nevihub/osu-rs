@@ -6,6 +6,7 @@ osu-app app::consistency::tests::full_maps_use_real_ms_and_pausing_tracking_keep
 osu-app app::consistency::tests::panel_renders_and_closes_on_a_live_play
 osu-app app::consistency::tests::practice_compares_ten_in_memory_without_writing_a_reference
 osu-app app::consistency::tests::practice_history_round_trip_pins_previous_runs_and_recalls_the_section
+osu-app app::live_input_tests::scripted_device_batches_match_lazer
 osu-app app::pure_tests::every_limit_matches_the_frame_sync_oracle
 osu-app app::resume_tests::a_click_through_the_notifications_panel_does_not_resume
 osu-app app::resume_tests::a_hit_key_rebound_while_held_leaves_nothing_stuck_on_resume

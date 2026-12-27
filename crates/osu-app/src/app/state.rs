@@ -205,6 +205,8 @@ pub(super) struct PauseState {
 
 /// When frames run, and whether anyone can see them.
 pub(super) struct FramePace {
+    #[cfg(windows)]
+    pub(super) frame_waiter: osu_render::FrameWaiter,
     pub(super) last_frame: Instant,
     pub(super) next_frame: Instant,
     /// Draws a capped play's frames when input comes (see [`crate::input_pacing`]).
@@ -227,6 +229,13 @@ pub(super) struct Backdrop {
     pub(super) image: Option<osu_menu::Img>,
 }
 
+pub(super) struct PendingPointer {
+    pub(super) event: TimedInput,
+    pub(super) path: probe::Path,
+    /// A position paired with a key or click is not a new movement report.
+    pub(super) press_position: bool,
+}
+
 /// Input on its way to the judge.
 pub(super) struct InputFeed {
     pub(super) mouse_buttons: bool,
@@ -240,13 +249,14 @@ pub(super) struct InputFeed {
     /// Gives input events and frames to the judge in time order.
     pub(super) feeder: Feeder,
     /// In frame timing mode, mouse events follow the keyboard events for this update.
-    pub(super) frame_mouse: Vec<TimedInput>,
+    pub(super) frame_mouse: Vec<PendingPointer>,
     /// Scratch for the events of one look at the input queue.
     pub(super) events: Vec<TimedInput>,
 }
 
 #[derive(Default)]
 pub(super) struct Stats {
+    pub(super) trace: Option<super::input_trace::InputTrace>,
     pub(super) frames: u64,
     pub(super) sum_frame: Duration,
     pub(super) worst_frame: Duration,

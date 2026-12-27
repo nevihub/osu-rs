@@ -304,12 +304,14 @@ fn collect_cases(dir: &Path, cases: &mut Vec<Case>) {
 
 /// Everything one case needs, loaded from the repository.
 struct Loaded {
+    input_passes: Option<Vec<serde_json::Value>>,
     judge: JudgeFile,
     frames: Vec<osu_judge::ReplayFrame>,
     /// The frames of lazer's auto player for the same map and mods, which Autopilot follows.
     autopilot: Option<Vec<osu_judge::ReplayFrame>>,
     map: Arc<PlayableBeatmap>,
     passes: Vec<f64>,
+    step_ms: f64,
     /// The fail conditions of Sudden Death or Perfect in the file's mods.
     conditions: FailConditions,
 }
@@ -357,15 +359,38 @@ fn load_case(root: &Path, case: &Case) -> Result<Loaded, String> {
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))
     };
 
-    let judge = parse_judge(&read_json(&case.judge_path)?).map_err(|e| format!("{}: {e}", case.judge_path.display()))?;
-    let frames = parse_frames(&read_json(&frames_path)?).map_err(|e| format!("{}: {e}", frames_path.display()))?;
+    let mut data = read_json(&case.judge_path)?;
+    let judge = parse_judge(&data).map_err(|e| format!("{}: {e}", case.judge_path.display()))?;
+    let step_ms = data["step_ms"].as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or("invalid oracle step_ms")?;
+    if std::env::var_os("OSU_DIFF_MAPS").is_none() && step_ms != osu_judge::HOST_STEP_MS {
+        return Err(format!("unexpected canonical host step {step_ms} ms"));
+    }
+    let input_passes = match data.get_mut("input_passes") {
+        Some(v) => Some(v.as_array_mut().map(std::mem::take).ok_or("malformed input_passes")?),
+        None if std::env::var_os("OSU_DIFF_REQUIRE_INPUT").is_some() => return Err("oracle trace missing input_passes".into()),
+        None => None,
+    };
+    let load_frames = |p: &Path, profile: &str| {
+        let doc = read_json(p)?;
+        let frames = parse_frames(&doc).map_err(|e| format!("{}: {e}", p.display()))?;
+        if input_passes.is_some() && (doc["lazer_version"] != osu_core::golden::LAZER_VERSION
+            || frames.map_md5 != judge.map_md5 || frames.profile != profile || frames.mods != judge.mods)
+        {
+            return Err(format!("{} does not belong to this traced play", p.display()));
+        }
+        Ok(frames.frames)
+    };
+    if input_passes.is_some() && (data["lazer_version"] != osu_core::golden::LAZER_VERSION
+        || judge.map_md5 != osu_core::golden::md5_hex(&map_bytes) || judge.profile != case.profile || judge.mods != case.mods)
+    {
+        return Err(format!("{} has the wrong map, mods, profile or lazer version", case.name));
+    }
+    let mut frames = load_frames(&frames_path, &case.profile)?;
     let passes = judge.passes.clone().ok_or_else(|| format!("{} records no `passes`; regenerate it with the current oracle", case.name))?;
 
     let (core_mods, conditions) = split_play_mods(&judge.mods);
     let mods = Mods::from_codes(&core_mods).map_err(|e| format!("mods {:?}: {e:?}", judge.mods))?;
     let map = Arc::new(load_playable(&map_bytes, &mods).map_err(|e| format!("{}: {e:?}", map_path.display()))?);
-
-    let mut frames = frames.frames;
 
     // Relax: lazer's judge run takes the replay as a legacy score, whose frames carry no key presses with Relax on (the mod presses by itself).
     if map.mods.assist.relax {
@@ -378,18 +403,45 @@ fn load_case(root: &Path, case: &Case) -> Result<Loaded, String> {
     // Autopilot follows the frames of lazer's own auto player for the same map and mods: the autoplay golden of the same tag.
     let autopilot = if map.mods.assist.autopilot {
         let p = golden.join(format!("{}.{}.autoplay.json", case.map, case.mods));
-        Some(parse_frames(&read_json(&p)?).map_err(|e| format!("{}: {e}", p.display()))?.frames)
+        Some(load_frames(&p, "auto")?)
     } else {
         None
     };
 
-    Ok(Loaded { judge, frames, autopilot, map, passes, conditions })
+    Ok(Loaded { judge, frames, autopilot, map, passes, step_ms, conditions, input_passes })
 }
 
 fn run_case(root: &Path, case: &Case) -> Result<(Verdict, Vec<String>), String> {
     let l = load_case(root, case)?;
-    let ours = run_replay_at_conditions(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), l.conditions, &l.passes);
+    let mut mismatch = None;
+    let ours = if let Some(trace) = &l.input_passes {
+        if trace.len() != l.passes.len() || trace.is_empty() {
+            return Err(format!("{} input samples for {} passes", trace.len(), l.passes.len()));
+        }
+        let sliders: Vec<_> = l.map.objects.iter().enumerate().filter_map(|(i, o)| matches!(o.kind, osu_core::HitObjectKind::Slider(_)).then_some(i)).collect();
+        let mut rows = trace.iter().enumerate();
+        let outcome = osu_judge::run_replay_at_observed(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), l.conditions, &l.passes, |f, judge| {
+            let Some((i, row)) = rows.next() else {
+                mismatch.get_or_insert_with(|| format!("unexpected extra Rust pass at {} ms", f.time));
+                return;
+            };
+            if mismatch.is_none() {
+                let tracked = sliders.iter().copied().filter(|&index| judge.slider_tracking(index) == Some(true));
+                mismatch = differential::input_difference(row, f, tracked).map(|why| format!("input pass {i} at {} ms: {why}", f.time));
+            }
+        });
+        if let Some((i, _)) = rows.next() {
+            return Err(format!("Rust stopped before input pass {i} of {}", trace.len()));
+        }
+        outcome
+    } else {
+        run_replay_at_conditions(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), l.conditions, &l.passes)
+    };
     let mut verdict = compare(&l.judge, &ours, &l.map);
+    if mismatch.is_some() {
+        verdict.structural += 1;
+        verdict.first_mismatch = mismatch;
+    }
 
     // The replay handler must stop on the recorded times itself: a recorded pass it moves would be a pass lazer
     // did not run there.
@@ -511,7 +563,7 @@ fn every_judge_file_matches_lazer() {
     assert!(failed.is_empty(), "{} judge files do not match lazer: {}", failed.len(), failed.join(", "));
 }
 
-/// The crate's own pass generator (16 ms host steps, drift recovery of the gameplay clock, replay frame times)
+/// The crate's own pass generator (the capture's host step, drift recovery of the gameplay clock, replay frame times)
 /// must give exactly the pass list lazer recorded.
 #[test]
 fn generated_passes_equal_recorded_passes() {
@@ -528,12 +580,17 @@ fn generated_passes_equal_recorded_passes() {
             }
         };
 
-        let ours = if !cfg!(windows) && std::env::var_os("OSU_DIFF_MAPS").is_some() {
+        let zero_offset = !cfg!(windows) && std::env::var_os("OSU_DIFF_MAPS").is_some();
+        let ours = if zero_offset || l.step_ms != osu_judge::HOST_STEP_MS {
             // Fresh local captures use the host's audio offset. The checked-in captures use Windows.
             let first = &l.map.objects[0];
-            let driver = osu_judge::ReplayPasses::new_with_offset(&l.frames, first.start_time, first.time_preempt, osu_judge::HOST_STEP_MS, l.map.mods.rate, 0.0);
+            let driver = if zero_offset {
+                osu_judge::ReplayPasses::new_with_offset(&l.frames, first.start_time, first.time_preempt, l.step_ms, l.map.mods.rate, 0.0)
+            } else {
+                osu_judge::ReplayPasses::new_with_rate(&l.frames, first.start_time, first.time_preempt, l.step_ms, l.map.mods.rate)
+            };
             // The headless judge records the initial zero-time pass before the track advances.
-            let initial = (first.start_time >= first.time_preempt.max(2000.0)).then_some(0.0);
+            let initial = (zero_offset && first.start_time >= first.time_preempt.max(2000.0)).then_some(0.0);
             let times: Vec<_> = initial.into_iter().chain(driver.map(|p| p.time)).take(l.passes.len()).collect();
             let replay = |ts: &[f64]| run_replay_at_conditions(l.map.clone(), &l.frames, l.autopilot.as_deref(), l.conditions, ts);
             let result = replay(&times);

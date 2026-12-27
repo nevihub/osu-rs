@@ -85,3 +85,9 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Replay timeline marks (user, 2026-12-15): only the coloured ticks on lazers progress bar; osu-rs's own grey difficulty graph under them is removed, in both looks (lazer's Argon/Triangles bars already draw their own graph).
 - Local profile page header (user, 2026-12-15): the page's header is lazer's real `ProfileHeader` (title bar, cover, rankings and rank graph, medals/pp/play-time row, grade counts, the statistics box, centre buttons and level, bottom bar), filled from local data where it has any; online-only values show as lazer shows them with no data ("-" rankings, 0 medals/level/replays watched). The rank graph's slot carries the local pp-over-time line until there is a rank history to show.
 - Hit lighting default (user, 2026-12-15): stays off for a fresh install, a difference from lazer and stable (both on) kept on purpose. Compare tests that match stable captures turn it on themselves.
+
+## 2026-12-27
+
+- Pure comes first. Aim for a daily offline osu!standard client with competitive input latency. Keep Practice features in the extended edition. Pause new extras, speculative speed work and major rewrites for the [gameplay comparison](GAMEPLAY-FIDELITY.md).
+- Prefer verified lazer gameplay when it costs some maximum FPS. Keep menus responsive. Treat the T14 as a first-class target alongside the desktop. Reopen a performance change for a reproducible problem and check the cost in pacing, input, power and CPU use.
+- Keep the event clock as the current default during the comparison. Test the previous-update clock privately with the same map and offset. Choosing a default needs the physical comparison.

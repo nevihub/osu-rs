@@ -8,8 +8,12 @@ LOCK = Path(__file__).with_name("fixtures.sha256")
 
 def inventory():
     base = Path("reference/golden")
-    for folder in (base, base / "mods-proof", Path("reference/maps")):
-        for path in sorted(folder.iterdir()):
+    for folder in (base, base / "mods-proof", base / "live-input", Path("reference/maps")):
+        # Match the manifest's bytewise name order even on case-insensitive Windows paths.
+        for path in sorted(folder.iterdir(), key=lambda p: p.name):
+            # link-data.ps1 writes this checkout's copy provenance next to the captures.
+            if path == base / ".worktree-copy.json":
+                continue
             if path.is_file() and path.suffix in {".osu", ".osr", ".json"}:
                 yield path
 

@@ -548,7 +548,8 @@ impl FrameBuilder {
         e.last_used = self.frame;
         // lazer: Path.DrawNode.drawSegment and sh_CircularProgressUtils.dstToLine
         // still draw the circular end when a snaking path shrinks to one point.
-        let point = end == start && grad.is_some_and(|g| g.lazer_edge && g.legacy);
+        // The geometry is shared by Argon and legacy skins, even without a colour ramp.
+        let point = end == start && grad.is_some_and(|g| g.lazer_edge);
         if alpha <= 0.0 || e.pts.is_empty() || (end <= start && !point) {
             return Ok(());
         }

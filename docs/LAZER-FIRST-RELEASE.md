@@ -2,6 +2,10 @@
 
 Approved direction, 2026-12-22. The first private comparison build is in progress. Public release still needs separate approval.
 
+**Current priority, 2026-12-27.** Follow the [gameplay fidelity checks](GAMEPLAY-FIDELITY.md). The
+measure of success is choosing Pure for ordinary offline play. A checklist percentage or a higher
+uncapped frame rate cannot establish that.
+
 ## Trying the private build
 
 Build with `cargo build --locked --release -p osu-app --bin osu-pure` on a development host. The existing `osu-app` remains the default. The new binary uses the same engine with the edition fixed at startup. On Windows it keeps settings, scores and replays under `%APPDATA%\osu-rs-pure`. It can read the installed lazer configuration on first launch. Without an imported display preference it starts windowed at twice the monitor refresh rate. The existing updater is disabled in this binary.
@@ -10,7 +14,7 @@ For a first comparison, open the same local map in lazer and osu-pure. Record th
 
 For Windows input comparisons, run [play-pure-vulkan-lazer-timing.cmd](../play-pure-vulkan-lazer-timing.cmd) or pass `--lazer-input-timing` to either client. This uses the previous completed gameplay update for live presses, releases and movement, with keyboard events processed before mouse events in that update. A press and a movement in one update may therefore hit at the previous cursor position. Raw Input can still collect the events. The normal launcher keeps event timestamps, and replay playback always keeps the recorded times. The key overlay counts a click on the orange resume target while the judgement system blocks it from hitting the object behind it. The comparison mode changes no saved setting or audio offset. Matching the sampling rule does not synchronise the two clients’ frame schedules.
 
-This first split gates behaviour in the shared app. Both binaries still link extended code and share resource caches. Build-time dependency isolation, parity checks and release packaging remain open. No public download or update channel is configured for this target.
+With the flag, Pure also schedules live updates separately from drawing. Practice keeps the existing draw cadence. Pure skips the Practice replay analysis worker and keeps the frames for lazer's built-in overlay. Both binaries still link extended code and share resource caches. Build-time dependency isolation, parity checks and release packaging remain open. No public download or update channel is configured for this target.
 
 **First milestone — one familiar map feels right.** A player can switch from the pinned lazer build to Rust, play the same difficult section, retry and finish without having to adjust aim, tapping or offset. A repeatable difference a player can feel blocks progression even when every existing comparison passes.
 

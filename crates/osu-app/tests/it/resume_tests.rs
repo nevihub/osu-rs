@@ -3,13 +3,18 @@ use crate::timed::{Button, InputKind, TimedInput};
 use winit::event::MouseButton;
 
 pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
-    let map = Arc::new(osu_core::load_playable(osu_text, &Mods::none()).unwrap());
+    test_app_with_mods(osu_text, Mods::none())
+}
+
+pub(super) fn test_app_with_mods(osu_text: &[u8], mods: Mods) -> (App, Box<dyn std::any::Any>) {
+    let map = Arc::new(osu_core::load_playable(osu_text, &mods).unwrap());
     let pf = Playfield::new(Arc::clone(&map));
     let (audio, dev) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
     let audio = Rc::new(audio);
     let clock = audio.clock();
     let judge: Box<dyn Judging> = Box::new(PlayMode::new(Arc::clone(&map)));
-    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut args = crate::args::parse(std::iter::empty()).unwrap();
+    args.mods = mods;
     let now = Instant::now();
     let first = pf.first_hit_ms();
     let lead_in = pf.lead_in_ms();
@@ -30,7 +35,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
             skin: None,
         },
         mod_list: crate::legacy::overlay::ModList::default(),
-        mods: Mods::none(),
+        mods,
         sound: PlaySounds {
             settings: crate::sounds::AudioSettings::default(),
             plan: None,
@@ -152,6 +157,8 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         lead_in,
         start: now,
         pace: FramePace {
+            #[cfg(windows)]
+            frame_waiter: Default::default(),
             last_frame: now,
             next_frame: now,
             input: Default::default(),

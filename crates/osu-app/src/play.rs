@@ -203,6 +203,13 @@ fn record_input(frames: &mut Vec<osu_judge::ReplayFrame>, rate: f64, time: f64, 
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Input,
+    Update,
+    CatchUp,
+}
+
 impl PlayMode {
     /// The input comes from a replay (the watch mode's auto player, a replay file): its keys are used, so Relax presses nothing.
     pub fn set_replaying(&mut self, replaying: bool) {
@@ -417,6 +424,10 @@ impl PlayMode {
                 }
             }
         });
+        self.publish(time, if catching_up { Pass::CatchUp } else { Pass::Update });
+    }
+
+    fn publish(&mut self, time: f64, pass: Pass) {
         self.blocked_out.extend_from_slice(self.judge.blocked_presses());
         // lazer: DrawableHitCircle.CheckForResult: a click the hit policy answered with `ClickAction.Shake` shakes the circle, or the
         // slider of a head; the shake begins at the click.
@@ -438,9 +449,18 @@ impl PlayMode {
             self.note_health_and_section(time, j);
             self.apply(j);
             self.note_spinner_tick(j);
+            // lazer: SliderInputManager.PostProcessHeadJudgement runs immediately. The parent
+            // drawable and its loop will read this value at the next object update.
+            if pass == Pass::Input && j.nested == Some(NestedKind::Head) && j.result.is_hit() {
+                self.seen_tracking[j.index] = self.judge.slider_tracking(j.index).unwrap_or(false);
+            }
         }
-        if !catching_up && let Some(d) = self.director.as_mut() {
-            d.on_update(time, &self.judge, &raised, &mut self.sound_out);
+        if let Some(d) = self.director.as_mut() {
+            match pass {
+                Pass::Input => d.on_input(time, &self.judge, &raised, &mut self.sound_out),
+                Pass::Update => d.on_update(time, &self.judge, &raised, &mut self.sound_out),
+                Pass::CatchUp => {} // Already emitted in order at each intermediate pass.
+            }
         }
         self.note_life(time, !raised.is_empty());
         // lazer: JudgementProcessor.cs JudgementProcessor.HasCompleted. A circle can be hit early
@@ -452,7 +472,9 @@ impl PlayMode {
         {
             self.completed = self.judge.all_judged();
         }
-        self.after_update(time, &raised);
+        if pass != Pass::Input {
+            self.after_update(time, &raised);
+        }
         raised.clear();
         self.raised = raised;
     }
@@ -685,6 +707,25 @@ impl PlayMode {
 }
 
 impl Judging for PlayMode {
+    fn before_update(&mut self, time_ms: f64, input: &InputFrame) {
+        if self.paused {
+            return;
+        }
+        let time = self.judge.now();
+        if !time.is_finite() {
+            self.feed(time_ms, input);
+            return;
+        }
+        let cursor = Vec2::new(input.cursor[0], input.cursor[1]);
+        let left = input.z || input.mouse_left;
+        let right = input.x || input.mouse_right;
+        self.judge.apply_live_input(cursor, left, right, &mut self.raised);
+        if self.recording {
+            record_input(&mut self.recorded, self.rec_rate, time, cursor, self.judge.pressed_buttons());
+        }
+        self.publish(time, Pass::Input);
+    }
+
     fn frame(&mut self, time_ms: f64, input: &InputFrame) {
         self.feed(time_ms, input);
     }
@@ -814,6 +855,10 @@ impl Judging for PlayMode {
     }
 
     fn blinds(&self) -> Option<&osu_lazer::playfield::blinds::Blinds> { self.blinds.as_ref() }
+
+    fn played_judgements(&self) -> &[Judgement] {
+        &self.played
+    }
 
     fn field_judge(&self) -> Option<&Judge> {
         Some(&self.judge)
@@ -974,6 +1019,53 @@ mod tests {
     use super::*;
     use crate::sounds::plan::{ObjectCues, Span};
     use crate::sounds::SoundEvent;
+
+    #[test]
+    fn live_slider_sounds_start_once_and_survive_a_same_update_key_swap() {
+        use crate::sounds::plan::{Cue, CueKind, Outcome};
+        use osu_core::SampleName;
+
+        let map = Arc::new(osu_core::load_playable(
+            include_bytes!("../../../tools/differential/live.osu"), &osu_core::Mods::none(),
+        ).unwrap());
+        let mut objects: Vec<_> = map.objects.iter().map(|_| ObjectCues::default()).collect();
+        objects[0].parts = vec![Span { start: 0, len: 1 }, Span::default()];
+        objects[0].looping = Span { start: 1, len: 1 };
+        let cues = [SampleName::HitNormal, SampleName::SliderSlide].into_iter().map(|name| Cue {
+            kind: CueKind::Hit(name), outcome: Outcome::NotFound, file: None,
+            lookup: "test".into(), volume: 1.0, balance: 0.0,
+        }).collect();
+        let mut play = PlayMode::new(map).with_sounds(Arc::new(SoundPlan {
+            cues, objects, files: Vec::new(), combo_break: None, positional: 0.0,
+            always_play_first_combo_break: false, spinner_frequency_modulate: false, stats: Default::default(),
+        }));
+        let mut input = InputFrame { cursor: [100.0, 192.0], mouse_seen: true, ..Default::default() };
+        play.frame(1000.0, &input);
+        input.z = true;
+        play.before_update(1000.25, &input);
+        // lazer: DrawableHitObject.PlaySamples on the head, DrawableSlider.Update on the next pass.
+        assert_eq!(play.sound_out, [TimedSound { time: 1000.0, event: SoundEvent::Shot { cue: 0 } }]);
+        play.sound_out.clear();
+        play.frame(1001.0, &input);
+        assert!(matches!(play.sound_out[0], TimedSound { time: 1001.0, event: SoundEvent::LoopStart { cue: 1, .. } }));
+        assert!(play.sound_out[1..].iter().all(|s| matches!(s.event, SoundEvent::LoopSet { .. })));
+        play.sound_out.clear();
+        input.z = false;
+        play.before_update(1001.25, &input);
+        input.x = true;
+        play.before_update(1001.5, &input);
+        assert!(play.sound_out.is_empty());
+        play.frame(1002.0, &input);
+        play.frame(1003.0, &input);
+        assert!(play.sound_out.iter().all(|s| matches!(s.event, SoundEvent::LoopSet { .. })));
+        input.x = false;
+        play.before_update(1003.5, &input);
+        play.frame(1004.0, &input);
+        play.frame(1005.0, &input);
+        let stops: Vec<_> = play.sound_out.iter().filter(|s| matches!(s.event, SoundEvent::LoopStop { .. })).collect();
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0].time, 1005.0);
+    }
 
     #[test]
     fn stall_suppresses_old_hits_and_keeps_judging() {

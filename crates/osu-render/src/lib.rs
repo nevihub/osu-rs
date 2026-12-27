@@ -71,6 +71,8 @@ pub use layout::{current_layout, set_view_state, view_size, view_state, window_t
 pub use lazer_font::{FontError, FontStore, TextureGlyph, TexturedGlyph, WeakFontStore, rest_font_pages, restore_font_pages};
 pub use registry::{capture_ui_registrations, char_advance, font_has, register_font, register_image, read_ui_file, register_ui_image, register_ui_image_file, register_ui_image_in, register_ui_image_large, register_ui_image_leased, register_ui_image_leased_shared, register_ui_image_shared, release_ui_pixels_after_upload, rest_ui_images, ui_image_pixels, ui_image_stands_alone, wake_ui_images, ui_registry_stats, UiImageLease, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
 pub use renderer::{Capture, Frame, ImageMemory, Renderer};
+#[cfg(windows)]
+pub use renderer::FrameWaiter;
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};
 pub use ui_place::{set_ui_atlas_script, ui_places_taken, UiScriptEntry, UiStore};

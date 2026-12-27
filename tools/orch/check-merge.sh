@@ -23,7 +23,7 @@ cd "$ROOT" || exit 1
 if [ -n "${OSU_RS_ALLOW_SKIP:-}" ]; then
   echo "check-merge: OSU_RS_ALLOW_SKIP was inherited; disabling it for acceptance (missing evidence must fail, not skip)"
 fi
-unset OSU_RS_ALLOW_SKIP OSU_DIFF_MAPS OSU_JUDGE_DIR OSU_JUDGE_FILTER OSU_UI_FUZZ_SEEDS OSU_UI_FUZZ_FIRST
+unset OSU_RS_ALLOW_SKIP OSU_DIFF_MAPS OSU_DIFF_REQUIRE_INPUT OSU_DIFF_LIVE OSU_JUDGE_DIR OSU_JUDGE_FILTER OSU_UI_FUZZ_SEEDS OSU_UI_FUZZ_FIRST
 GIT_DIR_PATH="$(git rev-parse --git-dir)"
 
 source "$ROOT/tools/orch/cargo-env.sh" || exit 1

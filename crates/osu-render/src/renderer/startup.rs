@@ -570,7 +570,7 @@ impl Renderer {
             let (w, h) = (config.width, config.height);
             trace.lap("configure");
             let target = Target::Window {
-                surface, config, _window: window.clone(),
+                surface: Arc::new(surface), config, _window: window.clone(),
                 #[cfg(windows)]
                 exclusive: dxgi_exclusive::enabled(adapter.get_info().backend).then(|| std::sync::atomic::AtomicBool::new(false)),
             };

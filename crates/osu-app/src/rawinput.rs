@@ -92,6 +92,24 @@ pub fn absolute_point(last: [i32; 2], area: [i32; 4]) -> [f32; 2] {
 
 pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
 
+impl RawInput {
+    /// Windows can combine several moves before dispatching CursorMoved. Find the
+    /// first matching position in the queue, without consuming any intervening keys.
+    /// A mouse button separates two groups of window moves.
+    pub(crate) fn queued_window_move(&mut self, position: [f32; 2]) -> Option<(usize, i64)> {
+        let chunk = self.queue.read_chunk(self.queue.slots()).ok()?;
+        let (first, second) = chunk.as_slices();
+        for (i, event) in first.iter().chain(second).enumerate() {
+            match event.kind {
+                RawKind::Button { button: Button::MouseLeft | Button::MouseRight, .. } => break,
+                RawKind::Move { client, delta } if delta != Some([0, 0]) && client == position => return Some((i + 1, event.qpc)),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{absolute_point, push_event, Overflow, RawEvent, RawKind, QUEUE_CAPACITY};
@@ -208,7 +226,7 @@ mod imp {
 
     /// The input thread and the queue it feeds. Dropping it stops the thread.
     pub struct RawInput {
-        queue: rtrb::Consumer<RawEvent>,
+        pub(super) queue: rtrb::Consumer<RawEvent>,
         shared: Arc<Shared>,
         thread: Option<JoinHandle<()>>,
         thread_id: u32,
@@ -577,7 +595,7 @@ mod imp {
     }
 
     pub struct RawInput {
-        queue: rtrb::Consumer<RawEvent>,
+        pub(super) queue: rtrb::Consumer<RawEvent>,
         over: std::sync::Arc<Overflow>,
         base: QpcBase,
     }

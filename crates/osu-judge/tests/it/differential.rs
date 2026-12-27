@@ -3,6 +3,47 @@ use super::*;
 use osu_core::Vec2;
 use osu_judge::{Judge, ReplayStepper};
 
+/// lazer: OsuFramedReplayInputHandler.CollectReplayInputs, SliderInputManager.Update.
+/// The oracle captures the unscaled f32 cursor, the two gameplay actions and sorted tracked slider indices.
+pub(super) fn input_difference(
+    row: &serde_json::Value, f: &osu_judge::ReplayFrame, tracked: impl Iterator<Item = usize> + Clone,
+) -> Option<String> {
+    let Some(row) = row.as_array().filter(|v| v.len() >= 3) else {
+        return Some("invalid input sample".into());
+    };
+    let cursor = [row[0].as_f64().map(|v| v as f32), row[1].as_f64().map(|v| v as f32)];
+    if cursor != [Some(f.x), Some(f.y)] {
+        return Some(format!("cursor: lazer [{}, {}], ours [{}, {}]", row[0], row[1], f.x, f.y));
+    }
+    let buttons = u64::from(f.left) | (u64::from(f.right) << 1);
+    if row[2].as_u64() != Some(buttons) {
+        return Some(format!("buttons: lazer {}, ours {buttons}", row[2]));
+    }
+    if !row[3..].iter().map(|v| v.as_u64()).eq(tracked.clone().map(|i| Some(i as u64))) {
+        let actual: Vec<_> = tracked.collect();
+        return Some(format!("slider tracking: lazer {:?}, ours {actual:?}", &row[3..]));
+    }
+    None
+}
+
+#[test]
+fn input_probe_rejects_missing_samples_and_identifies_the_first_difference() {
+    use serde_json::json;
+    let frame = osu_judge::ReplayFrame { time: 1100.0, x: 123.5, y: 192.0, left: false, right: true };
+    let difference = |row| input_difference(&row, &frame, [1, 4].into_iter());
+    assert_eq!(difference(json!([123.5, 192, 2, 1, 4])), None);
+    for (sample, expected) in [
+        (json!(null), "invalid"),
+        (json!([123.5, 192]), "invalid"),
+        (json!([123.50001, 192, 1, 1]), "cursor"),
+        (json!([123.5, 192, 1, 1]), "buttons"),
+        (json!([123.5, 192, 2, 1]), "slider tracking"),
+        (json!([123.5, 192, 2, 1, 4, 5]), "slider tracking"),
+    ] {
+        assert!(difference(sample).unwrap().starts_with(expected));
+    }
+}
+
 #[test]
 fn timestamped_taps_survive_host_stalls_and_batched_releases() {
     let mut text = String::from("osu file format v14\n[General]\nMode:0\n[Difficulty]\nOverallDifficulty:5\nCircleSize:4\nApproachRate:9\nHPDrainRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,500,4,2,0,100,1,0\n[HitObjects]\n");

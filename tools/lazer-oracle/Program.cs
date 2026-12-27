@@ -27,7 +27,8 @@ namespace LazerOracle
               samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
-              judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
+              judge         <map.osu> <frames.json> [--mods HR+DT] [--trace] -o <out.json>
+              live-input    <map.osu> <script.json> [--mods ST] -o <out.json>
               pp-replay     <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
               perf          <map.osu> -o <out.json>   (OsuPerformanceCalculator on made-up scores: mod sets times score shapes, and the perfect play)
               pp-state      <map.osu> -o <out.json>   (the pp counter: timed difficulty attributes after N objects, OsuPerformanceCalculator on made-up scores of them, classic scores with a legacy total score)
@@ -349,11 +350,17 @@ namespace LazerOracle
                     OsrCommand.DecodeToFrames(positional[0], positional[1], outPath());
                     return 0;
 
+                case "live-input":
+                    if (positional.Count != 2)
+                        throw new ArgumentException("live-input takes a map file and an input script.");
+                    JudgeCommand.RunLive(positional[0], positional[1], mods(), outPath());
+                    return 0;
+
                 case "judge":
                     if (positional.Count != 2)
                         throw new ArgumentException("judge takes a map file and a frames file.");
 
-                    JudgeCommand.Run(positional[0], positional[1], mods(), outPath());
+                    JudgeCommand.Run(positional[0], positional[1], mods(), outPath(), traceInput: options.ContainsKey("--trace"));
                     return 0;
 
                 case "pp-replay":

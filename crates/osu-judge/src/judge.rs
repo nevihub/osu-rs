@@ -30,6 +30,9 @@ const MISS_WINDOW: f64 = 400.0;
 /// lazer: OsuModRelax.RELAX_LENIENCY. How early before a hit object's start time Relax triggers a hit.
 const RELAX_LENIENCY: f64 = 12.0;
 
+/// lazer: DrawableHitCircle.UpdateHitStateTransforms, also inherited by DrawableSliderHead.
+const MISS_FADE_MS: f64 = 100.0;
+
 /// lazer: AutoGenerator.KEY_UP_DELAY. How long Relax keeps a key down after it pressed.
 const KEY_UP_DELAY: f64 = 50.0;
 
@@ -663,6 +666,17 @@ impl Judge {
         self.st.update(m, time, cursor, left, right, out);
     }
 
+    /// Deliver one live report at the last completed gameplay clock. Call after the first
+    /// update, then advance the clock once for the whole batch with [`Self::update_stepped`].
+    /// A press can judge a head immediately. Slider holds, spinners and drain wait for the update.
+    /// lazer: InputManager.Update, DrawableHitObject.UpdateResult, SliderInputManager.Update.
+    pub fn apply_live_input(&mut self, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) {
+        assert!(self.st.now.is_finite(), "live input requires a completed gameplay update");
+        self.st.shakes.clear();
+        self.st.blocked.clear();
+        self.st.apply_input(&self.map, cursor, left, right, out);
+    }
+
     /// Advances to `time` the way lazer's `FrameStabilityContainer.UpdateSubTree` does, and returns the number of
     /// passes it ran.
     ///
@@ -808,22 +822,11 @@ impl State {
         // lazer: DrainingHealthProcessor.Update.
         self.health.drain(previous, self.now);
 
-        // lazer: OsuModAutopilot sets `AllowUserCursorMovement = false`: a player's mouse does not move the cursor, only the mod does.
-        let cursor = if m.mods.assist.autopilot && self.src == InputSource::User {
-            if self.have_cursor { self.cursor } else { Vec2::ZERO }
-        } else {
-            cursor
-        };
-
-        let moved = !self.have_cursor || cursor != self.cursor;
-        self.cursor = cursor;
-        self.have_cursor = true;
-
         // 1. Input phase.
-        self.input_phase(m, moved, left, right, out);
+        self.apply_input(m, cursor, left, right, out);
 
         // 1b. The mods that update with the playfield (`IUpdatableByPlayfield`: `Playfield.Update`, before the hit objects' lifetimes).
-        self.mod_updates(m, out);
+        self.mod_updates(m, previous, out);
 
         // 2. Lifetime phase.
         self.lifetime_phase(m, previous);
@@ -844,15 +847,27 @@ impl State {
             }
         }
 
-        // Clean up: dead objects and judged ones can no longer matter, except as a note-lock blocker, which
-        // `check_hittable` finds through `Obj::expire` (judged circles ignore input and never block).
-        let objs = &mut self.objs;
+        // Keep judged objects only while a mod or nested object still observes them. Note lock
+        // checks the separate expiry time even after removal from this update list.
+        let relax = self.relax_presses(m);
+        let objs = &self.objs;
         self.alive.retain(|&i| {
             let o = &objs[i];
-            // A judged circle, slider or spinner (a slider or spinner is judged last) takes no more part.
+            if o.phase != Phase::Alive {
+                return false;
+            }
+            let Some(result) = o.res else { return true };
+            // lazer: OsuModRelax.Update skips hits, but a forced miss can still trigger
+            // a hover press. DrawableHitCircle.UpdateHitStateTransforms fades misses over
+            // 100 ms. Hover on the next pass uses the previous drawable's presence.
+            if relax && !result.ty.is_hit() && matches!(m.objects[i].kind, HitObjectKind::Circle) {
+                return self.now - result.raw <= MISS_FADE_MS && self.now - m.objects[i].start_time <= Self::windows(&m.objects[i]).meh;
+            }
             // (Strict Tracking can judge a slider before its head: the missed tail ends it, and the head still gets its own result
             // once its window is over, so such a slider stays until every nested object has one.)
-            o.phase == Phase::Alive && (o.res.is_none() || o.slider.as_ref().is_some_and(|s| s.nested.iter().any(|r| r.is_none())))
+            // lazer: SliderInputManager.updateTracking clears the hold on the first pass after both
+            // the end and the final judgement. Retiring it at judgement leaves Tracking true forever.
+            o.slider.as_ref().is_some_and(|s| s.tracking || s.nested.iter().any(|r| r.is_none()))
         });
     }
 
@@ -865,7 +880,17 @@ impl State {
         m.mods.assist.relax && self.src != InputSource::Replay
     }
 
-    fn input_phase(&mut self, m: &PlayableBeatmap, moved: bool, left: bool, right: bool, out: &mut Vec<Judgement>) {
+    fn apply_input(&mut self, m: &PlayableBeatmap, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) {
+        // lazer: OsuModAutopilot sets `AllowUserCursorMovement = false`: only the mod moves the user's cursor.
+        let cursor = if m.mods.assist.autopilot && self.src == InputSource::User {
+            if self.have_cursor { self.cursor } else { Vec2::ZERO }
+        } else {
+            cursor
+        };
+        let moved = !self.have_cursor || cursor != self.cursor;
+        self.cursor = cursor;
+        self.have_cursor = true;
+
         // lazer: the mouse move reaches SliderInputManager (IRequireHighFrequencyMousePosition: every frame) and
         // SpinnerRotationTracker (only when the cursor moved) of the alive objects before the keys are handled.
         // lazer: OsuModSpunOut sets `HandleUserInput = false`, which stops positional input reaching the spinner.
@@ -928,9 +953,9 @@ impl State {
     // Mods that update with the playfield
     // ---------------------------------------------------------------------------------------------
 
-    fn mod_updates(&mut self, m: &PlayableBeatmap, out: &mut Vec<Judgement>) {
+    fn mod_updates(&mut self, m: &PlayableBeatmap, previous: f64, out: &mut Vec<Judgement>) {
         if self.relax_presses(m) {
-            self.relax_update(m, out);
+            self.relax_update(m, previous, out);
         }
 
         if m.mods.assist.autopilot {
@@ -945,13 +970,12 @@ impl State {
     }
 
     /// lazer: OsuModRelax.Update.
-    fn relax_update(&mut self, m: &PlayableBeatmap, out: &mut Vec<Judgement>) {
+    fn relax_update(&mut self, m: &PlayableBeatmap, previous: f64, out: &mut Vec<Judgement>) {
         let time = self.now;
         let mut requires_hold = false;
         let mut requires_hit = false;
 
-        // The alive objects, earliest first. (A judged one that still fades out is skipped in lazer: a hit one by `IsHit`, a missed one
-        // because its window is over.)
+        // The alive objects, earliest first. A missed object may still be in its window.
         for k in 0..self.alive.len() {
             let i = self.alive[k];
             let o = &m.objects[i];
@@ -972,13 +996,16 @@ impl State {
                 HitObjectKind::Circle => requires_hit |= self.relax_hovers_and_can_be_hit(o, m),
                 HitObjectKind::Slider(s) => {
                     // Handles cases like "2B" beatmaps, where sliders may be overlapping and simply holding is not enough.
-                    let head_hit = self.objs[i].slider.as_ref().expect("slider").nested[0].is_some_and(|r| r.ty.is_hit());
-
-                    if !head_hit {
+                    // The parent slider can remain alive after a missed head has faded.
+                    // Only the still-hoverable head can request another alternating press.
+                    let head = self.objs[i].slider.as_ref().expect("slider").nested[0];
+                    if head.is_none_or(|r| !r.ty.is_hit() && previous - r.raw <= MISS_FADE_MS) {
                         requires_hit |= self.relax_hovers_and_can_be_hit(o, m);
                     }
 
-                    let tracking = self.objs[i].slider.as_ref().expect("slider").tracking;
+                    // lazer: OsuModRelax.Update reads DrawableSlider.Tracking.Value, which
+                    // the parent copied before the previous SliderInputManager.Update.
+                    let tracking = self.objs[i].slider.as_ref().expect("slider").bound_tracking;
                     requires_hold |= self.is_mouse_in_follow_area(m, i, s, tracking);
                 }
                 HitObjectKind::Spinner(sp) => requires_hold |= sp.spins_required > 0,

@@ -845,6 +845,7 @@ fn clearing_and_reusing_a_sample_slot_cuts_voices_loops_and_queued_hits() {
 #[test]
 fn hit_latency_splits_a_keyed_hit_into_input_game_mix_and_device() {
     let (engine, mut dev) = fake(48_000, 480);
+    let from = engine.start_hit_trace();
     let id = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
     dev.step();
     let freq = qpc_freq();
@@ -865,6 +866,13 @@ fn hit_latency_splits_a_keyed_hit_into_input_game_mix_and_device() {
     dev.step();
     let h = engine.hit_latency();
     assert_eq!((h.hits, h.keyed), (51, 50));
+    let trace = engine.hit_trace_since(from);
+    assert_eq!((trace.hits.len(), trace.unavailable), (50, 0));
+    for hit in trace.hits {
+        assert!(hit.stamps.input_qpc < hit.stamps.seen_qpc);
+        assert!(hit.stamps.seen_qpc <= hit.queued_qpc && hit.queued_qpc <= hit.rendered_qpc);
+        assert_eq!(hit.device_ns, 10_000_000);
+    }
     assert_eq!((h.attempted_hitsounds, h.dropped_hitsounds()), (51, 0));
     // A plain one-shot (the metronome/UI shape) is not a gameplay hit sound: it neither attempts nor records.
     assert!(engine.play_sample_with(id, 1.0, 0.0));

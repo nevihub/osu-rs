@@ -227,6 +227,26 @@ impl Feeder {
         Some((t, after))
     }
 
+    /// lazer: InputManager.Update processes every report before the playfield updates.
+    /// Keep the report's original time for diagnostics. A held-through button is still masked.
+    pub(crate) fn before_update(
+        &mut self,
+        judge: &mut dyn Judging,
+        input: &mut InputFrame,
+        events: &[TimedInput],
+        mouse_buttons: bool,
+        mut after: impl FnMut(&mut dyn Judging, &InputFrame, &TimedInput, f64),
+    ) {
+        debug_assert!(self.fed_to.is_finite());
+        for ev in events {
+            if self.track_input(input, ev.kind, mouse_buttons) {
+                let state = self.judged(input);
+                judge.before_update(self.fed_to, &state);
+                after(judge, &state, ev, self.fed_to);
+            }
+        }
+    }
+
     /// Gives `events` (oldest first) to the judge with [`Feeder::event`]. Pure preserves all changed positions.
     /// In the extended client a burst of cursor moves less than
     /// [`MOVE_MERGE_MS`] apart is judged as its last position (the first of the burst and every later one at least

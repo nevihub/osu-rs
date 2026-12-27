@@ -195,6 +195,10 @@ mod restart_tests;
 
 mod consistency;
 mod input_state;
+mod input_trace;
+#[cfg(test)]
+mod live_input_tests;
+mod live_updates;
 mod state;
 use state::*;
 mod kit;

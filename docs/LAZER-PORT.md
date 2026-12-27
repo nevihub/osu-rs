@@ -1,5 +1,9 @@
 # Lazer port: what "one-to-one" means
 
+The first public target is [Pure](LAZER-FIRST-RELEASE.md), an offline osu!standard client. Practice
+keeps the extended tools. The [current gameplay checks](GAMEPLAY-FIDELITY.md) take priority over new
+features and peak FPS work. The older decisions below describe the shared project and its history.
+
 Decided by the user on 2026-12-04: osu-rs becomes a literal one-to-one port of osu!lazer for osu!standard (gameplay visuals and behaviour and all UI), as a practice client with no online and no multiplayer, and much faster than lazer. Order and checks follow an outside plan audit (GPT-6.2 Astra, 2026-12-04).
 
 ## Scope

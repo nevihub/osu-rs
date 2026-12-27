@@ -9,3 +9,5 @@
 *.cmd linguist-detectable=false
 *.wgsl linguist-detectable=false
 *.iss linguist-detectable=false
+# The headless player's capture identifies this chart by its exact bytes.
+tools/differential/live.osu text eol=lf
