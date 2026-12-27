@@ -1,6 +1,6 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+The Windows installer and portable executable for Pure `2026.1227.1-beta` are unsigned. Windows may show an unknown publisher warning. This exception applies only to this beta. Other release tags still require [SignPath](https://about.signpath.io).
 
 ## What is signed
 

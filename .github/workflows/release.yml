@@ -37,9 +37,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Require SignPath for tagged releases
+      # The first Pure beta is approved for unsigned Windows distribution only for this tag.
+      - name: Require SignPath for all other tagged releases
         if: github.event_name == 'push' && env.SIGN != 'true'
-        run: throw "Configure SignPath before releasing Pure."
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/tags/2026.1227.1-beta') {
+            throw "Configure SignPath before releasing Pure."
+          }
+          Write-Warning "Publishing the 2026.1227.1-beta Windows files unsigned."
 
       - name: Rust toolchain
         run: |

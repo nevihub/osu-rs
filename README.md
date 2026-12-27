@@ -56,7 +56,7 @@ December 25, 2026 · *Gaster Blaster* on autoplay · eight 60-second runs per cl
 
 ## Play Pure
 
-Check [GitHub Releases](https://github.com/nevihub/osu-rs/releases) for a build marked **Pure**. Version `2026.1215.1-beta` is the older practice edition. To try Pure from source now, use stable Rust and run
+Check [GitHub Releases](https://github.com/nevihub/osu-rs/releases) for a build marked **Pure**. The Windows installer and portable executable for `2026.1227.1-beta` are **unsigned**. Version `2026.1215.1-beta` is the older practice edition. To try Pure from source, use stable Rust and run
 
 ```sh
 cargo build --locked --release -p osu-app --bin osu-pure
