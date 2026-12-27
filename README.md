@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nevihub/osu-rs/releases/tag/2026.1215.1-beta"><img src="https://img.shields.io/badge/release-earlier%20practice%20beta%20%C2%B7%202026.1215.1--beta-e8649f" alt="Earlier practice beta 2026.1215.1-beta" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1227.1--beta-e8649f" alt="Release 2026.1227.1-beta" /></a>
 </p>
 
 <p align="center">
