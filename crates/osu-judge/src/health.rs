@@ -192,13 +192,11 @@ fn legacy_health_increase(hp: f64, hp_multiplier_normal: f64, result: HitResult,
 
 /// The nested judged things of `o` in lazer's `NestedHitObjects` order, with their max result, health class and time
 /// (`classic_sliders` is `Slider.ClassicSliderBehaviour`). Spinner ticks are all there, bonus ticks too (`bonus`).
-fn nested_maxes(o: &HitObject, classic_sliders: bool) -> Vec<(f64, HitResult, HealthClass, bool)> {
+pub(crate) fn visit_nested_maxes(o: &HitObject, classic_sliders: bool, mut visit: impl FnMut(f64, HitResult, HealthClass, bool)) {
     match &o.kind {
-        HitObjectKind::Circle => Vec::new(),
-        HitObjectKind::Slider(s) => s
-            .nested
-            .iter()
-            .map(|n| {
+        HitObjectKind::Circle => {}
+        HitObjectKind::Slider(s) => {
+            for n in &s.nested {
                 let result = match n.kind {
                     CoreNested::Head if classic_sliders => HitResult::LargeTickHit,
                     CoreNested::Head => HitResult::Great,
@@ -206,19 +204,19 @@ fn nested_maxes(o: &HitObject, classic_sliders: bool) -> Vec<(f64, HitResult, He
                     CoreNested::Tail if classic_sliders => HitResult::SmallTickHit,
                     CoreNested::Tail => HitResult::SliderTailHit,
                 };
-                (n.start_time, result, HealthClass::of_nested(n.kind), false)
-            })
-            .collect(),
-        HitObjectKind::Spinner(sp) => sp
-            .ticks
-            .iter()
-            .map(|t| (t.start_time, if t.bonus { HitResult::LargeBonus } else { HitResult::SmallBonus }, HealthClass::SpinnerTick, t.bonus))
-            .collect(),
+                visit(n.start_time, result, HealthClass::of_nested(n.kind), false);
+            }
+        }
+        HitObjectKind::Spinner(sp) => {
+            for t in &sp.ticks {
+                visit(t.start_time, if t.bonus { HitResult::LargeBonus } else { HitResult::SmallBonus }, HealthClass::SpinnerTick, t.bonus);
+            }
+        }
     }
 }
 
 /// The max result and health class of the object `o` itself.
-fn top_max(o: &HitObject, classic_sliders: bool) -> (HitResult, HealthClass) {
+pub(crate) fn top_max(o: &HitObject, classic_sliders: bool) -> (HitResult, HealthClass) {
     match &o.kind {
         HitObjectKind::Circle => (HitResult::Great, HealthClass::Circle),
         HitObjectKind::Slider(_) => (if classic_sliders { HitResult::Great } else { HitResult::IgnoreHit }, HealthClass::Slider),
@@ -276,14 +274,14 @@ fn compute_legacy_drain_rate(map: &PlayableBeatmap, hp: f64, drain_start_time: f
             current_hp = (current_hp - hp_reduction).max(0.0);
 
             // lazer: OsuLegacyHealthProcessor.EnumerateNestedHitObjects: a spinner's bonus ticks are left out.
-            for (_, result, class, bonus) in nested_maxes(h, classic_sliders) {
+            visit_nested_maxes(h, classic_sliders, |_, result, class, bonus| {
                 if bonus {
-                    continue;
+                    return;
                 }
                 let amount = legacy_health_increase(hp, hp_multiplier_normal, result, class);
                 current_hp_uncapped += amount;
                 current_hp = (current_hp + amount).clamp(0.0, 1.0);
-            }
+            });
 
             // Note: Because HP is capped during the above increases, long sliders (with many ticks) or spinners
             // will appear to overkill at lower drain levels than they should.
@@ -329,9 +327,23 @@ fn compute_legacy_drain_rate(map: &PlayableBeatmap, hp: f64, drain_start_time: f
 }
 
 /// lazer: DrainingHealthProcessor.ComputeDrainRate. `increases` are `(time, amount)` in simulation order.
-fn compute_drain_rate(map: &PlayableBeatmap, increases: &[(f64, f64)], drain_start_time: f64, target_minimum_health: f64) -> f64 {
+fn compute_drain_rate(map: &PlayableBeatmap, increases: &mut [(f64, f64)], drain_start_time: f64, target_minimum_health: f64) -> f64 {
     if increases.len() <= 1 {
         return 0.0;
+    }
+
+    // Each trial uses the same elapsed times. Replace the timestamps in place once, in simulation
+    // order (not chronological order: nested objects on overlapping sliders can run past the next head).
+    let mut last_time = drain_start_time;
+    let mut current_break = 0;
+    for (time, _) in &mut *increases {
+        while current_break < map.breaks.len() && map.breaks[current_break].end_time <= *time {
+            last_time = *time;
+            current_break += 1;
+        }
+        let current_time = *time;
+        *time = current_time - last_time;
+        last_time = current_time;
     }
 
     // lazer's `int adjustment`; it overflows to a negative number after 31 doublings, which ends the loop.
@@ -341,22 +353,11 @@ fn compute_drain_rate(map: &PlayableBeatmap, increases: &[(f64, f64)], drain_sta
     while adjustment > 0 {
         let mut current_health = 1.0_f64;
         let mut lowest_health = 1.0_f64;
-        let mut current_break = 0usize;
 
-        for i in 0..increases.len() {
-            let current_time = increases[i].0;
-            let mut last_time = if i > 0 { increases[i - 1].0 } else { drain_start_time };
-
-            while current_break < map.breaks.len() && map.breaks[current_break].end_time <= current_time {
-                // If two hitobjects are separated by a break period, there is no drain for the full duration between them.
-                last_time = current_time;
-                current_break += 1;
-            }
-
-            // Apply health adjustments
-            current_health -= (current_time - last_time) * result;
+        for &(elapsed, amount) in increases.iter() {
+            current_health -= elapsed * result;
             lowest_health = lowest_health.min(current_health);
-            current_health = (current_health + increases[i].1).min(1.0);
+            current_health = (current_health + amount).min(1.0);
 
             // Common scenario for when the drain rate is definitely too harsh
             if lowest_health < 0.0 {
@@ -443,24 +444,27 @@ impl HealthState {
         let classic_sliders = map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy);
         let legacy = map.mods.classic.is_some_and(|c| c.classic_health);
         let increase_of = |result: HitResult, class: HealthClass| if legacy { legacy_health_increase(hp, 1.0, result, class) } else { osu_health_increase(hp, result, class) };
-        let mut increases: Vec<(f64, f64)> = Vec::new();
+        let mut increases = Vec::with_capacity(map.objects.len());
 
         for o in &map.objects {
-            for (time, result, class, _) in nested_maxes(o, classic_sliders) {
+            visit_nested_maxes(o, classic_sliders, |time, result, class, _| {
                 if !result.is_bonus() {
                     increases.push((time + 0.0, increase_of(result, class)));
                 }
-            }
+            });
 
             let (result, class) = top_max(o, classic_sliders);
             increases.push((o.end_time + 0.0, increase_of(result, class)));
         }
 
+        // The regular drain search reuses the timestamp storage for elapsed times.
+        let first_increase_time = increases.first().map_or(0.0, |i| i.0);
+        let last_increase_time = increases.last().map_or(0.0, |i| i.0);
         let (drain_rate, hp_multiplier_normal) = if legacy {
             let (rate, multiplier) = compute_legacy_drain_rate(map, hp, drain_start_time, classic_sliders);
             (rate, multiplier)
         } else {
-            (compute_drain_rate(map, &increases, drain_start_time, target), 1.0)
+            (compute_drain_rate(map, &mut increases, drain_start_time, target), 1.0)
         };
 
         let mut increase_sum = 0.0;
@@ -477,8 +481,8 @@ impl HealthState {
             gameplay_end_time,
             increase_count: increases.len(),
             increase_sum,
-            first_increase_time: increases.first().map_or(0.0, |i| i.0),
-            last_increase_time: increases.last().map_or(0.0, |i| i.0),
+            first_increase_time,
+            last_increase_time,
             breaks: map.breaks.iter().map(|b| (b.start_time, b.end_time)).collect(),
             no_drain_periods: periods,
             hp_multiplier_normal: legacy.then_some(hp_multiplier_normal),

@@ -387,9 +387,9 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
 }
 
 /// `StringComparer.OrdinalIgnoreCase` on UTF-16 code units of the upper-cased text.
-fn units(s: &str, folded: bool) -> impl Iterator<Item = u16> + '_ {
+fn folded_units(s: &str) -> impl Iterator<Item = u16> + '_ {
     s.chars().flat_map(move |c| {
-        let c = if folded { fold(c) } else { c };
+        let c = fold(c);
         let mut buf = [0u16; 2];
         let n = c.encode_utf16(&mut buf).len();
         let [a, b] = buf;
@@ -397,18 +397,27 @@ fn units(s: &str, folded: bool) -> impl Iterator<Item = u16> + '_ {
     })
 }
 
-fn cmp_units(a: impl Iterator<Item = u16>, b: impl Iterator<Item = u16>) -> Ordering {
-    a.cmp(b)
-}
-
 /// lazer: OrdinalSortByCaseStringComparer.Compare
 pub fn ordinal_sort_by_case(a: &str, b: &str) -> Ordering {
-    let r = cmp_units(units(a, true), units(b, true));
-    if r != Ordering::Equal {
-        return r;
+    // Equal UTF-8 prefixes need no folding. Each differing ASCII byte is one UTF-16
+    // unit. For a difference inside a multibyte character, restart at its first byte:
+    // Unicode folding can map a non-ASCII character onto an ASCII one.
+    for (i, (x, y)) in a.bytes().zip(b.bytes()).enumerate() {
+        if x == y {
+            continue;
+        }
+        if !x.is_ascii() || !y.is_ascii() {
+            let start = a.floor_char_boundary(i);
+            return folded_units(&a[start..]).cmp(folded_units(&b[start..]))
+                .then_with(|| b.encode_utf16().cmp(a.encode_utf16()));
+        }
+        let order = x.to_ascii_uppercase().cmp(&y.to_ascii_uppercase());
+        if order != Ordering::Equal {
+            return order;
+        }
     }
-    // negative of the ordinal compare, to place lowercase letters before uppercase
-    cmp_units(units(a, false), units(b, false)).reverse()
+    // With only ASCII case differences, reverse byte order is reverse ordinal order.
+    a.len().cmp(&b.len()).then_with(|| b.cmp(a))
 }
 
 /// lazer: BeatmapCarouselFilterGrouping.ShouldGroupBeatmapsTogether
@@ -435,58 +444,61 @@ fn aggregate_max(s: &SetInfo, f: impl Fn(&super::data::DifficultyInfo) -> f64) -
     s.difficulties.iter().filter(|d| !d.rare().hidden).map(f).fold(None, |m, v| Some(m.map_or(v, |m: f64| if v > m { v } else { m })))
 }
 
-fn compare_aggregate(a: &SetInfo, b: &SetInfo, f: impl Fn(&super::data::DifficultyInfo) -> f64 + Copy) -> Ordering {
-    match (aggregate_max(a, f), aggregate_max(b, f)) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Less,
-        (Some(_), None) => Ordering::Greater,
-        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+fn aggregate_key(set: &SetInfo, sort: SortMode) -> Option<f64> {
+    match sort {
+        SortMode::Bpm => aggregate_max(set, |d| d.bpm),
+        SortMode::Length => aggregate_max(set, |d| d.length_ms),
+        SortMode::LastPlayed => aggregate_max(set, |d| d.last_played_ms.map_or(i64::MIN / 1000, |v| v / 1000) as f64),
+        _ => None,
     }
+}
+
+fn compare_keys(a: Option<f64>, b: Option<f64>, sort: SortMode) -> Ordering {
+    let order = a.partial_cmp(&b).unwrap_or(Ordering::Equal);
+    if sort == SortMode::LastPlayed { order.reverse() } else { order }
+}
+
+// The maximum over visible difficulties is constant throughout a set sort. Compute
+// it once per set rather than walking both sets on every comparison.
+pub(super) fn sort_sets(sets: &[SetInfo], order: &mut [u32], sort: SortMode) {
+    if matches!(sort, SortMode::Bpm | SortMode::Length | SortMode::LastPlayed) {
+        let keys: Vec<_> = sets.iter().map(|s| aggregate_key(s, sort)).collect();
+        order.sort_by(|&a, &b| {
+            compare_keys(keys[a as usize], keys[b as usize], sort)
+                .then_with(|| break_tie(&sets[a as usize], &sets[b as usize]))
+        });
+    } else {
+        order.sort_by(|&a, &b| compare_beatmaps(&sets[a as usize], 0, &sets[b as usize], 0, (0.0, 0.0), sort, true));
+    }
+}
+
+fn break_tie(a: &SetInfo, b: &SetInfo) -> Ordering {
+    ordinal_sort_by_case(&a.title, &b.title)
+        .then_with(|| b.date_added().cmp(&a.date_added()))
+        .then_with(|| b.id.cmp(&a.id))
 }
 
 /// lazer: BeatmapCarouselFilterSorting.compare (the part that orders two beatmaps of different sets, or any two when `aggregate` is false)
 /// `stars` are their `StarRating`s.
 pub fn compare_beatmaps(sa: &SetInfo, da: usize, sb: &SetInfo, db: usize, stars: (f64, f64), sort: SortMode, aggregate: bool) -> Ordering {
     let (a, b) = (&sa.difficulties[da], &sb.difficulties[db]);
-    let title = |x: &SetInfo, y: &SetInfo| ordinal_sort_by_case(&x.title, &y.title);
-    let mut c = match sort {
-        SortMode::Artist => {
-            let c = ordinal_sort_by_case(&sa.artist, &sb.artist);
-            if c == Ordering::Equal { title(sa, sb) } else { c }
-        }
-        SortMode::Title => title(sa, sb),
+    let primary = match sort {
+        SortMode::Artist => ordinal_sort_by_case(&sa.artist, &sb.artist),
+        SortMode::Title => Ordering::Equal,
         SortMode::Author => ordinal_sort_by_case(&sa.creator, &sb.creator),
         SortMode::Source => ordinal_sort_by_case(&sa.song_source, &sb.song_source),
         SortMode::Difficulty => stars.0.partial_cmp(&stars.1).unwrap_or(Ordering::Equal),
         SortMode::DateAdded => sb.date_added().cmp(&sa.date_added()),
         SortMode::DateRanked => cmp_opt(sb.dates().ranked_ms, sa.dates().ranked_ms),
         SortMode::DateSubmitted => cmp_opt(sb.dates().submitted_ms, sa.dates().submitted_ms),
-        SortMode::LastPlayed => {
-            if aggregate {
-                compare_aggregate(sb, sa, |d| d.last_played_ms.map_or(i64::MIN / 1000, |v| v / 1000) as f64)
-            } else {
-                cmp_opt(b.last_played_ms, a.last_played_ms)
-            }
+        SortMode::LastPlayed | SortMode::Bpm | SortMode::Length if aggregate => {
+            compare_keys(aggregate_key(sa, sort), aggregate_key(sb, sort), sort)
         }
-        SortMode::Bpm => {
-            if aggregate { compare_aggregate(sa, sb, |d| d.bpm) } else { a.bpm.partial_cmp(&b.bpm).unwrap_or(Ordering::Equal) }
-        }
-        SortMode::Length => {
-            if aggregate { compare_aggregate(sa, sb, |d| d.length_ms) } else { a.length_ms.partial_cmp(&b.length_ms).unwrap_or(Ordering::Equal) }
-        }
+        SortMode::LastPlayed => cmp_opt(b.last_played_ms, a.last_played_ms),
+        SortMode::Bpm => a.bpm.partial_cmp(&b.bpm).unwrap_or(Ordering::Equal),
+        SortMode::Length => a.length_ms.partial_cmp(&b.length_ms).unwrap_or(Ordering::Equal),
     };
-    // If the initial sort could not differentiate, attempt to use Title then DateAdded to order sets in a stable fashion.
-    if c == Ordering::Equal {
-        c = title(sa, sb);
-    }
-    if c == Ordering::Equal {
-        c = sb.date_added().cmp(&sa.date_added());
-    }
-    // If both failed to break the tie, fallback to our internal GUID for stability.
-    if c == Ordering::Equal {
-        c = sb.id.cmp(&sa.id);
-    }
-    c
+    primary.then_with(|| break_tie(sa, sb))
 }
 
 /// lazer: BeatmapCarouselFilterSorting.compareDifficulty: ruleset, then star rating (stable for equal ones)
@@ -504,6 +516,17 @@ mod tests {
         assert_eq!(ordinal_sort_by_case("abc", "ABC"), Ordering::Less);
         assert_eq!(ordinal_sort_by_case("ABC", "abc"), Ordering::Greater);
         assert_eq!(ordinal_sort_by_case("a", "ab"), Ordering::Less);
+    }
+
+    #[test]
+    fn ascii_and_mixed_prefixes_preserve_the_full_utf16_tie_break() {
+        let strings = ["", "A", "a", "aB", "Ab", "aBé", "AbÉ", "abc", "abſ", "abS", "aß", "aSS", "a夜", "a夜a", "A夜A", "a🎶", "a🎵", "a\u{FF61}"];
+        for a in strings {
+            for b in strings {
+                let expected = fold_str(a).encode_utf16().cmp(fold_str(b).encode_utf16()).then_with(|| b.encode_utf16().cmp(a.encode_utf16()));
+                assert_eq!(ordinal_sort_by_case(a, b), expected, "{a} / {b}");
+            }
+        }
     }
 
     #[test]

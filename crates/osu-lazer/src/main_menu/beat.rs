@@ -53,6 +53,7 @@ pub struct BeatSource {
     pub clock_rate: f64,
     /// `ControlPoints.TimingPointAt`: sorted by time; `None` is a source without control points (the dummy beatmap).
     pub timing_points: Option<Vec<TimingPoint>>,
+    /// `ControlPoints.EffectPointAt`: sorted by time, like the timing points.
     pub effect_points: Option<Vec<EffectPoint>>,
     /// `CurrentAmplitudes`
     pub amplitudes: Amplitudes,
@@ -67,18 +68,30 @@ impl Default for BeatSource {
     }
 }
 
+// lazer: ControlPointInfo.cs BinarySearch(EqualitySelection.Rightmost). BeatSynced.Update asks for both
+// points on every live piece, so avoid walking the rest of a dense map for every piece on every frame.
+fn point_at<T: Copy>(points: &[T], time: f64, at: impl Fn(&T) -> f64) -> Option<T> {
+    // Small lists are cheaper to scan. Menu points use total_cmp, so a malformed negative NaN can
+    // precede real times and break the partition. Keep the original scan in that case too.
+    if points.len() <= 48 || at(&points[0]).is_nan() {
+        return points.iter().rev().find(|p| at(p) <= time).copied();
+    }
+    let end = points.partition_point(|p| at(p) <= time);
+    points[..end].last().copied()
+}
+
 impl BeatSource {
     /// `ControlPointInfo.TimingPointAt`: the last point at or before `time`, else the first.
     pub fn timing_point_at(&self, time: f64) -> Option<TimingPoint> {
         let pts = self.timing_points.as_ref()?;
         let first = *pts.first()?;
-        Some(pts.iter().rev().find(|p| p.time <= time).copied().unwrap_or(first))
+        Some(point_at(pts, time, |p| p.time).unwrap_or(first))
     }
 
     /// `ControlPointInfo.EffectPointAt`: the last point at or before `time`, else the default.
     pub fn effect_point_at(&self, time: f64) -> Option<EffectPoint> {
         let pts = self.effect_points.as_ref()?;
-        Some(pts.iter().rev().find(|p| p.time <= time).copied().unwrap_or(EffectPoint::DEFAULT))
+        Some(point_at(pts, time, |p| p.time).unwrap_or(EffectPoint::DEFAULT))
     }
 
     /// `CheckIsKiaiTime`: the effect point at the clock's time is kiai (the clock must run).
@@ -192,6 +205,22 @@ impl BeatSynced {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beat_lookups_match_reverse_scan_across_ties_and_seeks() {
+        for count in [0, 1, 48, 49, 128] {
+            let times = (0..count).map(|i| (i, f64::from(i / 2) * 10.0));
+            let timing: Vec<_> = times.clone().map(|(id, time)| TimingPoint { id, time, ..TimingPoint::DEFAULT }).collect();
+            let effects: Vec<_> = times.map(|(id, time)| EffectPoint { time, kiai: id % 2 == 1 }).collect();
+            let src = BeatSource { timing_points: Some(timing.clone()), effect_points: Some(effects.clone()), ..Default::default() };
+            for time in [0.0, 9.999, 10.0, 1_000.0, -1.0, 70.0, 79.99, 80.0, f64::NAN] {
+                let expected = timing.iter().rev().find(|p| p.time <= time).or(timing.first());
+                assert_eq!(src.timing_point_at(time), expected.copied());
+                let expected = effects.iter().rev().find(|p| p.time <= time).copied().unwrap_or(EffectPoint::DEFAULT);
+                assert_eq!(src.effect_point_at(time), Some(expected));
+            }
+        }
+    }
 
     /// Without music a drawable beats every second off its own clock, the first beat at the first update.
     #[test]

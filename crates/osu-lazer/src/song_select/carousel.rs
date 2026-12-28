@@ -17,7 +17,7 @@
 
 use super::criteria::{FilterCriteria, GroupMode, SortMode};
 use super::data::SetInfo;
-use super::filter::{check_criteria_match, compare_beatmaps, compare_difficulty, should_group_beatmaps_together, Bits, SearchIndex};
+use super::filter::{check_criteria_match, compare_beatmaps, compare_difficulty, should_group_beatmaps_together, sort_sets, Bits, SearchIndex};
 use super::index_slot::IndexSlot;
 use crate::scroll_drag::{DragScroll, DragTracker, ScrollCmd};
 use super::grouping::{compare_defs, define_group, GroupContext, GroupDef, ScoreRank, NO_GROUP};
@@ -596,18 +596,23 @@ impl Carousel {
         let sets = &self.sets;
         let sort = criteria.sort;
         if together {
-            let mut order: Vec<u32> = (0..sets.len() as u32).filter(|&s| !sets[s as usize].difficulties.is_empty()).collect();
-            // every beatmap of a set orders the same between sets (set-level keys), so the first one stands in
-            order.sort_by(|&a, &b| compare_beatmaps(&sets[a as usize], 0, &sets[b as usize], 0, (0.0, 0.0), sort, true));
-            self.set_order = order;
-            let mut diff_order = Vec::with_capacity(self.flat_base[sets.len()] as usize);
-            for (si, s) in sets.iter().enumerate() {
-                let of = |d: u16| (&s.difficulties[d as usize], self.stars[self.flat_base[si] as usize + d as usize]);
-                let mut idx: Vec<u16> = (0..s.difficulties.len() as u16).collect();
-                idx.sort_by(|&a, &b| compare_difficulty(of(a), of(b)));
-                diff_order.extend(idx);
+            self.set_order.clear();
+            self.set_order.extend((0..sets.len() as u32).filter(|&s| !sets[s as usize].difficulties.is_empty()));
+            sort_sets(sets, &mut self.set_order, sort);
+            // The sort between sets cannot change the order inside them. Account for
+            // any star updates that arrived just before switching sort modes.
+            if matches!(self.sorted_for, Some((_, true))) {
+                self.resort_diff_dirty();
+            } else {
+                self.diff_order.clear();
+                self.diff_order.reserve(self.flat_base[sets.len()] as usize);
+                for (si, s) in sets.iter().enumerate() {
+                    let base = self.flat_base[si] as usize;
+                    self.diff_order.extend(0..s.difficulties.len() as u16);
+                    let of = |d: u16| (&s.difficulties[d as usize], self.stars[base + d as usize]);
+                    self.diff_order[base..].sort_by(|&a, &b| compare_difficulty(of(a), of(b)));
+                }
             }
-            self.diff_order = diff_order;
             self.flat_order.clear();
         } else {
             let mut flat: Vec<(u32, u16)> = Vec::with_capacity(self.flat_base[sets.len()] as usize);
@@ -1820,6 +1825,22 @@ mod tests {
             opt.filter(criteria(sort, group));
             refr.filter(criteria(sort, group));
             assert_eq!(snapshot(&opt), snapshot(&refr), "{sort:?}/{group:?} after a clean refilter");
+        }
+    }
+
+    #[test]
+    fn switching_set_sort_after_star_updates_matches_a_full_rebuild() {
+        let sets = synthetic_library(100, 5);
+        let mut carousel = test_carousel(sets.clone());
+        carousel.filter(criteria(SortMode::Title, GroupMode::None));
+        for (i, sort) in [SortMode::Length, SortMode::Bpm, SortMode::LastPlayed, SortMode::Artist].into_iter().enumerate() {
+            let updates = [(3, 2, if i % 2 == 0 { 11.0 } else { 0.0 })];
+            carousel.apply_star_ratings(&updates);
+            carousel.filter(criteria(sort, GroupMode::None));
+            let mut fresh = test_carousel(sets.clone());
+            fresh.apply_star_ratings(&updates);
+            fresh.filter(criteria(sort, GroupMode::None));
+            assert_eq!(snapshot(&carousel), snapshot(&fresh), "{sort:?}");
         }
     }
 

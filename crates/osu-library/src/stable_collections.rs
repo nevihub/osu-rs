@@ -75,17 +75,48 @@ pub fn parse_stable_collections(bytes: &[u8]) -> Result<Vec<StableCollection>, L
 /// exact, and a name repeated inside `new` merges into the entry the first occurrence appended.
 // lazer: LegacyCollectionImporter.cs LegacyCollectionImporter.importCollections
 pub fn merge_stable_collections(existing: &mut Vec<StableCollection>, new: Vec<StableCollection>) {
+    use std::collections::{hash_map::Entry, HashMap, HashSet};
+
+    if new.is_empty() {
+        return;
+    }
+
+    // The first matching name wins. Batch later entries by destination so even repeated names
+    // in the import need only one pass over the destination's hashes.
+    let mut first = HashMap::new();
+    for (i, collection) in existing.iter().enumerate() {
+        first.entry(collection.name.clone()).or_insert(i);
+    }
+    let mut additions = HashMap::<usize, Vec<String>>::new();
     for collection in new {
-        match existing.iter_mut().find(|c| c.name == collection.name) {
-            Some(e) => {
-                for hash in collection.md5s {
-                    if !e.md5s.contains(&hash) {
-                        e.md5s.push(hash);
-                    }
+        if let Some(&i) = first.get(&collection.name) {
+            match additions.entry(i) {
+                Entry::Vacant(slot) => { slot.insert(collection.md5s); }
+                Entry::Occupied(mut slot) => slot.get_mut().extend(collection.md5s),
+            }
+        } else {
+            first.insert(collection.name.clone(), existing.len());
+            existing.push(collection);
+        }
+    }
+
+    for (i, incoming) in additions {
+        let held = &mut existing[i].md5s;
+        // A small update needs no index, especially when the destination is large.
+        if incoming.len() <= 8 {
+            for hash in incoming {
+                if !held.contains(&hash) {
+                    held.push(hash);
                 }
             }
-            None => existing.push(collection),
+            continue;
         }
+        // Keep original duplicates intact. Borrow strings for membership checks, then move
+        // the first occurrence of each new hash in input order without cloning its text.
+        let mut seen = HashSet::with_capacity(held.len() + incoming.len());
+        seen.extend(held.iter());
+        let keep: Vec<bool> = incoming.iter().map(|hash| seen.insert(hash)).collect();
+        held.extend(incoming.into_iter().zip(keep).filter_map(|(hash, keep)| keep.then_some(hash)));
     }
 }
 

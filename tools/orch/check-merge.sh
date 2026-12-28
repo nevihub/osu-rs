@@ -103,6 +103,8 @@ if printf '%s\n' "$PATHS" | grep -qE '^(reference/|tools/(differential|lazer-ora
   WORKSPACE=1
 elif [ "$WORKSPACE" = 0 ] && [ -n "$CRATES" ]; then
   CRATES="$("$PYTHON" -I tools/differential/downstream.py $CRATES)" || exit 1
+  # Native Windows Python writes CRLF, and Bash keeps the CR in each package name.
+  CRATES="${CRATES//$'\r'/}"
 fi
 
 PKG_ARGS=()

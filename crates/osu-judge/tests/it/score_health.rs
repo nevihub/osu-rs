@@ -87,6 +87,19 @@ fn half_the_combo_and_all_the_accuracy() {
 }
 
 #[test]
+fn the_gap_crossing_a_break_costs_no_drain_but_keeps_absolute_setup_times() {
+    let text = map_text(5.0, "256,192,1000,1,0\n256,192,2000,1,0\n256,192,7000,1,0\n256,192,8000,1,0");
+    let mut map = load_playable(text.as_bytes(), &Mods::default()).unwrap();
+    map.breaks.push(osu_core::BreakPeriod { start_time: 2500.0, end_time: 6500.0 });
+    let with_break = Judge::new(Arc::new(map));
+    let compressed = judge_for(5.0, "256,192,1000,1,0\n256,192,2000,1,0\n256,192,2000,1,0\n256,192,3000,1,0");
+    let setup = with_break.health_setup();
+    assert_eq!(setup.first_increase_time, 1000.0);
+    assert_eq!(setup.last_increase_time, 8000.0);
+    assert_eq!(setup.drain_rate, compressed.health_setup().drain_rate);
+}
+
+#[test]
 fn drain_runs_between_the_first_and_the_last_object_only() {
     let mut j = judge_for(5.0, &circles(3));
     let rate = j.health_setup().drain_rate;

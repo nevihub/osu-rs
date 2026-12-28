@@ -246,3 +246,28 @@ fn merge_adds_only_missing_hashes_by_name() {
     merge_stable_collections(&mut empty, vec![coll("X", &["a", "a"])]);
     assert_eq!(empty, vec![coll("X", &["a", "a"])]);
 }
+
+#[test]
+fn merge_updates_only_the_first_matching_collection_and_preserves_order() {
+    let coll = |name: &str, md5s: &[&str]| StableCollection {
+        name: name.to_string(),
+        md5s: md5s.iter().map(|s| s.to_string()).collect(),
+    };
+    let mut existing = vec![coll("Mix", &["a", "a"]), coll("Mix", &["b"])];
+    merge_stable_collections(
+        &mut existing,
+        vec![
+            coll("Mix", &["b", "a", "B", "b"]),
+            coll("mix", &["x", "x"]),
+            coll("Other", &[]),
+            coll("Mix", &["B", "c", "b", "c", "a", "d", "B"]),
+            coll("mix", &["x", "y"]),
+        ],
+    );
+    assert_eq!(existing, vec![
+        coll("Mix", &["a", "a", "b", "B", "c", "d"]),
+        coll("Mix", &["b"]),
+        coll("mix", &["x", "x", "y"]),
+        coll("Other", &[]),
+    ]);
+}

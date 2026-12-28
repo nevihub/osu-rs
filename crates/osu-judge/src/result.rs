@@ -4,7 +4,7 @@
 //! osu.Game/Rulesets/Scoring/ScoreProcessor.cs (`ApplyResultInternal`, `GetBaseScoreForResult`, `updateScore`,
 //! `ComputeTotalScore`), osu.Game.Rulesets.Osu/Scoring/OsuScoreMultiplierCalculatorV2.cs.
 
-use osu_core::{Difficulty, FlashlightMod, HitObject, HitObjectKind, Mods, NestedKind as CoreNested, PlayableBeatmap};
+use osu_core::{Difficulty, FlashlightMod, Mods, NestedKind as CoreNested, PlayableBeatmap};
 
 /// lazer: `HitResult`. `None` is not a variant: an object without a result holds `Option::None`.
 ///
@@ -312,11 +312,12 @@ impl ScoreSetup {
         // Reset sees both progress values as 1.
         let mut sim = ScoreState { setup: ScoreSetup { multiplier, ..ScoreSetup::NONE }, ..ScoreState::new() };
 
+        let classic_sliders = map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy);
         for o in &map.objects {
             // lazer: JudgementProcessor.EnumerateHitObjects: nested objects first, then the object.
-            for max in max_results_of(o, map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy)) {
-                sim.apply(max, max);
-            }
+            crate::health::visit_nested_maxes(o, classic_sliders, |_, max, _, _| sim.accumulate(max, max));
+            let (max, _) = crate::health::top_max(o, classic_sliders);
+            sim.accumulate(max, max);
         }
 
         sim.update_total();
@@ -332,38 +333,6 @@ impl ScoreSetup {
             maximum_statistics: sim.counts,
         }
     }
-}
-
-/// The max result of everything lazer judges on `o`, nested objects first, in lazer's order. `classic_sliders` is
-/// `Slider.ClassicSliderBehaviour` (the Classic mod's `NoSliderHeadAccuracy`).
-pub(crate) fn max_results_of(o: &HitObject, classic_sliders: bool) -> Vec<HitResult> {
-    let mut v = Vec::new();
-
-    match &o.kind {
-        HitObjectKind::Circle => v.push(HitResult::Great),
-        HitObjectKind::Slider(s) => {
-            for n in &s.nested {
-                v.push(match n.kind {
-                    // lazer: SliderHeadCircle / SliderTailCircle.CreateJudgement with ClassicSliderBehaviour.
-                    CoreNested::Head if classic_sliders => HitResult::LargeTickHit,
-                    CoreNested::Head => HitResult::Great,
-                    CoreNested::Tick | CoreNested::Repeat => HitResult::LargeTickHit,
-                    CoreNested::Tail if classic_sliders => HitResult::SmallTickHit,
-                    CoreNested::Tail => HitResult::SliderTailHit,
-                });
-            }
-            // lazer: Slider.CreateJudgement.
-            v.push(if classic_sliders { HitResult::Great } else { HitResult::IgnoreHit });
-        }
-        HitObjectKind::Spinner(s) => {
-            for t in &s.ticks {
-                v.push(if t.bonus { HitResult::LargeBonus } else { HitResult::SmallBonus });
-            }
-            v.push(HitResult::Great);
-        }
-    }
-
-    v
 }
 
 /// lazer: `ScoreMultiplierCalculator.CalculateFor` with `OsuScoreMultiplierCalculatorV2` (the version lazer uses for a
@@ -627,6 +596,13 @@ impl ScoreState {
 
     /// lazer: `ScoreProcessor.ApplyResultInternal`.
     pub(crate) fn apply(&mut self, result: HitResult, max_result: HitResult) {
+        self.accumulate(result, max_result);
+        self.update_total();
+    }
+
+    // The perfect-play simulation needs only the final rounded total. No intermediate
+    // total feeds back into the counters or the unrounded score portions.
+    fn accumulate(&mut self, result: HitResult, max_result: HitResult) {
         self.counts[result.index()] += 1;
 
         // Only a slider tail has SliderTailHit as its max result.
@@ -658,8 +634,6 @@ impl ScoreState {
             // lazer: ScoreProcessor.GetComboScoreChange; the combo is the one after this judgement.
             self.current_combo_portion += max_result.base_score() as f64 * f64::from(self.combo).powf(COMBO_EXPONENT);
         }
-
-        self.update_total();
     }
 
     /// lazer: ScoreProcessor.updateScore (the score part) and `ComputeTotalScore`.

@@ -475,6 +475,20 @@ fn update_does_not_allocate_with_500_notes_alive_at_once() {
 }
 
 #[test]
+fn score_setup_streams_nested_results_without_allocations() {
+    let text = map_text(5, 9, "256,192,1000,1,0\n256,192,2000,2,0,L|356:192,2,140\n256,192,4000,8,0,8000");
+    for (mods, tail) in [("NM", HitResult::SliderTailHit), ("CL", HitResult::SmallTickHit)] {
+        let map = load_playable(text.as_bytes(), &Mods::from_codes(mods).unwrap()).unwrap();
+        let (setup, allocs) = counting(|| osu_judge::ScoreSetup::simulate(&map));
+        assert_eq!(allocs, 0, "{mods}");
+        assert_eq!(setup.maximum_statistics[tail.index()], 1);
+        assert_eq!(setup.max_basic_judgements, 3);
+        assert!(setup.maximum_statistics[HitResult::SmallBonus.index()] > 0);
+        assert!(setup.maximum_statistics[HitResult::LargeBonus.index()] > 0);
+    }
+}
+
+#[test]
 fn a_first_frame_far_past_the_objects_counts_them_as_not_played() {
     // lazer's lifetime manager never makes an object alive whose whole lifetime is past at the first frame, so it is
     // never judged. Like an object skipped by a seek, it must not keep `all_judged` false.
