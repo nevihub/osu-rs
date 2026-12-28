@@ -19,6 +19,10 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # A wall-clock budget test asserts a measured Instant duration (or a clock's movement against real time) against a
 # limit; polling timeouts that only guard against a hang are not budgets and get no override.
 [[profile.default.overrides]]
+filter = 'test(results_art_uploads_paced_over_frames)'
+threads-required = "num-cpus"
+
+[[profile.default.overrides]]
 filter = 'test(live_pp_backward_lookup_on_long_map_is_fast)'
 threads-required = "num-cpus"
 

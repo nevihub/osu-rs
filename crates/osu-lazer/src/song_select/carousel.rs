@@ -313,10 +313,11 @@ pub struct Carousel {
     /// the group mode of the last pass (`GroupMode.Variant` is `None` for osu!standard) and whether there are group headers
     group_mode: GroupMode,
     group_active: bool,
-    /// every group definition seen, by key (`GroupDefinition` equality is the lower-cased title)
+    /// Local definition indices become panel keys by adding this mode's base.
+    group_base: u32,
     group_defs: Vec<GroupDef>,
     def_ids: HashMap<String, u32>,
-    /// the group key of every difficulty (`NO_GROUP` when it is in none), valid for `(mode, minute)` and the data it was made from
+    /// Local group index of every difficulty (`NO_GROUP` when it is in none).
     group_keys: Vec<u32>,
     group_keys_for: Option<(GroupMode, i64)>,
     /// the matching difficulties in display order, group after group, and the groups' ranges in it
@@ -414,6 +415,7 @@ impl Carousel {
             matched: Vec::new(),
             group_mode: GroupMode::None,
             group_active: false,
+            group_base: 0,
             group_defs: Vec::new(),
             def_ids: HashMap::new(),
             group_keys: Vec::new(),
@@ -707,7 +709,19 @@ impl Carousel {
         }
 
         // the group mode (`GroupMode.Variant` of a ruleset with one variant is `None`)
-        self.group_mode = if criteria.group == GroupMode::Variant { GroupMode::None } else { criteria.group };
+        let mode = if criteria.group == GroupMode::Variant { GroupMode::None } else { criteria.group };
+        if mode != self.group_mode {
+            // lazer: BeatmapCarouselFilterGrouping.cs BeatmapCarouselFilterGrouping.getGroupsBy
+            // Titles identify groups only within one grouping. Keep old panel IDs distinct
+            // while the view retires them, but release their definitions immediately.
+            let next = self.group_base as usize + self.group_defs.len();
+            self.group_base = if next + self.stars.len() > NO_GROUP as usize { 0 } else { next as u32 };
+            self.group_defs.clear();
+            self.def_ids.clear();
+            self.group_keys_for = None;
+            self.expanded_group = None;
+            self.group_mode = mode;
+        }
         self.group_active = self.group_mode != GroupMode::None;
         self.passes.clear();
         if !self.group_active {
@@ -736,7 +750,7 @@ impl Carousel {
         let mut at = 0usize;
         for (p, &k) in used.iter().enumerate() {
             self.pass_of_key[k as usize] = p as u32;
-            self.passes.push(Pass { key: k, start: at, end: at + counts[k as usize] as usize, nested: 0 });
+            self.passes.push(Pass { key: self.group_base + k, start: at, end: at + counts[k as usize] as usize, nested: 0 });
             at += counts[k as usize] as usize;
         }
         let mut fill: Vec<usize> = self.passes.iter().map(|p| p.start).collect();
@@ -759,10 +773,10 @@ impl Carousel {
         self.entries = grouped;
     }
 
-    /// The group key of every difficulty for the current mode (cached until the mode, the minute or the data changes).
+    /// Only relative date groups depend on the exact time of the filtering pass.
     fn ensure_group_keys(&mut self) {
         let now = self.now_ms.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
-        let stamp = (self.group_mode, now.div_euclid(60_000));
+        let stamp = (self.group_mode, if matches!(self.group_mode, GroupMode::DateAdded | GroupMode::LastPlayed) { now } else { 0 });
         if self.group_keys_for == Some(stamp) {
             return;
         }
@@ -798,7 +812,7 @@ impl Carousel {
 
     /// The group definition of a key.
     pub fn group_def(&self, key: u32) -> &GroupDef {
-        &self.group_defs[key as usize]
+        &self.group_defs[(key - self.group_base) as usize]
     }
 
     /// Whether the last pass had group headers.
@@ -817,7 +831,7 @@ impl Carousel {
         }
         match self.group_keys[flat] {
             NO_GROUP => None,
-            k => Some(k),
+            k => Some(self.group_base + k),
         }
     }
 
@@ -1930,6 +1944,34 @@ mod tests {
         assert_eq!(c.apply_star_ratings(&[(0, 0, 2.0)]), 1);
         c.filter(criteria(SortMode::Difficulty, GroupMode::None));
         assert_eq!(c.entries, [(1, 0), (2, 0), (0, 0), (1, 1), (0, 1)], "back to the Title fallback");
+    }
+
+    #[test]
+    fn group_cache_separates_source_titles_from_star_headers() {
+        let mut c = test_carousel(vec![
+            make_set(1, "a", "A", "m", "2 stars", 0, vec![diff("a", 1.5, 100.0, 0.0, None)]),
+            make_set(2, "b", "B", "m", "Other", 0, vec![diff("b", 2.5, 100.0, 0.0, None)]),
+        ]);
+        c.filter(criteria(SortMode::Title, GroupMode::Source));
+        let old_key = c.group_of(0, 0).unwrap();
+        c.filter(criteria(SortMode::Title, GroupMode::Difficulty));
+        assert_eq!(group_headers(&c), [("1 star".into(), 1), ("2 stars".into(), 1)]);
+        let new_key = c.group_of(1, 0).unwrap();
+        assert_ne!(old_key, new_key);
+        assert_eq!(c.group_def(new_key).title, "2 stars");
+        assert_eq!(c.group_defs.len(), 2);
+    }
+
+    #[test]
+    fn group_cache_expires_at_the_exact_day_boundary() {
+        let added = 1_700_000_010_000;
+        let mut c = test_carousel(vec![make_set(1, "a", "A", "m", "", added, vec![diff("a", 1.5, 100.0, 0.0, None)])]);
+        c.now_ms = Some(added + 86_400_000 - 1);
+        c.filter(criteria(SortMode::Title, GroupMode::DateAdded));
+        assert_eq!(group_headers(&c), [("Today".into(), 1)]);
+        c.now_ms = Some(added + 86_400_000);
+        c.filter(criteria(SortMode::Title, GroupMode::DateAdded));
+        assert_eq!(group_headers(&c), [("Yesterday".into(), 1)]);
     }
 
     fn group_headers(c: &Carousel) -> Vec<(String, u32)> {
