@@ -142,15 +142,33 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
         let _ = fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    // Never delete an existing folder: an identical extracted tree is reused, a different
-    // set with the same file name gets a free name `name (2)`, `name (3)`, ...
-    let mut dest = songs_dir.join(&name);
+    // Never delete an existing folder: an identical extracted tree is reused even when the
+    // archive was renamed, and a different set with the same file name gets a free name
+    // `name (2)`, `name (3)`, ...
+    let natural = songs_dir.join(&name);
+    let mut existing = list_set_dirs(songs_dir).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp);
+    })?;
+    if let Some(i) = existing.iter().position(|d| *d == natural) {
+        existing.swap(0, i);
+    }
+    let tmp_shape = tree_shape(&tmp).ok().flatten();
+    let representative = tmp_shape.as_deref().and_then(representative_file);
+    for dir in &existing {
+        let Some(shape) = &tmp_shape else { break };
+        // Most existing sets are unrelated: a single metadata check rejects them without
+        // walking their folders. The natural name is already first in `existing`.
+        if !candidate_may_match(dir, representative) {
+            continue;
+        }
+        if compare_tree(&tmp, shape, dir).unwrap_or(false) {
+            let _ = fs::remove_dir_all(&tmp);
+            return scan_set_dir(dir)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()));
+        }
+    }
+    let mut dest = natural;
     let mut n = 2;
     while dest.exists() {
-        if compare_tree(&tmp, &dest).unwrap_or(false) {
-            let _ = fs::remove_dir_all(&tmp);
-            return scan_set_dir(&dest)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()));
-        }
         dest = songs_dir.join(format!("{name} ({n})"));
         n += 1;
     }
@@ -158,33 +176,99 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
     scan_set_dir(&dest)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()))
 }
 
-/// Compare the extracted files without following links or reading media into memory.
-fn compare_tree(a: &Path, b: &Path) -> std::io::Result<bool> {
-    let mut pending = vec![(a.to_path_buf(), b.to_path_buf())];
-    while let Some((a, b)) = pending.pop() {
-        let (ma, mb) = (fs::symlink_metadata(&a)?, fs::symlink_metadata(&b)?);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const REPARSE_POINT: u32 = 0x400;
-            if (ma.file_attributes() | mb.file_attributes()) & REPARSE_POINT != 0 {
-                return Ok(false);
-            }
+/// Whether metadata describes a link or Windows reparse point (never followed).
+fn is_linked(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if m.file_attributes() & REPARSE_POINT != 0 {
+            return true;
         }
-        if ma.is_dir() && mb.is_dir() {
-            let mut names = fs::read_dir(&b)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<Result<std::collections::HashSet<_>, _>>()?;
-            for child in fs::read_dir(&a)? {
-                let child = child?;
-                let name = child.file_name();
-                if !names.remove(&name) {
-                    return Ok(false);
-                }
-                pending.push((child.path(), b.join(name)));
+    }
+    m.is_symlink()
+}
+
+/// What an extracted tree holds: each relative path and its file length (`None` for a
+/// directory), or `None` when a link, reparse point or other special file is found.
+type TreeShape = Vec<(PathBuf, Option<u64>)>;
+
+#[cfg(test)]
+thread_local! {
+    static TREE_SHAPE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn tree_shape(root: &Path) -> std::io::Result<Option<TreeShape>> {
+    #[cfg(test)]
+    TREE_SHAPE_CALLS.with(|c| c.set(c.get() + 1));
+    let mut out = Vec::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(rel) = pending.pop() {
+        let path = root.join(&rel);
+        let meta = fs::symlink_metadata(&path)?;
+        if is_linked(&meta) {
+            return Ok(None);
+        }
+        if meta.is_dir() {
+            for entry in fs::read_dir(path)? {
+                pending.push(rel.join(entry?.file_name()));
             }
-            if !names.is_empty() {
-                return Ok(false);
+            if !rel.as_os_str().is_empty() {
+                out.push((rel, None));
             }
-        } else if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() || !same_file_bytes(&a, &b)? {
+        } else if meta.is_file() && !rel.as_os_str().is_empty() {
+            out.push((rel, Some(meta.len())));
+        } else {
+            return Ok(None);
+        }
+    }
+    out.sort();
+    Ok(Some(out))
+}
+
+/// The largest regular file directly at the tree root: a cheap representative whose path and
+/// length can be checked in any candidate without walking any folder or following links.
+fn representative_file(shape: &[(PathBuf, Option<u64>)]) -> Option<(&Path, u64)> {
+    let mut best: Option<(&Path, u64)> = None;
+    for (rel, len) in shape {
+        let Some(len) = *len else { continue };
+        if rel.components().count() != 1 {
+            continue;
+        }
+        let rel = rel.as_path();
+        let replace = match best {
+            None => true,
+            Some((best_rel, best_len)) => len > best_len || (len == best_len && rel < best_rel),
+        };
+        if replace {
+            best = Some((rel, len));
+        }
+    }
+    best
+}
+
+/// Cheap rejection before [`tree_shape`] walks an existing folder: a byte-identical tree must
+/// have an unlinked directory and the same representative root file with the same length.
+/// Uses `symlink_metadata` so links and reparse points are never followed.
+fn candidate_may_match(dir: &Path, representative: Option<(&Path, u64)>) -> bool {
+    let Ok(meta) = fs::symlink_metadata(dir) else { return false };
+    if is_linked(&meta) || !meta.is_dir() {
+        return false;
+    }
+    let Some((rel, len)) = representative else { return true };
+    let Ok(meta) = fs::symlink_metadata(dir.join(rel)) else { return false };
+    !is_linked(&meta) && meta.is_file() && meta.len() == len
+}
+
+/// Compare tree `a` (with its [`tree_shape`] already read) to `b` without following links
+/// or reading media into memory until both trees have the same entries, names and lengths.
+fn compare_tree(a: &Path, sa: &[(PathBuf, Option<u64>)], b: &Path) -> std::io::Result<bool> {
+    let Some(sb) = tree_shape(b)? else { return Ok(false) };
+    if sa != sb.as_slice() {
+        return Ok(false);
+    }
+    for (rel, len) in sa {
+        if len.is_some() && !same_file_bytes(&a.join(rel), &b.join(rel))? {
             return Ok(false);
         }
     }
@@ -636,6 +720,35 @@ mod tests {
     fn too_many_entries_are_refused() {
         let (r, _d) = run(&[("a", 1), ("b", 1), ("c", 1), ("d", 1)], SMALL);
         assert!(matches!(r, Err(LibraryError::TooLarge { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn unrelated_existing_sets_are_rejected_before_tree_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let songs = dir.path().join("songs");
+        let osu = b"osu file format v14\n\n[General]\nAudioFilename: song.mp3\nMode: 0\n\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:V\n\n[HitObjects]\n256,192,1000,1,0\n";
+        let osz = dir.path().join("new song.osz");
+        let mut z = zip::ZipWriter::new(fs::File::create(&osz).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in [("std.osu", osu.as_slice()), ("song.mp3", b"audio".as_slice())] {
+            z.start_file(name, opts).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.finish().unwrap();
+
+        // One has the representative path with a different length, the other only nested
+        // files: both are cheaply rejected without recursing into either folder.
+        for (set, file, data) in [
+            ("other one", "std.osu", b"much shorter".as_slice()),
+            ("other two", "nested/layer.mp3", b"audio".as_slice()),
+        ] {
+            let p = songs.join(set).join(file);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+        }
+        TREE_SHAPE_CALLS.with(|c| c.set(0));
+        import_osz(&songs, &osz).unwrap();
+        assert_eq!(TREE_SHAPE_CALLS.with(|c| c.get()), 1, "only the new temp tree is walked; existing sets are metadata-rejected");
     }
 
     #[test]

@@ -530,6 +530,63 @@ fn import_same_file_name_different_set_keeps_both() {
 }
 
 #[test]
+fn renamed_byte_identical_osz_reuses_its_set_while_a_differing_renamed_archive_gets_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache, downloads) = (tmp.path().join("songs"), tmp.path().join("cache"), tmp.path().join("downloads"));
+    std::fs::create_dir_all(&downloads).unwrap();
+    let original = downloads.join("Original Name.osz");
+    let osu = osu_text(0, "Hard").replace("[General]\n", "[General]\nPreviewTime: 12345\n");
+    write_osz(&original, &[("std.osu", osu.as_bytes().to_vec()), ("song.mp3", b"audio-v1".to_vec()), ("bg.jpg", b"bg-v1".to_vec())]);
+    let folder_count = || std::fs::read_dir(&songs).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.file_type().is_ok_and(|t| t.is_dir()))).count();
+
+    let mut lib = Library::open_with_cache(None, &songs, Some(&cache)).unwrap();
+    let id = lib.import_osz(&original).unwrap();
+    assert_eq!((lib.sets().len(), folder_count()), (1, 1));
+    assert_eq!(lib.sets()[id.0].difficulties[0].preview_time_ms, Some(12345));
+
+    // The same archive bytes under another name is the same set, not a second folder.
+    let renamed = downloads.join("Renamed Copy.osz");
+    std::fs::copy(&original, &renamed).unwrap();
+    assert_eq!(lib.import_osz(&renamed).unwrap(), id);
+    assert_eq!((lib.sets().len(), folder_count()), (1, 1));
+    assert!(!songs.join("Renamed Copy").exists());
+
+    // A renamed archive with different media (same file names and lengths, one byte apart)
+    // gets its own folder and never replaces the existing set.
+    let differing = downloads.join("Differing Name.osz");
+    write_osz(&differing, &[("std.osu", osu.as_bytes().to_vec()), ("song.mp3", b"audio-v2".to_vec()), ("bg.jpg", b"bg-v1".to_vec())]);
+    let other = lib.import_osz(&differing).unwrap();
+    assert_ne!(other, id);
+    assert_eq!((lib.sets().len(), folder_count()), (2, 2));
+    assert_eq!(lib.read_file(id, "song.mp3").unwrap(), b"audio-v1");
+    assert_eq!(lib.read_file(other, "song.mp3").unwrap(), b"audio-v2");
+    assert_eq!(std::fs::read(songs.join("Original Name/song.mp3")).unwrap(), b"audio-v1");
+    assert_eq!(std::fs::read(songs.join("Differing Name/song.mp3")).unwrap(), b"audio-v2");
+
+    // A refresh through the imported-songs cache keeps both sets and their preview points;
+    // another renamed copy of the original archive still reuses the original set.
+    let refreshed = Library::open_with_cache(None, &songs, Some(&cache)).unwrap();
+    assert_eq!(refreshed.sets().len(), 2);
+    assert!(refreshed.sets().iter().all(|s| s.difficulties[0].preview_time_ms == Some(12345)));
+    let cached = Library::open_with_cache(None, &songs, Some(&cache)).unwrap();
+    assert_eq!(cached.sets(), refreshed.sets());
+    let second_copy = downloads.join("Another Name.osz");
+    std::fs::copy(&original, &second_copy).unwrap();
+    assert_eq!(lib.import_osz(&second_copy).unwrap(), id);
+    assert_eq!((lib.sets().len(), folder_count()), (2, 2));
+    assert!(!songs.join("Another Name").exists());
+
+    // Editing the .osu's preview point and refreshing surfaces the new point, not the cached one.
+    let changed = osu.replacen("PreviewTime: 12345", "PreviewTime: 543210", 1);
+    std::fs::write(songs.join("Original Name/std.osu"), changed).unwrap();
+    let edited = Library::open_with_cache(None, &songs, Some(&cache)).unwrap();
+    let points: Vec<_> = edited.sets().iter().map(|s| s.difficulties[0].preview_time_ms).collect();
+    assert_eq!(points, vec![Some(12345), Some(543210)]);
+    let edited_cached = Library::open_with_cache(None, &songs, Some(&cache)).unwrap();
+    assert_eq!(edited_cached.sets(), edited.sets());
+}
+
+#[test]
 fn identical_osu_with_changed_media_imports_as_a_new_set() {
     // Regression: de-dup used to compare only the .osu files, so a re-import whose audio,
     // background, hit sounds or another file changed was silently dropped and the old
