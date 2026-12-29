@@ -968,6 +968,11 @@ fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
 /// Exercise the windowed, unconfined path with raw input available and a known surface size.
 fn pointer_app(high_precision: bool, sensitivity: f64) -> (App, Box<dyn std::any::Any>) {
     let (mut app, dev) = test_app();
+    configure_pointer(&mut app, high_precision, sensitivity);
+    (app, dev)
+}
+
+fn configure_pointer(app: &mut App, high_precision: bool, sensitivity: f64) {
     app.renderer = Some(pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap());
     app.feed.sens.raw_thread_active = true;
     crate::settings::update_live(|s| {
@@ -976,7 +981,6 @@ fn pointer_app(high_precision: bool, sensitivity: f64) -> (App, Box<dyn std::any
         s.confine_mouse = 0;
         s.display = crate::settings::DisplayMode::Windowed;
     });
-    (app, dev)
 }
 
 /// High precision mouse at the `App` level: relative deltas accumulate scaled at every sensitivity (1.00x
@@ -1084,7 +1088,7 @@ fn linux_relative_motion_from_winit_deltas_matches_the_raw_route() {
 #[test]
 fn winit_relative_motion_applies_the_window_scale_before_sensitivity() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = test_app();
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
     app.renderer = Some(renderer);
     app.feed.sens.os.relative_motion = true;
@@ -1135,7 +1139,8 @@ pub(super) fn window_move(app: &mut App, at: [f64; 2]) {
 #[test]
 fn winit_relative_motion_seeds_and_reenters_in_surface_pixels_under_screen_scaling() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = pointer_app(true, 1.0);
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    configure_pointer(&mut app, true, 1.0);
     app.feed.sens.raw_thread_active = false;
     app.feed.sens.os.relative_motion = true;
     let _view = ScaledView::set([102.4, 76.8, 595.2, 446.4]);
@@ -1160,7 +1165,8 @@ fn winit_relative_motion_seeds_and_reenters_in_surface_pixels_under_screen_scali
 #[test]
 fn window_clicks_count_under_winit_relative_motion() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = pointer_app(true, 1.0);
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    configure_pointer(&mut app, true, 1.0);
     app.entry.practice.holding = false;
     app.feed.sens.raw_thread_active = false;
     app.feed.sens.os.relative_motion = true;
@@ -1354,7 +1360,8 @@ fn swapped_mouse_buttons_are_logical_on_the_high_precision_and_window_routes() {
     let _clear = ClearSwap;
     crate::rawinput::set_swapped_buttons_for_test(Some(true));
     for hp_on in [false, true] {
-        let (mut app, _dev) = pointer_app(hp_on, 1.0);
+        let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+        configure_pointer(&mut app, hp_on, 1.0);
         app.entry.practice.holding = false;
         let qpc = crate::rawinput::qpc_now();
         app.feed.raw = Some(crate::rawinput::RawInput::test_queue(vec![
@@ -2713,7 +2720,7 @@ fn focus_loss_during_resume_overlay_aborts_the_held_pause_key_for_the_next_resum
         s.require_hold = true;
         s.hold_delay = 0.0;
     });
-    let (mut app, _dev) = test_app();
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.from_menu = true;
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
