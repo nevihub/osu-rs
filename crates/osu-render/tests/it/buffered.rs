@@ -163,6 +163,58 @@ fn cached_container_redraws_only_when_its_content_changes() {
     assert_eq!(c.fb_reused + c.fb_redraws, 1);
 }
 
+/// Many quads under one mask (the HUD square graph's cubes): the mask record is hashed once per container, not
+/// once per quad, but a change to the mask alone — border colour, then corner radius — must still redraw, and the
+/// redrawn frame must be the picture a fresh renderer draws.
+#[test]
+fn a_cached_container_redraws_when_only_its_mask_changes() {
+    fn masked(border: [f32; 4], corner_radius: f32) -> Scene {
+        let mut s = Scene::new();
+        let mut b = begin(31, [30.0, 30.0, 140.0, 90.0]);
+        b.cached = true;
+        s.buffered_begin(&b);
+        s.push_masking(&osu_render::MaskingInfo {
+            screen_space_aabb: [30, 30, 140, 90],
+            masking_rect: [30.0, 30.0, 140.0, 90.0],
+            to_masking_space: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-30.0, -30.0, 1.0]],
+            corner_radius,
+            corner_exponent: 2.0,
+            border_thickness: 2.0,
+            border_colour: Corners::splat(border),
+            blend_range: 1.0,
+            ..Default::default()
+        });
+        white_box(&mut s, 30.0, 30.0, 140.0, 90.0, [0.2, 0.4, 0.6, 1.0]);
+        for i in 0..48 {
+            white_box(&mut s, 40.0 + (i % 12) as f32 * 10.0, 40.0 + (i / 12) as f32 * 10.0, 6.0, 6.0, [1.0, 0.5, 0.2, 1.0]);
+        }
+        s.pop_masking();
+        s.buffered_end();
+        s
+    }
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let mut r = renderer_sized(W, H);
+    let first = r.render(&masked(red, 4.0)).unwrap();
+    assert_eq!((first.fb_redraws, first.fb_reused), (1, 0));
+    let a = r.read_pixels().unwrap();
+    let second = r.render(&masked(red, 4.0)).unwrap();
+    assert_eq!((second.fb_redraws, second.fb_reused), (0, 1), "same mask under many quads: blitted again");
+    assert_eq!(r.read_pixels().unwrap(), a);
+    for (border, radius) in [(blue, 4.0), (blue, 9.0)] {
+        let scene = masked(border, radius);
+        let stats = r.render(&scene).unwrap();
+        assert_eq!((stats.fb_redraws, stats.fb_reused), (1, 0), "a mask-only change redraws");
+        let mut fresh = renderer_sized(W, H);
+        fresh.render(&scene).unwrap();
+        assert_eq!(r.read_pixels().unwrap(), fresh.read_pixels().unwrap(), "the redrawn frame is a fresh renderer's");
+    }
+    // back to the first look: the digest cache is per call, so this differs from the last drawn frame and redraws
+    let stats = r.render(&masked(red, 4.0)).unwrap();
+    assert_eq!((stats.fb_redraws, stats.fb_reused), (1, 0));
+    assert_eq!(r.read_pixels().unwrap(), a);
+}
+
 #[test]
 fn cached_blit_is_the_same_picture_as_the_redraw() {
     let mut r = renderer_sized(W, H);

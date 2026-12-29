@@ -677,6 +677,8 @@ impl FrameBuilder {
     /// What a cached container's buffers hold, as a number: its effect settings and everything its content draws, relative to
     /// the container's top-left corner (so that moving the container is not a change).
     fn region_version(&self, region: u32, start: usize, pic_start: usize) -> u64 {
+        // Adjacent quads often share a mask. Reuse its container-relative digest only within this call.
+        let mut last_mask = None;
         struct Fnv(u64);
         impl Fnv {
             // One multiply per word, not per byte: this runs over every quad of every cached container
@@ -706,23 +708,25 @@ impl FrameBuilder {
         }
         h.fs(&r.background);
         // the masks of the content, made relative to the corner: a masking position is `[x y 1] * M`, so the translation row
-        // becomes `row2 + ox * row0 + oy * row1`
-        let mask_hash = |h: &mut Fnv, k: u32| {
-            let Some(m) = self.masks.get(k as usize) else { return };
+        // becomes `row2 + ox * row0 + oy * row1`. One digest per run of quads sharing a mask: the
+        // same 45 words, folded from the same seed, then folded into `h` as a single word.
+        let mask_digest = |m: &MaskRecord| -> u64 {
+            let mut d = Fnv(0xcbf2_9ce4_8422_2325);
             for c in 0..3 {
                 let t = m.rows[2][c] + ox * m.rows[0][c] + oy * m.rows[1][c];
-                h.f(m.rows[0][c]);
-                h.f(m.rows[1][c]);
-                h.f(t);
+                d.f(m.rows[0][c]);
+                d.f(m.rows[1][c]);
+                d.f(t);
             }
-            h.fs(&m.rect);
-            h.fs(&[m.scissor[0] - ox, m.scissor[1] - oy, m.scissor[2] - ox, m.scissor[3] - oy]);
-            h.fs(&m.p0);
-            h.fs(&m.p1);
-            h.fs(&m.p2);
+            d.fs(&m.rect);
+            d.fs(&[m.scissor[0] - ox, m.scissor[1] - oy, m.scissor[2] - ox, m.scissor[3] - oy]);
+            d.fs(&m.p0);
+            d.fs(&m.p1);
+            d.fs(&m.p2);
             for b in &m.border {
-                h.fs(b);
+                d.fs(b);
             }
+            d.0
         };
         for &(p, v) in &self.pic_log[pic_start..] {
             h.word(p);
@@ -749,7 +753,18 @@ impl FrameBuilder {
                 h.f(u.misc[2]);
             }
             h.f(u.misc[3]);
-            mask_hash(&mut h, u.ids & 0xFFFF);
+            let k = u.ids & 0xFFFF;
+            let digest = match last_mask {
+                Some((prev, digest)) if prev == k => digest,
+                _ => {
+                    let digest = self.masks.get(k as usize).map(&mask_digest);
+                    last_mask = Some((k, digest));
+                    digest
+                }
+            };
+            if let Some(d) = digest {
+                h.0 = (h.0 ^ d).wrapping_mul(0x0100_0000_01b3);
+            }
             h.word(u.ids >> 16);
             h.word(u.slot);
         }

@@ -303,6 +303,8 @@ pub struct Carousel {
     shown_stars: HashMap<(u32, u16), f64>,
 
     pub items: Vec<Item>,
+    /// indices of the visible items, ascending, rebuilt with `items` (`rebuild_items` is its only writer)
+    visible_indices: Vec<u32>,
     flat_base: Vec<u32>,
     together: bool,
     /// `BeatmapItemsCount` of the last pass
@@ -409,6 +411,7 @@ impl Carousel {
             diff_dirty: Default::default(),
             flat_order: Vec::new(),
             items: Vec::new(),
+            visible_indices: Vec::new(),
             flat_base,
             together: true,
             matched_beatmaps: 0,
@@ -904,6 +907,8 @@ impl Carousel {
                 }
             }
         }
+        self.visible_indices.clear();
+        self.visible_indices.extend(items.iter().enumerate().filter(|(_, i)| i.visible).map(|(i, _)| i as u32));
         self.items = items;
     }
 
@@ -1529,6 +1534,20 @@ impl Carousel {
         let first = (first - 1).max(0) as usize;
         let last = (last - 1).max(0) as usize;
         Some((first, last))
+    }
+
+    /// The visible item indices in `[a, b]`, in order: exactly `(a..=b).filter(|&i| items[i].visible)`,
+    /// found by binary search over `visible_indices` instead of scanning every item in the range. In
+    /// grouped mode a display range spans the invisible set items of collapsed groups (they share one
+    /// Y, so the range can cover most of the library), and the view asked this on every range change
+    /// while scrolling.
+    pub fn visible_in_range(&self, a: usize, b: usize) -> &[u32] {
+        if a > b {
+            return &[];
+        }
+        let lo = self.visible_indices.partition_point(|&i| (i as usize) < a);
+        let hi = self.visible_indices.partition_point(|&i| (i as usize) <= b);
+        &self.visible_indices[lo..hi]
     }
 
     // ------------------------------------------------------------------ random

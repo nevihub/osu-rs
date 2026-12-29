@@ -201,6 +201,33 @@ fn virtualised_range_is_small_for_a_long_list() {
     assert!(a <= sel && sel <= b, "{a} {sel} {b}");
 }
 
+/// The view's displayed items for a range are its visible items in order, found without scanning the
+/// range: in grouped mode a range spans the invisible set items of collapsed groups (thousands here),
+/// which the old `(a..=b).filter(visible)` walked on every range change while scrolling.
+#[test]
+fn visible_in_range_matches_the_brute_force_filter_in_grouped_mode() {
+    let mut c = carousel(synthetic_library(20_000, 4));
+    let mut cr = FilterCriteria::new();
+    cr.group = GroupMode::Artist;
+    c.filter(cr);
+    c.update(16.0);
+    assert!(c.items.iter().any(|i| !i.visible), "collapsed groups' set items are invisible");
+    for target in [0.0, 300.0, 600.0, 1000.0, 100_000.0] {
+        c.scroll.current = target;
+        c.scroll.target = target;
+        let (a, b) = c.display_range().unwrap();
+        let brute: Vec<usize> = (a..=b).filter(|&i| c.items[i].visible).collect();
+        let fast: Vec<usize> = c.visible_in_range(a, b).iter().map(|&i| i as usize).collect();
+        assert_eq!(fast, brute, "scroll {target}: range {a}..{b}");
+    }
+    // back at the top the range really is library-sized (collapsed groups between the headers on show)
+    c.scroll.current = 0.0;
+    c.scroll.target = 0.0;
+    let (a, b) = c.display_range().unwrap();
+    assert!(b - a > 1_000, "range {a}..{b} spans collapsed groups");
+    assert!(c.visible_in_range(a, b).len() < 30, "only the headers on show are visible");
+}
+
 #[test]
 fn difficulty_sort_lists_beatmaps_alone() {
     let mut c = Carousel::new(sample());

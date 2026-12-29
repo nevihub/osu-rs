@@ -719,7 +719,7 @@ impl CarouselView {
         let mut to_display = std::mem::take(&mut self.to_display);
         to_display.clear();
         if let Some((a, b)) = range {
-            to_display.extend((a..=b).filter(|&i| model.items[i].visible));
+            to_display.extend(model.visible_in_range(a, b).iter().map(|&i| i as usize));
         }
         // existing panels stay when their model is still to be displayed
         for i in 0..self.live.len() {
