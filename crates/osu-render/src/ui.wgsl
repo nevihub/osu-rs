@@ -923,7 +923,12 @@ fn vs_sprite_run(@builtin(vertex_index) vi: u32, i: SpriteIn) -> VOutNomask {
     let tp = (pos - pass_p.origin) * pass_p.scale;
     var o: VOutNomask;
     o.clip = vec4<f32>(tp.x / pass_p.size.x * 2.0 - 1.0, 1.0 - tp.y / pass_p.size.y * 2.0, 0.0, 1.0);
-    o.colour = vec4<f32>(h.scissor.rgb, h.scissor.a * i.fade);
+    // Match the unorm16 vertex colours of ordinary quads, including the
+    // alpha rounding after fade. Overlapping additive sprites accumulate it.
+    let units = vec4<f32>(32640.0, 32640.0, 32640.0, 65535.0);
+    let tint = vec4<f32>(h.scissor.rgb, h.scissor.a * i.fade);
+    let packed = floor(clamp(tint * units, vec4<f32>(0.0), vec4<f32>(65535.0)) + 0.5);
+    o.colour = (packed / 65535.0) * (65535.0 / units);
     o.uv = uv;
     let slot = u32(h.p0.x + 0.5);
     let is_add = select(0u, 0x80000000u, h.p0.y > 0.5);
