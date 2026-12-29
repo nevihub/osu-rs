@@ -58,7 +58,7 @@ impl ReplayStatsHolder {
     /// Starts the one analysis of the replay the player is playing (`replay` on `map`, at
     /// `extras`): the same frames and map the player uses, for a watched `.osr`, an
     /// own play being rewatched from the results, or autoplay — rejudged by the same
-    /// [`ReplayAnalysis::analyze_frames`] a `.osr` takes (through `analyze_with`). A replay
+    /// [`ReplayAnalysis::analyze_frames_with_hit_animations`] with the current settings. A replay
     /// without frames leaves the holder empty, with no thread started. Pure's built-in
     /// ReplayAnalysisOverlay reads the replay frames directly in App::bind_replay_source.
     pub fn for_player(replay: &crate::offscreen::Replay, map: &Arc<osu_core::PlayableBeatmap>, extras: &crate::mod_extras::ModExtras) -> Self {
@@ -68,7 +68,9 @@ impl ReplayStatsHolder {
         }
         let map = Arc::clone(map);
         let (conditions, source) = (extras.fail_conditions(), replay.source());
-        Self::start(move || Ok(Arc::new(ReplayAnalysis::analyze_frames(map, &frames, conditions, source)?)))
+        // Snapshot the setting here, before the analysis worker can be delayed.
+        let animations = crate::settings::hit_animations();
+        Self::start(move || ReplayAnalysis::analyze_frames_with_hit_animations(map, &frames, conditions, source, animations).map(Arc::new))
     }
 
     /// Forgets the current replay (the play left it, by "practice this" or any other road).

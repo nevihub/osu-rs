@@ -47,7 +47,9 @@ pub fn start() -> ExitCode {
 
 fn run(mut args: args::Args) -> Result<(), String> {
     if let (Some(map), Some(replay)) = (&args.osu, &args.practice_report) {
-        let report = osu_app::practice_report::report(map, replay, args.compare.as_deref())?;
+        let report = osu_app::practice_report::report_with_hit_animations(
+            map, replay, args.compare.as_deref(), osu_app::settings::saved_hit_animations(),
+        )?;
         osu_app::say!("{report}");
         return Ok(());
     }

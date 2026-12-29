@@ -244,10 +244,9 @@ pub(crate) fn events_with_misses(osr: &Osr, osu_bytes: &[u8], misses: Option<&mu
     let frames = osr.frames(early_version_offset(map.format_version));
     // A marked recording's frames hold the pressed keys, played back as recorded; an unmarked file keeps the
     // source `run_replay` has always derived for it (Relax synthesizes over its frames), never reinterpreted.
-    let outcome = match crate::replay_source::source_of(osr) {
-        Some(source) => osu_judge::run_replay_with_source(std::sync::Arc::clone(&map), &frames, None, source),
-        None => osu_judge::run_replay(std::sync::Arc::clone(&map), &frames),
-    };
+    let outcome = osu_judge::run_replay_for_playback(
+        std::sync::Arc::clone(&map), &frames, None, crate::replay_source::source_of(osr), crate::settings::hit_animations(),
+    );
     if let Some(picker) = misses {
         *picker = crate::miss_picker::MissPicker::from_judgements(&map, &outcome.judgements);
         picker.setup = Some((setup.mods, setup.extras));

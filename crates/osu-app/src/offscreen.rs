@@ -73,8 +73,8 @@ impl Replay {
         // With Autopilot the judge follows lazer's auto player, as in live play (`play::new_judge`); without its frames it stops.
         let autopilot = map.mods.assist.autopilot.then(|| crate::autoplay::perfect_frames(map));
         let frames: Arc<[ReplayFrame]> = Arc::from(frames);
-        let inputs = osu_judge::playback_inputs(
-            Arc::clone(map), Arc::clone(&frames), autopilot.as_deref(), source,
+        let inputs = osu_judge::playback_inputs_with_hit_animations(
+            Arc::clone(map), Arc::clone(&frames), autopilot.as_deref(), source, crate::settings::hit_animations(),
         );
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));

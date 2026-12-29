@@ -406,6 +406,7 @@ impl PlayMode {
         if self.paused {
             return;
         }
+        self.judge.set_hit_animations(crate::settings::hit_animations());
         let left = input.z || input.mouse_left;
         let right = input.x || input.mouse_right;
         let cursor = Vec2::new(input.cursor[0], input.cursor[1]);
@@ -732,6 +733,7 @@ impl Judging for PlayMode {
         if self.paused {
             return;
         }
+        self.judge.set_hit_animations(crate::settings::hit_animations());
         let time = self.judge.now();
         if !time.is_finite() {
             self.feed(time_ms, input);

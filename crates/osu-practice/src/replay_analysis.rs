@@ -121,6 +121,14 @@ impl ReplayAnalysis {
     /// have failed are dropped (unless No Fail), as the practice report drops them. An
     /// Autopilot map is refused: its recorded input cannot reproduce its hit chart.
     pub fn analyze_frames(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], conditions: FailConditions, source: Option<InputSource>) -> Result<Self, String> {
+        Self::analyze_frames_with_hit_animations(map, frames, conditions, source, true)
+    }
+
+    /// Build the mistake timeline with the player's slider head lifetime.
+    pub fn analyze_frames_with_hit_animations(
+        map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], conditions: FailConditions,
+        source: Option<InputSource>, hit_animations: bool,
+    ) -> Result<Self, String> {
         if map.mods.assist.autopilot {
             return Err("an Autopilot replay cannot be rejudged from its recorded frames".into());
         }
@@ -130,7 +138,7 @@ impl ReplayAnalysis {
         if map.objects.is_empty() {
             return Err("beatmap has no hit objects".into());
         }
-        let mut run = osu_judge::run_recording(Arc::clone(&map), frames, conditions, source);
+        let mut run = osu_judge::run_recording_with_hit_animations(Arc::clone(&map), frames, conditions, source, hit_animations);
         if let Some(f) = run.would_fail.filter(|_| !map.mods.no_fail) {
             run.judgements.truncate(f.judgement + 1);
         }

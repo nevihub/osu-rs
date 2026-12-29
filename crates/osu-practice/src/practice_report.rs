@@ -126,7 +126,7 @@ fn checked_mods(osr: &osu_replay::Osr) -> Result<String, String> {
     Ok(if codes.is_empty() { "NM".into() } else { codes })
 }
 
-fn analyze(replay: &Path, bytes: &[u8], md5: &str) -> Result<Attempt, String> {
+fn analyze(replay: &Path, bytes: &[u8], md5: &str, hit_animations: bool) -> Result<Attempt, String> {
     let osr = crate::replay_setup::read(replay)?;
     if !osr.beatmap_md5.eq_ignore_ascii_case(md5) {
         return Err(format!("{} is for a different beatmap ({} vs {md5})", replay.display(), osr.beatmap_md5));
@@ -144,7 +144,9 @@ fn analyze(replay: &Path, bytes: &[u8], md5: &str) -> Result<Attempt, String> {
         return Err("beatmap has no hit objects".into());
     }
     let frames = osr.frames(osu_replay::early_version_offset(map.format_version));
-    let mut run = osu_judge::run_recording(Arc::clone(&map), &frames, setup.extras.fail_conditions(), crate::replay_source::source_of(&osr));
+    let mut run = osu_judge::run_recording_with_hit_animations(
+        Arc::clone(&map), &frames, setup.extras.fail_conditions(), crate::replay_source::source_of(&osr), hit_animations,
+    );
     let fail = run.would_fail.filter(|_| !setup.mods.no_fail);
     if let Some(f) = fail {
         run.judgements.truncate(f.judgement + 1);
@@ -215,10 +217,15 @@ impl Attempt {
 
 /// Analyze local files without opening a window, audio device or beatmap library.
 pub fn report(map: &Path, replay: &Path, compare: Option<&Path>) -> Result<String, String> {
+    report_with_hit_animations(map, replay, compare, true)
+}
+
+/// Rejudge both recordings under the same Classic hit-animation setting.
+pub fn report_with_hit_animations(map: &Path, replay: &Path, compare: Option<&Path>, hit_animations: bool) -> Result<String, String> {
     let bytes = std::fs::read(map).map_err(|e| format!("cannot read {}: {e}", map.display()))?;
     let md5 = osu_core::golden::md5_hex(&bytes);
-    let first = analyze(replay, &bytes, &md5)?;
-    let second = compare.map(|p| analyze(p, &bytes, &md5)).transpose()?;
+    let first = analyze(replay, &bytes, &md5, hit_animations)?;
+    let second = compare.map(|p| analyze(p, &bytes, &md5, hit_animations)).transpose()?;
     let mut out = format!("Practice report — {}\n", first.title);
     let rows = first.rows();
     let width = rows.iter().map(|(_, s)| s.chars().count()).max().unwrap();

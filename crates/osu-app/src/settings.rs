@@ -1422,6 +1422,7 @@ static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static MENU_TIPS: AtomicBool = AtomicBool::new(true);
 static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
+static HIT_ANIMATIONS: AtomicBool = AtomicBool::new(true);
 static GAMEPLAY_LEADERBOARD: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
 static INTRO_FLASH: AtomicU32 = AtomicU32::new(1);
@@ -1503,6 +1504,7 @@ fn publish(s: &Settings) {
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
     MENU_TIPS.store(s.menu_tips, Ordering::Relaxed);
     MENU_MUSIC.store(s.menu_music, Ordering::Relaxed);
+    HIT_ANIMATIONS.store(s.hit_animations, Ordering::Relaxed);
     GAMEPLAY_LEADERBOARD.store(s.gameplay_leaderboard, Ordering::Relaxed);
     INTRO_FLASH.store(u32::from(s.intro_flash), Ordering::Relaxed);
     INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
@@ -1836,6 +1838,20 @@ pub fn confine_mouse_mode() -> u8 {
 pub fn cursor_sensitivity() -> f64 {
     let _ = cell();
     f64::from_bits(SENSITIVITY.load(Ordering::Relaxed)).clamp(0.1, 10.0)
+}
+
+/// Read the saved value for a command-line practice report. Initialising the
+/// live settings here could create, migrate or repair the player's file.
+pub fn saved_hit_animations() -> bool {
+    file_path().and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.get("hit_animations").and_then(Value::as_bool))
+        .unwrap_or_else(|| Settings::default().hit_animations)
+}
+
+pub(crate) fn hit_animations() -> bool {
+    let _ = cell();
+    HIT_ANIMATIONS.load(Ordering::Relaxed)
 }
 
 pub fn gameplay_leaderboard() -> bool {

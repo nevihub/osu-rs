@@ -473,6 +473,33 @@ fn streamed_playback_inputs_equal_resampling_the_full_recorded_passes() {
 }
 
 #[test]
+fn forced_miss_order_follows_reused_drawables_for_simultaneous_circles() {
+    // lazer: StartTimeOrderedHitPolicy.HandleHit. Two circles at 6000 are missed by
+    // hitting the third at 6010. The first pair's fades decide which slot is reused first.
+    let objects = "100,192,3000,1,0\n400,192,3300,1,0\n100,192,6000,1,0\n400,192,6000,1,0\n260,192,6125,1,0\n300,250,9800,1,0";
+    let map = Arc::new(load_playable(map_text(2, 8, objects).as_bytes(), &Mods::default()).unwrap());
+    let f = |time, x, left| ReplayFrame { time, x, y: 192.0, left, right: false };
+
+    for (a, b, want) in [(true, true, [3, 2]), (false, false, [3, 2]), (true, false, [2, 3])] {
+        let frames = [
+            f(1500.0, 100.0, false),
+            f(3000.0, 100.0, a),
+            f(3010.0, 100.0, false),
+            f(3300.0, 400.0, b),
+            f(3320.0, 400.0, false),
+            f(5990.0, 260.0, false),
+            f(6010.0, 260.0, true),
+            f(6030.0, 260.0, false),
+            f(10400.0, 260.0, false),
+        ];
+        let outcome = run_replay(Arc::clone(&map), &frames);
+        let missed: Vec<_> = outcome.judgements.iter().filter(|j| j.result == HitResult::Miss && j.time_offset == 10.0).map(|j| j.index).collect();
+        assert_eq!(missed, want, "first pair hit: {a}, {b}");
+        assert_eq!((outcome.judgements[4].index, outcome.judgements[4].result), (4, HitResult::Ok));
+    }
+}
+
+#[test]
 fn note_lock_with_simultaneous_circles_matches_lazer() {
     use HitResult::{Great, Miss};
     let want1 = [(1, Great, -5.0), (0, Miss, -2.0), (2, Great, -12.0), (3, Great, -5.0)];
@@ -608,4 +635,105 @@ fn a_first_frame_far_past_the_objects_counts_them_as_not_played() {
 
 fn manifest_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
+#[test]
+fn classic_previous_stack_uses_the_alive_list_before_this_update() {
+    // lazer: LegacyHitPolicy.CheckHittable. The circle missed at 6680 shields
+    // the next press from a stacked slider through the input phase at 6781.
+    // A later tie switches the storage of the alive list without changing it here.
+    let mods = Mods::from_codes("CL").unwrap();
+    let f = |time, x, left, right| ReplayFrame { time, x, y: 192.0, left, right };
+    for extra in ["", "\n400,250,9800,1,0"] {
+        let objects = format!("100,192,6000,2,0,L|380:192,3,280\n100,192,6500,1,0\n300,192,6781,1,0\n300,250,9800,1,0{extra}");
+        let map = Arc::new(load_playable(map_text(2, 8, &objects).as_bytes(), &mods).unwrap());
+        assert!(map.objects[0].stack_height > 0);
+        for (press, expected) in [(6781.0, HitResult::Great), (6782.0, HitResult::Miss)] {
+            let frames = [
+                f(4500.0, 100.0, false, false),
+                f(5800.0, 100.0, false, false),
+                f(6000.0, 100.0, true, false),
+                f(6010.0, 100.0, false, false),
+                f(6675.0, 300.0, false, false),
+                f(6680.0, 300.0, false, false),
+                f(press - 1.0, 300.0, false, false),
+                f(press, 300.0, false, true),
+                f(press + 25.0, 300.0, false, false),
+                f(10400.0, 300.0, false, false),
+            ];
+            let outcome = run_replay(Arc::clone(&map), &frames);
+            let result = |i| outcome.judgements.iter().find(|j| j.index == i).unwrap();
+            assert_eq!((result(1).result, result(1).time_offset), (HitResult::Miss, 180.0));
+            assert_eq!(result(2).result, expected, "press={press} extra={extra}");
+        }
+    }
+}
+
+// PROVEN: lazer-oracle judge, v2026.1203.0, OD 2. At the same press time a
+// different preceding update changes whether the slider still catches the click.
+#[test]
+fn classic_slider_head_only_blocks_while_present_on_the_previous_update() {
+    for (hit, animations, press, last_blocked, first_free) in [
+        (false, true, 6282.0, 6280.75, 6281.0), // missed at 6180, 100 ms fade
+        (false, false, 6282.0, 6280.75, 6281.0),
+        (true, true, 6803.0, 6800.75, 6801.0), // hit at 6000, delayed fade
+        (true, false, 6062.0, 6060.75, 6061.0), // same hit, only the 60 ms fade
+    ] {
+        let objects = format!("100,192,6000,2,0,L|380:192,3,280\n118,192,{press},1,0\n300,250,9800,1,0");
+        let mods = Mods { classic: Some(osu_core::ClassicMod::default()), ..Mods::none() };
+        let map = Arc::new(load_playable(map_text(2, 8, &objects).as_bytes(), &mods).unwrap());
+        for live in [false, true] {
+            for (previous, allowed) in [(last_blocked, false), (first_free, true)] {
+                let mut judge = Judge::new(Arc::clone(&map));
+                let mut out = Vec::new();
+                let head = Vec2::new(100.0, 192.0);
+                let circle = Vec2::new(118.0, 192.0);
+                judge.set_hit_animations(animations);
+                judge.update(5800.0, head, false, false, &mut out);
+                judge.update(6000.0, head, hit, false, &mut out);
+                judge.update(6010.0, head, false, false, &mut out);
+                if !hit {
+                    judge.update(6180.0, circle, false, false, &mut out);
+                }
+                // Toggling animations must not change the fade already in progress.
+                judge.set_hit_animations(!animations);
+                let expected = if hit { (HitResult::LargeTickHit, 6000.0) } else { (HitResult::LargeTickMiss, 6180.0) };
+                assert_eq!(judge.slider_nested_result(0, 0), Some(expected));
+                judge.update(previous, circle, false, false, &mut out);
+                if live {
+                    judge.apply_live_input(circle, false, true, &mut out);
+                } else {
+                    judge.update(press, circle, false, true, &mut out);
+                }
+                assert_eq!(judge.object_result(1).map(|r| r.0), allowed.then_some(HitResult::Great), "hit={hit} animations={animations} previous={previous} live={live}");
+            }
+        }
+    }
+}
+
+#[test]
+fn classic_playback_uses_the_hit_animation_setting_when_the_head_is_judged() {
+    use osu_judge::{run_replay_for_playback, InputSource};
+
+    let objects = "100,192,6000,2,0,L|380:192,3,280\n118,192,6500,1,0\n300,250,9800,1,0";
+    let mods = Mods { classic: Some(osu_core::ClassicMod::default()), ..Mods::none() };
+    let map = Arc::new(load_playable(map_text(2, 8, objects).as_bytes(), &mods).unwrap());
+    let f = |time, x, left, right| ReplayFrame { time, x, y: 192.0, left, right };
+    let frames = [
+        f(4500.0, 100.0, false, false),
+        f(5800.0, 100.0, false, false),
+        f(6000.0, 100.0, true, false),
+        f(6010.0, 100.0, false, false),
+        f(6499.0, 118.0, false, false),
+        f(6500.0, 118.0, false, true),
+        f(6520.0, 118.0, false, false),
+        f(10400.0, 118.0, false, false),
+    ];
+    for source in [None, Some(InputSource::Replay), Some(InputSource::LegacyReplay)] {
+        for (animations, expected) in [(true, HitResult::Miss), (false, HitResult::Great)] {
+            let outcome = run_replay_for_playback(Arc::clone(&map), &frames, None, source, animations);
+            let circle = outcome.judgements.iter().find(|j| j.index == 1).unwrap();
+            assert_eq!(circle.result, expected, "source={source:?} animations={animations}");
+        }
+    }
 }

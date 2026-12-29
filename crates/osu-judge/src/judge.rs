@@ -180,6 +180,9 @@ struct SliderDyn {
     at_start: Vec2,
     /// lazer: DrawableSliderHead.HitAction (set by the first press that reached the head, hit or not).
     head_action: Option<Btn>,
+    /// Last drawable lifetime set when the head was judged. A later settings change
+    /// doesn't alter a fade that has already started.
+    head_expire: f64,
     /// lazer: SliderInputManager.Tracking.
     tracking: bool,
     /// lazer: SliderInputManager.timeToAcceptAnyKeyAfter.
@@ -266,10 +269,9 @@ pub struct SpinnerView {
     pub rotation: f32,
 }
 
-/// How long lazer keeps a judged hit circle in its list of alive objects. lazer:
-/// `DrawableHitCircle.UpdateHitStateTransforms`: `this.Delay(800).FadeOut(); Expire()`. `Expire` sets
-/// `LifetimeEnd = LatestTransformEndTime`, which is the end of the last transform plus 1 ms.
-const CIRCLE_ALIVE_AFTER_RESULT: f64 = 801.0;
+/// lazer: DrawableHitCircle.UpdateHitStateTransforms: a miss replaces the delayed fade.
+/// Expire sets LifetimeEnd one millisecond after the last transform ends.
+const HIT_FADE_MS: f64 = 800.0;
 
 /// lazer: DrawableSlider.cs and DrawableSpinner.cs UpdateHitStateTransforms:
 /// both expire after a 240 ms fade plus the final millisecond of the transform.
@@ -288,6 +290,55 @@ pub struct Judge {
     st: State,
 }
 
+/// lazer: HitObjectContainer.AliveObjects orders by StartTime, preserving the
+/// enumeration order of PooledDrawableWithLifetimeContainer.aliveDrawableMap
+/// at a tie. Its Dictionary reuses the last freed slot first. Input receptors
+/// and drawable updates use a different order, so keep their list separate.
+struct PolicyOrder {
+    ordered: Vec<usize>,
+    slot: Vec<usize>,
+    freed: Vec<usize>,
+    next_expiry: f64,
+}
+
+impl PolicyOrder {
+    fn update(&mut self, m: &PlayableBeatmap, objs: &[Obj], spawned: &[usize], now: f64) {
+        // lazer: LifetimeEntryManager.Update adds entries before removing expired ones.
+        if let Some(&first) = spawned.first() {
+            let mut from = self.ordered.len();
+            while from > 0 && m.objects[self.ordered[from - 1]].start_time == m.objects[first].start_time {
+                from -= 1;
+            }
+            for &i in spawned {
+                self.slot[i] = self.freed.pop().map_or(self.ordered.len(), |j| self.slot[j]);
+                self.ordered.push(i);
+            }
+            for group in self.ordered[from..].chunk_by_mut(|a, b| m.objects[*a].start_time == m.objects[*b].start_time) {
+                group.sort_unstable_by_key(|&i| self.slot[i]);
+            }
+        }
+
+        // A top-level judgement schedules the first possible retirement.
+        if now < self.next_expiry {
+            return;
+        }
+        self.next_expiry = f64::INFINITY;
+        // Entries expiring on one pass are released in spawn order, even in a tie.
+        let old = self.freed.len();
+        self.ordered.retain(|&i| {
+            if objs[i].res.is_some() {
+                if now >= objs[i].expire {
+                    self.freed.push(i);
+                    return false;
+                }
+                self.next_expiry = self.next_expiry.min(objs[i].expire);
+            }
+            true
+        });
+        self.freed[old..].sort_unstable();
+    }
+}
+
 struct State {
     /// The hit circles and slider heads (object index, is a head) the hit policy told to shake (`ClickAction.Shake`) since the last
     /// `Judge::update`: lazer's `DrawableHitCircle.CheckForResult` calls `Shake()` for them.
@@ -300,18 +351,21 @@ struct State {
     /// move it: an object counted from its own result alone, even while a nested object of it is
     /// still pending (a slider under strict tracking can be judged before its head).
     unjudged: usize,
-    /// Alive objects that are not judged yet, ascending by (start time, index): lazer's
-    /// `HitObjectContainer.AliveObjects` without the judged ones that are still fading out (see `Obj::expire` and
-    /// `check_hittable` for why those matter).
+    /// Input and update order, by (start time, beatmap index).
     alive: Vec<usize>,
     /// A top-level result was applied or a judged object still needs another update.
     retire_pending: bool,
+    /// Only maps with simultaneous objects need to track drawable slots through their fades.
+    policy: Option<PolicyOrder>,
     /// Next object that has not been made alive yet.
     next_spawn: usize,
     /// A seek can skip objects outside the spawned prefix only if starts are out of order.
     starts_sorted: bool,
     /// `Time.Current` of the frame being processed (negative infinity before the first frame).
     now: f64,
+    /// Last completed drawable update. Input runs before the next update, including live reports between passes.
+    last_update: f64,
+    hit_animations: bool,
     cursor: Vec2,
     have_cursor: bool,
     pressed: [bool; 2],
@@ -355,13 +409,14 @@ impl Judge {
 /// The largest number of objects that can be alive at the same moment, for a play that steps time like lazer does
 /// (passes at most about 17 ms apart). Each object counts from `StartTime - TimePreempt` until the last moment it can
 /// still be in the alive list.
-fn max_alive(map: &PlayableBeatmap) -> usize {
+fn max_alive(map: &PlayableBeatmap, with_fades: bool) -> usize {
     let mut events: Vec<(f64, i32)> = Vec::with_capacity(map.objects.len() * 2);
 
     for o in &map.objects {
         let (start, end) = Judge::lifetime_bound(o);
         events.push((start, 1));
-        events.push((end, -1));
+        // Keep space for the longest fade and one more pass (spawn before release).
+        events.push((end + if with_fades { HIT_FADE_MS + 21.0 } else { 0.0 }, -1));
     }
 
     // At the same time an object that starts counts before an object that ends.
@@ -398,6 +453,7 @@ impl Judge {
                         next_part: first_timed_part(s),
                         at_start: s.curve_position_at(0.0),
                         head_action: None,
+                    head_expire: f64::INFINITY,
                         tracking: false,
                         accept_any_after: None,
                         bound_tracking: false,
@@ -421,7 +477,15 @@ impl Judge {
         }
 
         // Room for the most objects that can be alive together, so that `update` never has to grow the list.
-        let alive = Vec::with_capacity(max_alive(&map));
+        let ties = map.objects.windows(2).any(|p| p[0].start_time == p[1].start_time);
+        let capacity = max_alive(&map, ties);
+        let alive = Vec::with_capacity(capacity);
+        let policy = ties.then(|| PolicyOrder {
+            ordered: Vec::with_capacity(capacity),
+            slot: vec![0; objs.len()],
+            freed: Vec::with_capacity(capacity),
+            next_expiry: f64::INFINITY,
+        });
         let score = ScoreState::with_setup(ScoreSetup::simulate(&map));
         let mut health = HealthState::new(&map);
         // lazer: OsuModTargetPractice.ApplyToHealthProcessor: it fails like Sudden Death
@@ -440,9 +504,12 @@ impl Judge {
             unjudged,
             alive,
             retire_pending: false,
+            policy,
             next_spawn: 0,
             starts_sorted,
             now: f64::NEG_INFINITY,
+            last_update: f64::NEG_INFINITY,
+            hit_animations: true,
             cursor: Vec2::ZERO,
             have_cursor: false,
             pressed: [false; 2],
@@ -461,6 +528,12 @@ impl Judge {
         };
 
         Judge { map, st }
+    }
+
+    /// lazer: DrawableHitCircle.UpdateHitStateTransforms. This visual setting also
+    /// decides when a judged circle or slider head leaves the input queue.
+    pub fn set_hit_animations(&mut self, enabled: bool) {
+        self.st.hit_animations = enabled;
     }
 
     /// Tells the judge where the input comes from. The default is [`InputSource::User`]. See [`InputSource`] for what the input mods
@@ -779,6 +852,7 @@ impl State {
                 s.nested.iter_mut().for_each(|r| *r = None);
                 s.next_part = s.next_part.min(1);
                 s.head_action = None;
+                s.head_expire = f64::INFINITY;
                 s.tracking = false;
                 s.accept_any_after = None;
                 s.bound_tracking = false;
@@ -800,8 +874,14 @@ impl State {
         self.unjudged = self.objs.len();
         self.alive.clear();
         self.retire_pending = false;
+        if let Some(order) = &mut self.policy {
+            order.ordered.clear();
+            order.freed.clear();
+            order.next_expiry = f64::INFINITY;
+        }
         self.next_spawn = 0;
         self.now = f64::NEG_INFINITY;
+        self.last_update = f64::NEG_INFINITY;
         self.cursor = Vec2::ZERO;
         self.have_cursor = false;
         self.pressed = [false; 2];
@@ -848,6 +928,7 @@ impl State {
         }
 
         self.now = time;
+        self.last_update = time;
         // Input runs before spawning on the next pass. Finish the seek with the visible
         // objects ready so a press exactly at A can hit, even with no loop lead-in.
         // This also advances past any skipped objects, without generating input or results.
@@ -892,6 +973,10 @@ impl State {
                 HitObjectKind::Spinner(_) => self.update_spinner(m, i, out),
             }
         }
+
+        // Classic checks the head's presence on the preceding update, even
+        // when no top-level result changed and there is nothing to retire.
+        self.last_update = self.now;
 
         // Skipped objects never enter this list. Without a top-level judgement
         // since the last cleanup, every entry would stay alive.
@@ -1169,10 +1254,13 @@ impl State {
             };
 
             // CanBeHit: !AllJudged. A head or circle has no nested objects, so this is "not judged".
-            // lazer: OsuModClassic.blockInputToObjectsUnderSliderHead (ClassicNoteLock): a slider head can be hit (and so
-            // takes the press) until the whole slider is judged, and a slider is judged when its own result is in.
+            // lazer: OsuModClassic.blockInputToObjectsUnderSliderHead keeps a judged head clickable
+            // until its slider is judged, but only while the head is still in the input queue.
             let can_be_hit = match target {
-                Tgt::Nest(i, _) if classic_note_lock(m) => self.objs[i].res.is_none(),
+                Tgt::Nest(i, _) if classic_note_lock(m) => {
+                    // Input observes the drawable's presence at the last completed update.
+                    self.objs[i].res.is_none() && self.last_update < self.objs[i].slider.as_ref().expect("slider").head_expire
+                }
                 _ => self.result_of(target).is_none(),
             };
 
@@ -1229,6 +1317,7 @@ impl State {
         // ends. So an unjudged object keeps being updated, and every pass sees the input of that pass.
 
         // Spawn.
+        let old = self.alive.len();
         while self.next_spawn < self.objs.len() {
             let i = self.next_spawn;
 
@@ -1257,6 +1346,9 @@ impl State {
             // `StartTime - TimePreempt` and is judged by the update phase when its window has passed.
             self.objs[i].phase = Phase::Alive;
             self.alive.push(i);
+        }
+        if let Some(order) = &mut self.policy {
+            order.update(m, &self.objs, &self.alive[old..], self.now);
         }
     }
 
@@ -1360,13 +1452,20 @@ impl State {
         self.objs[i].res.is_some()
     }
 
-    /// The object before `i` in lazer's `HitObjectContainer.AliveObjects` (ordered by start time, then by index): the
-    /// nearest earlier one that still holds a drawable, judged and fading ones included.
-    ///
+    fn policy_objects(&self) -> &[usize] {
+        self.policy.as_ref().map_or(&self.alive, |order| &order.ordered)
+    }
+
+    /// lazer: LegacyHitPolicy.CheckHittable includes judged objects that are still fading.
     fn previous_alive_object(&self, i: usize) -> Option<usize> {
+        if let Some(order) = &self.policy {
+            let at = order.ordered.iter().position(|&j| j == i)?;
+            return at.checked_sub(1).map(|j| order.ordered[j]);
+        }
         (0..i).rev().find(|&j| {
             let o = &self.objs[j];
-            o.phase == Phase::Alive && (o.res.is_none() || self.now < o.expire)
+            // Input runs before lifetime changes. Match the explicit list on maps with ties.
+            o.phase == Phase::Alive && (o.res.is_none() || self.last_update < o.expire)
         })
     }
 
@@ -1386,7 +1485,7 @@ impl State {
             return ClickAction::Shake;
         }
 
-        for &j in &self.alive {
+        for &j in self.policy_objects() {
             if self.all_judged(j) {
                 continue;
             }
@@ -1415,9 +1514,9 @@ impl State {
     /// lazer: StartTimeOrderedHitPolicy.CheckHittable.
     fn check_hittable_start_time_ordered(&self, m: &PlayableBeatmap, target_start: f64, time: f64, result: Option<HitResult>) -> ClickAction {
         // The last hit circle (or slider head) that starts before the target blocks it until its start time.
-        let mut blocking: Option<(bool, f64, usize)> = None;
+        let mut blocking = None;
 
-        for &i in &self.alive {
+        for &i in self.policy_objects() {
             let o = &m.objects[i];
 
             if o.start_time >= target_start {
@@ -1425,23 +1524,22 @@ impl State {
             }
 
             match &o.kind {
-                HitObjectKind::Circle => blocking = Some((self.objs[i].res.is_some(), o.start_time, i)),
+                HitObjectKind::Circle => blocking = Some((self.objs[i].res.is_some(), o.start_time)),
                 HitObjectKind::Slider(s) => {
                     // The head starts with the slider, so it is always before the target here.
                     if s.nested[0].start_time < target_start {
                         let judged = self.objs[i].slider.as_ref().is_some_and(|d| d.nested[0].is_some());
-                        blocking = Some((judged, s.nested[0].start_time, i));
+                        blocking = Some((judged, s.nested[0].start_time));
                     }
                 }
                 HitObjectKind::Spinner(_) => {}
             }
         }
 
-        if let Some((judged, start, index)) = blocking {
-            // lazer: `!blockingObject.Judged && time < blockingObject.HitObject.StartTime`.
-            if !judged && time < start && !self.judged_sibling_after(m, index, start) {
-                return ClickAction::Shake;
-            }
+        if let Some((false, start)) = blocking
+            && time < start
+        {
+            return ClickAction::Shake;
         }
 
         // Generally when the user has hit way too early.
@@ -1450,53 +1548,6 @@ impl State {
         }
 
         ClickAction::Hit
-    }
-
-    /// Whether an object after `index` that starts at the same time is a hit circle (or slider head) that is judged but
-    /// still in lazer's list of alive objects.
-    ///
-    /// lazer keeps a judged hit circle in `AliveObjects` while it fades out (800 ms), and `CheckHittable` takes the
-    /// last circle before the target in that list as the blocker. The alive list here drops objects when they are
-    /// judged, which is the same except when the last circle in lazer's list is a judged one that starts at the same
-    /// time as an unjudged one before it: `HandleHit` only misses circles that start strictly earlier than the one hit,
-    /// so such a pair can exist, and the judged one (last) unblocks the target. Objects are sorted by start time, so
-    /// the objects that start at the same time are next to each other.
-    ///
-    /// shortcut: objects that start at the same time are ordered by index, as lazer's `AliveObjects.OrderBy(StartTime)`
-    /// orders them when its dictionary of alive objects has not reused a slot; upgrade if a map shows otherwise.
-    fn judged_sibling_after(&self, m: &PlayableBeatmap, index: usize, start: f64) -> bool {
-        for k in index + 1..m.objects.len() {
-            let o = &m.objects[k];
-            let (kind_start, blocks) = match &o.kind {
-                HitObjectKind::Circle => (o.start_time, true),
-                HitObjectKind::Slider(s) => (s.nested[0].start_time, true),
-                HitObjectKind::Spinner(_) => (o.start_time, false),
-            };
-
-            if o.start_time != start {
-                break;
-            }
-
-            if !blocks || kind_start != start || self.objs[k].phase != Phase::Alive {
-                continue;
-            }
-
-            let d = &self.objs[k];
-
-            let fading = match &o.kind {
-                // judged, and not yet gone
-                HitObjectKind::Circle => d.res.is_some() && self.now < d.expire,
-                // the head is judged, and the slider is not yet gone
-                HitObjectKind::Slider(_) => d.slider.as_ref().is_some_and(|s| s.nested[0].is_some()) && (d.res.is_none() || self.now < d.expire),
-                HitObjectKind::Spinner(_) => false,
-            };
-
-            if fading {
-                return true;
-            }
-        }
-
-        false
     }
 
     /// lazer: StartTimeOrderedHitPolicy.HandleHit. A judged hit circle or head misses every earlier one that is still
@@ -1508,8 +1559,7 @@ impl State {
         let target_start = self.info(m, target).start;
 
         let mut pos = 0;
-        while pos < self.alive.len() {
-            let i = self.alive[pos];
+        while let Some(&i) = self.policy_objects().get(pos) {
             pos += 1;
             let o = &m.objects[i];
 
@@ -1650,6 +1700,14 @@ impl State {
         }
     }
 
+    /// lazer: DrawableHitCircle.UpdateHitStateTransforms and Drawable.Expire.
+    /// A miss or a hit with animations off replaces the delayed fade. LifetimeEnd
+    /// is one millisecond past the last transform, exclusive even on fractional frames.
+    fn circle_expiry(&self, at: f64, ty: HitResult) -> f64 {
+        let fade = if !ty.is_hit() { MISS_FADE_MS } else if self.hit_animations { HIT_FADE_MS } else { 60.0 };
+        at + fade + 1.0
+    }
+
     /// lazer: DrawableHitObject.ApplyResult. The result is applied at `Time.Current`; the hit policy sees it first
     /// (lazer: OsuPlayfield subscribes to the result event before the score processor does), so forced misses of
     /// earlier objects come before this result in the output.
@@ -1670,9 +1728,14 @@ impl State {
         // when its fade-out ends, counted from `HitStateUpdateTime = EndTime + TimeOffset`.
         if let Tgt::Top(i) = target {
             self.objs[i].expire = match &m.objects[i].kind {
-                HitObjectKind::Circle => info.end + time_offset + CIRCLE_ALIVE_AFTER_RESULT,
+                HitObjectKind::Circle => self.circle_expiry(info.end + time_offset, ty),
                 HitObjectKind::Slider(_) | HitObjectKind::Spinner(_) => info.end + time_offset + FADE_ALIVE_AFTER_RESULT,
             };
+            if let Some(order) = &mut self.policy {
+                order.next_expiry = order.next_expiry.min(self.objs[i].expire);
+            }
+        } else if let Tgt::Nest(i, 0) = target {
+            self.objs[i].slider.as_mut().expect("slider").head_expire = self.circle_expiry(info.end + time_offset, ty);
         }
 
         // lazer: Player wires `HealthProcessor.ApplyResult` before `ScoreProcessor.ApplyResult`. A result that comes after

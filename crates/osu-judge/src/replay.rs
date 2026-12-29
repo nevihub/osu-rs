@@ -508,24 +508,42 @@ pub fn run_replay_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], a
 
 /// [`run_replay_autopilot`] with the fail conditions of Sudden Death or Perfect on (they only set `would_fail`; the play is not stopped).
 pub fn run_replay_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
-    run_replay_impl(map, frames, autopilot, conditions, None, false, observer)
+    let judge = replay_judge(&map, autopilot, conditions, None);
+    run_replay_impl(map, frames, judge, false, observer)
 }
 
 /// [`run_replay`] with the input source the recording itself carries: `InputSource::Replay` for frames that hold the
 /// keys the judge pressed (a lazer replay, or one marked as such), where Relax presses nothing over them. Callers that
 /// cannot tell (the golden frames, keyless traces) use [`run_replay`], whose Relax synthesis is unchanged.
 pub fn run_replay_with_source(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, source: InputSource) -> ReplayOutcome {
-    run_replay_impl(map, frames, autopilot, FailConditions::default(), Some(source), false, &mut |_, _| {})
+    run_replay_for_playback(map, frames, autopilot, Some(source), true)
+}
+
+/// Replay under the player's hit-animation setting, which changes the input
+/// lifetime of judged slider heads under Classic note lock.
+pub fn run_replay_for_playback(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, source: Option<InputSource>, hit_animations: bool) -> ReplayOutcome {
+    let mut judge = replay_judge(&map, autopilot, FailConditions::default(), source);
+    judge.set_hit_animations(hit_animations);
+    run_replay_impl(map, frames, judge, false, &mut |_, _| {})
 }
 
 /// Analyse only the recorded input. Normal replay playback can run beyond a partial recording
 /// and judge the rest of the map as misses. A practice report must stop at the last frame or fail.
 pub fn run_recording(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], conditions: FailConditions, source: Option<InputSource>) -> ReplayOutcome {
-    run_replay_impl(map, frames, None, conditions, source, true, &mut |_, _| {})
+    run_recording_with_hit_animations(map, frames, conditions, source, true)
 }
 
-fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, source: Option<InputSource>, recorded_only: bool, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
-    let mut judge = replay_judge(&map, autopilot, conditions, source);
+/// Rejudge only the recorded frames with the same Classic note lock as the player.
+pub fn run_recording_with_hit_animations(
+    map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], conditions: FailConditions,
+    source: Option<InputSource>, hit_animations: bool,
+) -> ReplayOutcome {
+    let mut judge = replay_judge(&map, None, conditions, source);
+    judge.set_hit_animations(hit_animations);
+    run_replay_impl(map, frames, judge, true, &mut |_, _| {})
+}
+
+fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], mut judge: Judge, recorded_only: bool, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
     let mut out = Vec::with_capacity(map.objects.len() * 4);
     let mut passes = Vec::new();
     let mut pass_health = Vec::new();
@@ -543,7 +561,16 @@ fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot:
 pub fn playback_inputs(
     map: Arc<PlayableBeatmap>, frames: Arc<[ReplayFrame]>, autopilot: Option<&[ReplayFrame]>, source: Option<InputSource>,
 ) -> Box<[ReplayFrame]> {
+    playback_inputs_with_hit_animations(map, frames, autopilot, source, true)
+}
+
+/// Like [`playback_inputs`], with the player's Classic slider head lifetime.
+pub fn playback_inputs_with_hit_animations(
+    map: Arc<PlayableBeatmap>, frames: Arc<[ReplayFrame]>, autopilot: Option<&[ReplayFrame]>,
+    source: Option<InputSource>, hit_animations: bool,
+) -> Box<[ReplayFrame]> {
     let mut judge = replay_judge(&map, autopilot, FailConditions::default(), source);
+    judge.set_hit_animations(hit_animations);
     let mut inputs = Vec::new();
     drive_replay(&map, frames, &mut judge, false, &mut Vec::new(), |f, _, out| {
         inputs.push(*f);
