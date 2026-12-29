@@ -174,6 +174,10 @@ fn sign(v: f32) -> f32 {
 struct SliderDyn {
     /// Result of each nested object, parallel to `Slider::nested`. Index 0 is the head.
     nested: Vec<Option<Res>>,
+    /// Next tick or repeat to visit. Zero keeps the full scan for nonstandard child order.
+    next_part: usize,
+    /// The clamped follow position throughout approach. Compute it from the actual path.
+    at_start: Vec2,
     /// lazer: DrawableSliderHead.HitAction (set by the first press that reached the head, hit or not).
     head_action: Option<Btn>,
     /// lazer: SliderInputManager.Tracking.
@@ -186,6 +190,21 @@ struct SliderDyn {
     bound_tracking: bool,
     /// lazer: SliderInputManager.screenSpaceMousePosition (in playfield units here).
     mouse: Option<Vec2>,
+}
+
+/// osu-core sorts the children by start time. Keep the original container scan
+/// for hand-built or degenerate sliders that do not have this shape.
+fn first_timed_part(s: &Slider) -> usize {
+    use osu_core::NestedKind::{Head, Repeat, Tail, Tick};
+    if let [head, middle @ .., tail] = s.nested.as_slice()
+        && head.kind == Head && tail.kind == Tail
+        && middle.iter().all(|n| matches!(n.kind, Tick | Repeat))
+        && s.nested.is_sorted_by(|a, b| a.start_time <= b.start_time)
+    {
+        1
+    } else {
+        0
+    }
 }
 
 /// Dynamic state of a spinner. lazer: DrawableSpinner + SpinnerRotationTracker.
@@ -285,6 +304,8 @@ struct State {
     /// `HitObjectContainer.AliveObjects` without the judged ones that are still fading out (see `Obj::expire` and
     /// `check_hittable` for why those matter).
     alive: Vec<usize>,
+    /// A top-level result was applied or a judged object still needs another update.
+    retire_pending: bool,
     /// Next object that has not been made alive yet.
     next_spawn: usize,
     /// A seek can skip objects outside the spawned prefix only if starts are out of order.
@@ -374,6 +395,8 @@ impl Judge {
                 slider: match &o.kind {
                     HitObjectKind::Slider(s) => Some(SliderDyn {
                         nested: vec![None; s.nested.len()],
+                        next_part: first_timed_part(s),
+                        at_start: s.curve_position_at(0.0),
                         head_action: None,
                         tracking: false,
                         accept_any_after: None,
@@ -416,6 +439,7 @@ impl Judge {
             objs,
             unjudged,
             alive,
+            retire_pending: false,
             next_spawn: 0,
             starts_sorted,
             now: f64::NEG_INFINITY,
@@ -753,6 +777,7 @@ impl State {
 
             if let Some(s) = &mut o.slider {
                 s.nested.iter_mut().for_each(|r| *r = None);
+                s.next_part = s.next_part.min(1);
                 s.head_action = None;
                 s.tracking = false;
                 s.accept_any_after = None;
@@ -774,6 +799,7 @@ impl State {
         // Nothing is judged or skipped after a reset.
         self.unjudged = self.objs.len();
         self.alive.clear();
+        self.retire_pending = false;
         self.next_spawn = 0;
         self.now = f64::NEG_INFINITY;
         self.cursor = Vec2::ZERO;
@@ -867,6 +893,12 @@ impl State {
             }
         }
 
+        // Skipped objects never enter this list. Without a top-level judgement
+        // since the last cleanup, every entry would stay alive.
+        if !self.retire_pending {
+            return;
+        }
+        self.retire_pending = false;
         // Keep judged objects only while a mod or nested object still observes them. Note lock
         // checks the separate expiry time even after removal from this update list.
         let relax = self.relax_presses(m);
@@ -881,13 +913,17 @@ impl State {
             // a hover press. DrawableHitCircle.UpdateHitStateTransforms fades misses over
             // 100 ms. Hover on the next pass uses the previous drawable's presence.
             if relax && !result.ty.is_hit() && matches!(m.objects[i].kind, HitObjectKind::Circle) {
-                return self.now - result.raw <= MISS_FADE_MS && self.now - m.objects[i].start_time <= Self::windows(&m.objects[i]).meh;
+                let visible = self.now - result.raw <= MISS_FADE_MS && self.now - m.objects[i].start_time <= Self::windows(&m.objects[i]).meh;
+                self.retire_pending |= visible;
+                return visible;
             }
             // (Strict Tracking can judge a slider before its head: the missed tail ends it, and the head still gets its own result
             // once its window is over, so such a slider stays until every nested object has one.)
             // lazer: SliderInputManager.updateTracking clears the hold on the first pass after both
             // the end and the final judgement. Retiring it at judgement leaves Tracking true forever.
-            o.slider.as_ref().is_some_and(|s| s.tracking || s.nested.iter().any(|r| r.is_none()))
+            let keep = o.slider.as_ref().is_some_and(|s| s.tracking || s.nested.iter().any(|r| r.is_none()));
+            self.retire_pending |= keep;
+            keep
         });
     }
 
@@ -1532,6 +1568,7 @@ impl State {
                 // failure freezes the score, so results after a failure count here too.
                 let was_unjudged = obj.res.is_none() && !obj.skipped;
                 obj.res = Some(res);
+                self.retire_pending = true;
 
                 if was_unjudged {
                     self.unjudged -= 1;
@@ -1697,17 +1734,41 @@ impl State {
 
         // lazer: SliderInputManager.Update.
         let expanded = self.objs[i].slider.as_ref().expect("slider").tracking;
-        let valid = self.is_mouse_in_follow_area(m, i, s, expanded);
+        // A released key cannot track, but update_tracking still needs the button history.
+        let valid = (self.pressed[0] || self.pressed[1]) && self.is_mouse_in_follow_area(m, i, s, expanded);
         self.update_tracking(m, i, s, valid);
 
         // lazer: DrawableSlider children: ticks, then repeats, then the tail are in separate containers,
         // in that order, and the head is in its own container after them.
-        for kind in [osu_core::NestedKind::Tick, osu_core::NestedKind::Repeat, osu_core::NestedKind::Tail] {
-            for k in 0..s.nested.len() {
-                if s.nested[k].kind == kind {
-                    self.check_nested(m, i, s, k, out);
+        use osu_core::NestedKind::{Repeat, Tail, Tick};
+        let d = self.objs[i].slider.as_mut().expect("slider");
+        let from = d.next_part;
+        let tail = s.nested.len() - 1;
+        let to = if from == 0 {
+            s.nested.len()
+        } else {
+            // SliderInputManager.TryJudgeNestedObject cannot judge a tick/repeat before
+            // the head has a result. Once it does, every due one is hit or missed this
+            // pass. A late head may already have awarded some in PostProcessHeadJudgement.
+            if d.nested[0].is_some() {
+                while d.next_part < tail && s.nested[d.next_part].start_time <= self.now {
+                    d.next_part += 1;
                 }
             }
+            d.next_part
+        };
+        if from < to {
+            for kind in [Tick, Repeat, Tail] {
+                for k in from..to {
+                    if s.nested[k].kind == kind {
+                        self.check_nested(m, i, s, k, out);
+                    }
+                }
+            }
+        }
+        if from != 0 {
+            // The tail has its own early-hit window and can still be pending after it opens.
+            self.check_nested(m, i, s, tail, out);
         }
 
         // The head: DrawableSliderHead.CheckForResult.
@@ -1853,7 +1914,7 @@ impl State {
         let radius = follow_radius(o, expanded);
 
         let follow_progress = ((self.now - s.start_time) / s.duration()).clamp(0.0, 1.0);
-        let follow_pos = s.curve_position_at(follow_progress);
+        let follow_pos = if follow_progress.to_bits() == 0 { d.at_start } else { s.curve_position_at(follow_progress) };
         let mouse_in_slider = mouse - o.stacked_position();
 
         (mouse_in_slider - follow_pos).length_squared() <= radius * radius

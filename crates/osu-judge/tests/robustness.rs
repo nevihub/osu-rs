@@ -517,6 +517,67 @@ fn update_does_not_allocate_with_500_notes_alive_at_once() {
 }
 
 #[test]
+fn due_slider_ticks_precede_repeats_through_gaps_and_restarts() {
+    // Two 500 ms spans with three ticks each, then the tail 36 ms early while held.
+    let text = map_text(5, 9, "256,192,1000,2,0,L|396:192,2,140").replace("SliderTickRate:1", "SliderTickRate:4");
+    let map = Arc::new(load_playable(text.as_bytes(), &Mods::none()).unwrap());
+    let mut judge = Judge::new(map);
+    let mut out = Vec::new();
+    let start = Vec2::new(256.0, 192.0);
+    for attempt in 0..3 {
+        match attempt {
+            1 => judge.reset(),
+            2 => judge.seek(900.0),
+            _ => {}
+        }
+        out.clear();
+        judge.update(900.0, start, false, false, &mut out);
+        judge.update(1000.0, start, true, false, &mut out);
+        judge.update(1900.0, start, true, false, &mut out);
+        judge.update(1963.99, start, true, false, &mut out);
+        let order: Vec<_> = out.iter().filter_map(|j| j.nested_index).collect();
+        assert_eq!(order, [0, 1, 2, 3, 5, 6, 7, 4]);
+        judge.update(1964.0, start, true, false, &mut out);
+        assert_eq!(out.last().unwrap().result, HitResult::SliderTailHit);
+        judge.update(2000.0, start, true, false, &mut out);
+        assert!(judge.all_judged());
+        assert_eq!(judge.slider_tracking(0), Some(true));
+        judge.update(2001.0, start, true, false, &mut out);
+        assert_eq!(judge.slider_tracking(0), Some(false));
+        assert_eq!(out.len(), 10);
+    }
+}
+
+#[test]
+fn a_tick_due_before_a_missed_head_is_checked_again_on_the_next_pass() {
+    let text = map_text(5, 9, "256,192,1000,2,0,L|396:192,1,140").replace("SliderTickRate:1", "SliderTickRate:8");
+    let mut judge = Judge::new(Arc::new(load_playable(text.as_bytes(), &Mods::none()).unwrap()));
+    let mut out = Vec::new();
+    for t in [900.0, 1063.0, 1160.0] {
+        judge.update(t, Vec2::ZERO, false, false, &mut out);
+    }
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].nested_index, Some(0));
+    judge.update(1160.0, Vec2::ZERO, false, false, &mut out);
+    assert_eq!(out.iter().filter_map(|j| j.nested_index).collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(out.iter().all(|j| !j.result.is_hit()));
+}
+
+#[test]
+fn an_out_of_order_slider_tick_still_fires_on_its_own_pass() {
+    let text = map_text(5, 9, "256,192,1000,2,0,L|396:192,1,140").replace("SliderTickRate:1", "SliderTickRate:4");
+    let mut map = load_playable(text.as_bytes(), &Mods::none()).unwrap();
+    let osu_core::HitObjectKind::Slider(slider) = &mut map.objects[0].kind else { unreachable!() };
+    slider.nested.swap(1, 2);
+    let mut judge = Judge::new(Arc::new(map));
+    let mut out = Vec::new();
+    for t in [900.0, 1000.0, 1125.0, 1250.0] {
+        judge.update(t, Vec2::new(256.0, 192.0), t >= 1000.0, false, &mut out);
+    }
+    assert_eq!(out.iter().filter_map(|j| j.nested_index).collect::<Vec<_>>(), [0, 2, 1]);
+}
+
+#[test]
 fn score_setup_streams_nested_results_without_allocations() {
     let text = map_text(5, 9, "256,192,1000,1,0\n256,192,2000,2,0,L|356:192,2,140\n256,192,4000,8,0,8000");
     for (mods, tail) in [("NM", HitResult::SliderTailHit), ("CL", HitResult::SmallTickHit)] {
