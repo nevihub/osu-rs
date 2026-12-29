@@ -82,21 +82,26 @@ impl App {
         if self.args.auto && self.args.mute && self.args.exit_after.is_some() {
             return;
         }
-        if self.resume.waiting {
-            // lazer: Player.Pause while IsResuming: CancelResume, then the PauseOverlay again
-            self.open_pause();
-        } else if !self.pause.paused && self.screen == PlayPhase::Play {
-            // lazer: Player.updatePauseOnFocusLostState: no pause during a break, and a pause the
-            // cooldown refuses is rescheduled until it can happen (see `tick_focus_pause`)
-            if self.in_break() || self.pause_cooldown_active() {
-                self.pause.focus_pending = true;
-            } else if self.lazer_overlays() {
-                // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
+        match self.pause.flow {
+            PauseFlow::Resuming => {
+                // lazer: Player.Pause while IsResuming: CancelResume, then the PauseOverlay again
                 self.open_pause();
-            } else {
-                self.toggle_pause();
-                self.notify("paused: the window lost the focus");
             }
+            PauseFlow::Playing | PauseFlow::FocusPending if self.screen == PlayPhase::Play => {
+                // lazer: Player.updatePauseOnFocusLostState: no pause during a break, and a pause the
+                // cooldown refuses is rescheduled until it can happen (see `tick_focus_pause`)
+                if self.in_break() || self.pause_cooldown_active() {
+                    let next = self.pause.flow.defer_focus_pause();
+                    self.pause.flow = next;
+                } else if self.lazer_overlays() {
+                    // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
+                    self.open_pause();
+                } else {
+                    self.toggle_pause();
+                    self.notify("paused: the window lost the focus");
+                }
+            }
+            _ => {}
         }
     }
 
@@ -106,7 +111,8 @@ impl App {
         // that became due while unfocused (perhaps during a stalled frame) happens before focus return
         // cancels it, and before the queued reports after the regain can reach gameplay.
         self.tick_focus_pause();
-        self.pause.focus_pending = false;
+        let next = self.pause.flow.cancel_focus_pause();
+        self.pause.flow = next;
         self.feed.sens.focused = true;
         self.clear_early_redraw();
         self.drain_input();
@@ -149,13 +155,13 @@ impl App {
                 // the virtual cursor, so window-space hit-tests judge where the cursor is drawn; winit's OS
                 // position would only diverge from it. Everywhere else — high precision off, the menus, the
                 // pause and settings overlays, a replay, the winit fallback — the OS pointer stands, as before.
-                if !(self.feed.sens.relative && (self.screen == PlayPhase::Play || self.resume.waiting)) {
+                if !(self.feed.sens.relative && (self.screen == PlayPhase::Play || self.pause.flow.waiting())) {
                     self.pointer = [position.x as f32, position.y as f32];
                 }
                 if let Some(m) = self.watch.menus.as_mut() {
                     m.mouse_move(position.x as f32, position.y as f32);
                 }
-                if self.screen != PlayPhase::Play && !self.resume.waiting {
+                if self.screen != PlayPhase::Play && !self.pause.flow.waiting() {
                     self.sel = None;
                     if self.lazer_overlay_up()
                         && let Some(m) = self.overlays.menus.as_mut()
@@ -183,7 +189,7 @@ impl App {
                     m.mouse_leave();
                 }
                 if self.screen != PlayPhase::Play
-                    && !self.resume.waiting
+                    && !self.pause.flow.waiting()
                     && self.lazer_overlay_up()
                     && let Some(m) = self.overlays.menus.as_mut()
                 {
@@ -195,7 +201,7 @@ impl App {
             WindowEvent::MouseWheel { delta, .. } if matches!(self.screen, PlayPhase::Play | PlayPhase::Pause | PlayPhase::Fail) => {
                 let (delta, precise) = crate::scroll_input::from_winit(&delta);
                 let n = delta.y;
-                let paused = self.pause.paused || self.screen != PlayPhase::Play;
+                let paused = self.pause.flow.paused() || self.screen != PlayPhase::Play;
                 if crate::scroll_input::gameplay_volume(n, paused, crate::settings::mouse_disable_wheel()) {
                     let window = self.renderer.as_ref().map_or([1280.0, 720.0], |r| {
                         let (w, h) = r.size();
@@ -268,19 +274,19 @@ impl App {
     }
 
     pub(crate) fn draws_menu_cursor(&self) -> bool {
-        if self.screen != PlayPhase::Play && !self.resume.waiting && self.ui.as_ref().is_some_and(|ui| ui.tex.contains_key("cursor")) {
+        if self.screen != PlayPhase::Play && !self.pause.flow.waiting() && self.ui.as_ref().is_some_and(|ui| ui.tex.contains_key("cursor")) {
             return true;
         }
         match self.screen {
             PlayPhase::Play => self.watch.menus.as_ref().is_some_and(|m| m.draws_menu_cursor()),
-            PlayPhase::Pause | PlayPhase::Fail if !self.resume.waiting => self.overlays.menus.as_ref().is_some_and(|m| m.draws_menu_cursor()),
+            PlayPhase::Pause | PlayPhase::Fail if !self.pause.flow.waiting() => self.overlays.menus.as_ref().is_some_and(|m| m.draws_menu_cursor()),
             _ => false,
         }
     }
 
     /// Gameplay, click-to-resume and the lazer pause/fail menus supply their own cursors.
     pub(crate) fn want_cursor(&self) -> bool {
-        !self.draws_menu_cursor() && (!self.hides_cursor() || (self.screen != PlayPhase::Play && !self.resume.waiting))
+        !self.draws_menu_cursor() && (!self.hides_cursor() || (self.screen != PlayPhase::Play && !self.pause.flow.waiting()))
     }
 
     /// Whether the play takes the place of the pointer. lazer: `DrawableRuleset.ProvidingUserCursor` is false once a replay is loaded

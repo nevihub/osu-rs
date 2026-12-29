@@ -104,7 +104,7 @@ impl App {
                 }
                 KeyCode::Comma | KeyCode::Period => {
                     // lazer: `StepFrame` stops the clock, then seeks to the neighbouring frame
-                    if !self.pause.paused {
+                    if !self.pause.flow.paused() {
                         self.toggle_pause();
                     }
                     let t = self.map_time();
@@ -244,7 +244,7 @@ impl App {
     /// The skip key: during the intro, to a second before the gameplay start (see [`crate::play_keys::skip_target`]).
     /// Nothing is skipped over, so the play stays a score (`seek_to` would clear that).
     pub(super) fn skip_intro(&mut self) {
-        if self.pause.paused || self.fail_at.is_some() {
+        if self.pause.flow.paused() || self.fail_at.is_some() {
             return;
         }
         let first = self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
@@ -294,7 +294,7 @@ impl App {
     /// the keys held for it count as released, as they do when the window loses the focus.
     pub(crate) fn pause_for_options(&mut self) {
         self.forget_held_keys();
-        if (!self.pause.paused && self.screen == PlayPhase::Play) || self.resume.waiting {
+        if (!self.pause.flow.paused() && self.screen == PlayPhase::Play) || self.pause.flow.waiting() {
             // shortcut: lazer keeps the resume target under the settings panel and the panel takes the clicks over it; here the
             // pause menu comes back instead, so a click on the panel never resumes the play behind it. Upgrade when overlays share
             // one input order with the resume target.
@@ -315,12 +315,14 @@ impl App {
         // the next segment reseeds the virtual cursor from the OS cursor.
         self.hand_off_relative_cursor();
         self.feed.sens.cursor.reset();
-        if !self.pause.paused {
+        let flow = self.pause.flow;
+        if !flow.paused() {
             self.toggle_pause();
         }
+        let next = if self.pause.flow.paused() { flow.on_pause() } else { flow };
+        self.pause.flow = next;
         self.screen = PlayPhase::Pause;
         self.sel = None;
-        self.resume.waiting = false;
         self.resume.cursor = None;
         if self.lazer_overlays() {
             // lazer: Player.Pause shows the PauseOverlay (CancelResume hides the resume overlay)
@@ -348,7 +350,7 @@ impl App {
         if !crate::edition::pure() || self.watch.replay.is_some() || self.args.auto {
             return true;
         }
-        !self.pause.paused && (self.in_break() || self.map_time() - self.pf.gameplay_start_ms() <= 10_000.0)
+        !self.pause.flow.paused() && (self.in_break() || self.map_time() - self.pf.gameplay_start_ms() <= 10_000.0)
     }
 
     /// Whether a pause now would fall inside the cooldown after the last pause.
@@ -362,17 +364,18 @@ impl App {
     /// A focus-loss pause that had to wait (a break, or the pause cooldown) happens as soon as it may.
     // lazer: Player.updatePauseOnFocusLostState (`if (!paused) Scheduler.AddOnce(updatePauseOnFocusLostState)`)
     pub(super) fn tick_focus_pause(&mut self) {
-        if !self.pause.focus_pending {
+        if !self.pause.flow.focus_pending() {
             return;
         }
-        if self.pause.paused || self.screen != PlayPhase::Play {
-            self.pause.focus_pending = false;
+        let flow = self.pause.flow;
+        if flow != PauseFlow::FocusPending || self.screen != PlayPhase::Play {
+            self.pause.flow = flow.cancel_focus_pause();
             return;
         }
         if self.in_break() || self.pause_cooldown_active() {
             return;
         }
-        self.pause.focus_pending = false;
+        self.pause.flow = flow.cancel_focus_pause();
         if self.lazer_overlays() {
             self.open_pause();
         } else {
@@ -412,6 +415,12 @@ impl App {
         osu_lazer::overlay::PlayInfo { progress: Some(progress), accuracy: Some(self.judge.snapshot().map_or(0.0, |s| if s.great + s.ok + s.meh + s.miss + s.tick_hit + s.tick_miss + s.tail_hit + s.tail_miss == 0 { 1.0 } else { s.accuracy })) } // lazer's pause shows 100% before the first result
     }
 
+    /// Continue on the pause overlay waits for the orange cursor's confirmation (lazer: `Player.IsResuming`).
+    fn begin_resume_wait(&mut self) {
+        let next = self.pause.flow.on_resume();
+        self.pause.flow = next;
+    }
+
     /// Continue on the pause overlay: `Player.Resume` -> `DrawableRuleset.RequestResume`. The orange cursor asks for a click where the gameplay
     /// cursor was; without a mouse cursor in the window (autoplay, a replay, the pointer outside) the play goes on at once.
     pub(super) fn begin_resume(&mut self) {
@@ -422,7 +431,7 @@ impl App {
         // lazer: DrawableOsuRuleset.CreateResumeOverlay: Autopilot and Touch Device get the DelayedResumeOverlay (the
         // countdown shows wherever the cursor is and resumes by itself; the clock restarts only when it completes)
         if self.play && self.watch.replay.is_none() && !self.args.auto && !in_break && (self.mods.assist.autopilot || self.args.extras.touch_device) && self.overlays.menus.is_some() {
-            self.resume.waiting = true;
+            self.begin_resume_wait();
             self.resume.cursor = None;
             if let Some(m) = self.overlays.menus.as_mut() {
                 m.show_delayed_resume();
@@ -432,7 +441,7 @@ impl App {
         if let (Some((w, h)), Some(at), true) = (size, at, self.play && self.watch.replay.is_none() && !self.args.auto && self.input.mouse_seen && !in_break) {
             let inside = at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= w as f32 && at[1] <= h as f32;
             if inside && self.overlays.menus.is_none() && crate::settings::presentation() == crate::settings::Presentation::Stable {
-                self.resume.waiting = true;
+                self.begin_resume_wait();
                 self.resume.cursor = None;
                 self.pf.screen_opened = Some(Instant::now());
                 if let Some(w) = &self.window {
@@ -448,7 +457,7 @@ impl App {
                     self.feed.mouse_buttons && self.input.mouse_left,
                     self.feed.mouse_buttons && self.input.mouse_right,
                 ];
-                self.resume.waiting = true;
+                self.begin_resume_wait();
                 self.resume.cursor = None;
                 if let Some(m) = self.overlays.menus.as_mut() {
                     m.show_resume(at, self.pointer, scale, held);
@@ -531,7 +540,7 @@ impl App {
             }
         }
         let Some(mut m) = self.watch.menus.take() else { return };
-        m.sync(self.replay_user_rate(), self.pause.paused);
+        m.sync(self.replay_user_rate(), self.pause.flow.paused());
         m.set_settings_visible(crate::settings::replay_overlay());
         let events = m.frame_live(self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom()), self.feed.sens.focused);
         self.watch.menus = Some(m);
@@ -547,7 +556,7 @@ impl App {
                 }
                 // lazer: ReplayPlayer.StepFrame: stops the clock, then seeks to the neighbouring frame
                 ReplayOverlayEvent::Step(d) => {
-                    if !self.pause.paused {
+                    if !self.pause.flow.paused() {
                         self.toggle_pause();
                     }
                     let t = self.map_time();
@@ -596,7 +605,7 @@ impl App {
         }
         let state = OverlayKeyState {
             overlay_up: self.lazer_overlay_up(),
-            resume_wait: self.resume.waiting,
+            resume_wait: self.pause.flow.waiting(),
             in_pause_phase: self.screen == PlayPhase::Pause,
             pause_key: crate::keys::active().pause,
             fail_animating: self.screen == PlayPhase::Fail && self.fail_started.is_some() && !self.overlays.menus.as_ref().is_some_and(|m| m.fail_visible()),
@@ -620,7 +629,7 @@ impl App {
         if let Some(m) = self.overlays.menus.as_mut() {
             m.hide_all();
         }
-        self.resume.waiting = false;
+        let flow = self.pause.flow;
         if self.resume.left_down_balance < 0 {
             self.resume.left_down_balance = 0;
             self.resume.left_down_at = None;
@@ -631,7 +640,7 @@ impl App {
         let synced_cursor = self.resume.cursor.take().or_else(|| {
             self.input.mouse_seen.then(|| self.renderer.as_ref().map(|r| r.screen_to_playfield(self.pointer))).flatten()
         });
-        if self.screen == PlayPhase::Pause && self.pause.paused {
+        if self.screen == PlayPhase::Pause && flow.paused() {
             if !had_resume_cursor {
                 // The pause segment was OS-driven (the virtual cursor was handed off and forgotten in
                 // `open_pause`, or never seeded): reseed from the OS cursor the gameplay cursor just synced
@@ -645,6 +654,10 @@ impl App {
                 self.input.mouse_seen = true;
             }
             self.toggle_pause();
+            let next = if self.pause.flow.paused() { flow.on_resume_cancelled() } else { flow.on_resume_finished() };
+            self.pause.flow = next;
+        } else {
+            self.pause.flow = flow.on_resume_cancelled();
         }
         self.screen = PlayPhase::Play;
         if let Some(w) = &self.window {
@@ -692,7 +705,7 @@ impl App {
             }
             return;
         };
-        if self.resume.waiting {
+        if self.pause.flow.waiting() {
             if !repeat && (code == KeyCode::Escape || code == crate::keys::active().pause) {
                 self.open_pause();
             }

@@ -6,6 +6,8 @@
 //! the catch-up passes lazer would; [`Judge::set_rate`] follows the speed keys. [`run_replay`] plays a list of
 //! replay frames through a [`Judge`] the way lazer's replay playback steps time.
 
+#![forbid(unsafe_code)]
+
 pub mod golden;
 mod assist;
 mod events;

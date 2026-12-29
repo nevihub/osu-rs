@@ -62,8 +62,8 @@ impl App {
         self.play
             && self.watch.replay.is_none()
             && self.screen == PlayPhase::Play
-            && !self.pause.paused
-            && !self.resume.waiting
+            && !self.pause.flow.paused()
+            && !self.pause.flow.waiting()
             && !self.entry.practice.holding
             && (!self.args.lazer_input_timing || self.live_step().is_some())
             && self.feed.mouse_buttons
@@ -154,7 +154,7 @@ impl App {
     /// An event winit reported: stamped with the clock now (winit gives no time), or with the raw thread's stamp for a
     /// mouse button. A move the window delivers before a waiting click happened before it.
     pub(super) fn winit_event(&mut self, kind: InputKind) {
-        if matches!(kind, InputKind::Move { .. }) && self.screen != PlayPhase::Play && !self.resume.waiting {
+        if matches!(kind, InputKind::Move { .. }) && self.screen != PlayPhase::Play && !self.pause.flow.waiting() {
             return;
         }
         let now = self.map_time();
@@ -179,7 +179,7 @@ impl App {
             self.resume.hud_button = None;
         }
         let t = if self.feed.feeder.fed_to().is_finite() { self.feed.feeder.fed_to() } else { self.map_time() };
-        let running = !self.pause.paused && self.play && self.watch.replay.is_none();
+        let running = !self.pause.flow.paused() && self.play && self.watch.replay.is_none();
         let was = if running { self.feed.feeder.release_hit_buttons(Some(self.judge.as_mut()), &mut self.input) } else { self.feed.feeder.release_hit_buttons(None, &mut self.input) };
         if was {
             let counting = self.pf.keys_counting(t, self.judge.score_completed());
@@ -213,7 +213,7 @@ impl App {
         if !self.feed.sens.relative || self.watch.replay.is_some() || !self.feed.sens.os.seen {
             return;
         }
-        if self.screen != PlayPhase::Play && !self.resume.waiting {
+        if self.screen != PlayPhase::Play && !self.pause.flow.waiting() {
             return;
         }
         if self.feed.sens.cursor.exited_window() && self.feed.sens.os.generation == self.feed.sens.os.exit_generation {
@@ -275,7 +275,7 @@ impl App {
         if self.feed.sens.relative
             && self.feed.sens.focused
             && self.hides_cursor()
-            && (self.screen == PlayPhase::Play || self.resume.waiting)
+            && (self.screen == PlayPhase::Play || self.pause.flow.waiting())
             && self.feed.sens.cursor.last_was_relative()
         {
             self.feed.sens.cursor.virtual_position()
@@ -330,7 +330,7 @@ impl App {
     pub(crate) fn relative_cursor_lock_wanted(&self, focused: bool) -> bool {
         crate::input_modes::relative_lock_wanted(
             self.raw_mode_active() && self.hides_cursor(),
-            (self.screen == PlayPhase::Play && !self.pause.paused) || self.resume.waiting,
+            (self.screen == PlayPhase::Play && !self.pause.flow.paused()) || self.pause.flow.waiting(),
             focused,
             self.feed.sens.cursor.exited_window(),
             self.feed.sens.cursor.last_was_relative(),
@@ -363,7 +363,7 @@ impl App {
         if !self.input.mouse_seen {
             return None;
         }
-        let drawn = if self.resume.waiting { self.resume.cursor.unwrap_or(self.input.cursor) } else { self.input.cursor };
+        let drawn = if self.pause.flow.waiting() { self.resume.cursor.unwrap_or(self.input.cursor) } else { self.input.cursor };
         let view = r.playfield_to_screen(drawn);
         let origin = osu_render::view_state().view.map(|v| [v[0], v[1]]).unwrap_or([0.0, 0.0]);
         Some([view[0] + origin[0], view[1] + origin[1]])
@@ -471,7 +471,7 @@ impl App {
         // left the window — the clip (the confine setting's, or the relative lock's) comes off first, or
         // it would clip the warp back to the edge.
         let became_exited = !was_exited && self.feed.sens.cursor.exited_window();
-        let in_relative_play = (self.screen == PlayPhase::Play && !self.pause.paused) || self.resume.waiting;
+        let in_relative_play = (self.screen == PlayPhase::Play && !self.pause.flow.paused()) || self.pause.flow.waiting();
         if crate::input_modes::exit_handoff_wanted(became_exited, delta.is_some(), in_relative_play, self.feed.sens.focused, self.hides_cursor()) {
             crate::input_modes::release_cursor_clip_now();
             if let Some(hwnd) = self.window.as_ref().and_then(|w| crate::rawinput::window_id(w)) {
@@ -542,7 +542,7 @@ impl App {
                 };
                 remaining -= 1;
                 let time_ms = self.timing.offsets.map_time(self.clock.now_ms_at(self.feed.qpc.instant_of(e.qpc)), self.rate);
-                let in_play_or_resume = self.screen == PlayPhase::Play || self.resume.waiting;
+                let in_play_or_resume = self.screen == PlayPhase::Play || self.pause.flow.waiting();
                 let kind = match e.kind {
                     RawKind::Button { button, down, client } => {
                         let os = [client[0] as f32, client[1] as f32];
@@ -700,7 +700,7 @@ impl App {
     }
 
     pub(crate) fn drawn_hub_pointer(&self) -> Option<[f32; 2]> {
-        let in_relative_play = (self.screen == PlayPhase::Play && !self.pause.paused) || self.resume.waiting;
+        let in_relative_play = (self.screen == PlayPhase::Play && !self.pause.flow.paused()) || self.pause.flow.waiting();
         (self.feed.sens.relative && in_relative_play).then(|| self.overlay_point(self.pointer))
     }
 
@@ -727,7 +727,7 @@ impl App {
                 self.resume.left_down_balance = 0;
                 self.resume.left_down_at = None;
             }
-            if raw_mouse_active && self.resume.waiting {
+            if raw_mouse_active && self.pause.flow.waiting() {
                 self.resume.left_down_balance -= 1;
                 if self.resume.left_down_balance <= 0 {
                     self.resume.left_down_at = None;
@@ -757,7 +757,7 @@ impl App {
             return;
         }
         let lazer_up = self.lazer_overlay_up();
-        if lazer_up && !self.resume.waiting && let Some(m) = self.overlays.menus.as_mut() {
+        if lazer_up && !self.pause.flow.waiting() && let Some(m) = self.overlays.menus.as_mut() {
             m.mouse_button(
                 match button {
                     MouseButton::Left => osu_ui::MouseButton::Left,
@@ -793,7 +793,7 @@ impl App {
         if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.watch.replay.is_some() && !self.drawer_takes_click(self.pointer) && let Some(to) = self.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(self.pointer)).or_else(|| self.pf.stable_tools.as_ref().and_then(|t| t.timeline_seek_time(self.pointer))) {
             self.seek_to(to);
         }
-        if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.resume.waiting && !lazer_up {
+        if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.pause.flow.waiting() && !lazer_up {
             self.menu_click();
         }
     }

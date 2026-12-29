@@ -85,7 +85,7 @@ impl App {
         self.pace.early_redraw.on_frame_enter(entered);
         self.schedule_next_frame(entered);
         self.pace.input.frame_entered(entered);
-        self.checks.frame(entered, !self.pause.paused && !self.pace.occluded && self.screen == PlayPhase::Play);
+        self.checks.frame(entered, !self.pause.flow.paused() && !self.pace.occluded && self.screen == PlayPhase::Play);
         self.tick_lazer_overlays();
         self.tick_replay_overlay();
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.
@@ -150,7 +150,7 @@ impl App {
         s.frames += 1;
         let mut t = self.timing.offsets.map_time(raw, self.rate);
         // hook (options/overlay): the stats overlay's audio and clock numbers
-        crate::hub::feed_audio(&self.audio, raw, self.rate, !self.pause.paused);
+        crate::hub::feed_audio(&self.audio, raw, self.rate, !self.pause.flow.paused());
 
         self.poll_music();
         self.timing.store.flush_if_idle(offsets::SAVE_IDLE);
@@ -165,7 +165,7 @@ impl App {
             // the way and a last one at `t`, the cursor interpolated between the frames around each. Nothing while paused.
             // Past the last frame the cursor stays where it was and the passes go on to `t`, so the objects after it are
             // judged (missed) and the result comes.
-            if !self.pause.paused && !self.entry.practice.holding {
+            if !self.pause.flow.paused() && !self.entry.practice.holding {
                 let mut passes = std::mem::take(&mut self.watch.passes);
                 let mut mouse = false;
                 if let Some(r) = self.watch.replay.as_mut() {
@@ -201,7 +201,7 @@ impl App {
         }
         self.play_sounds();
         if let Some(b) = self.sound.beats.as_mut() {
-            b.tick_with_sample_state(&self.audio, t, self.pause.paused || self.entry.practice.holding, self.judge.beat_samples_disabled(t));
+            b.tick_with_sample_state(&self.audio, t, self.pause.flow.paused() || self.entry.practice.holding, self.judge.beat_samples_disabled(t));
         }
         // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
         if (self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) || self.args.extras.restart_on_fail)
@@ -216,7 +216,7 @@ impl App {
         self.tick_stable_fail_sweep();
         // The section loop: at point B the play goes back to a little before point A.
         if self.fail_at.is_none()
-            && !self.pause.paused
+            && !self.pause.flow.paused()
             && !self.entry.practice.holding
             && self.section.range().is_some_and(|(_, b)| t >= b)
         {
@@ -281,7 +281,7 @@ impl App {
             fail_ms: self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0),
             time_ms: t,
             rate: self.rate,
-            paused: self.pause.paused && !lazer_menus,
+            paused: self.pause.flow.paused() && !lazer_menus,
             fps: if ms > 0.0 { 1000.0 / ms } else { 0.0 },
             frame_ms: ms,
             window: [w as f32, h as f32],
@@ -343,7 +343,7 @@ impl App {
         {
             let v = crate::screens::View::new(w as f32, h as f32);
             let [px, py] = self.pointer;
-            if self.resume.waiting {
+            if self.pause.flow.waiting() {
                 let target = host.playfield_to_screen(self.input.cursor);
                 let elapsed = self.pf.screen_opened.map_or(0.0, |stamp| stamp.elapsed().as_secs_f64() * 1000.0);
                 crate::screens::draw_resume(&mut self.scene, ui, &v, target, self.pointer, elapsed);
@@ -394,7 +394,7 @@ impl App {
             if let Some(c) = controls {
                 c.paint(&mut self.scene, (w, h), self.pointer);
             }
-            if !self.resume.waiting && ui.tex.contains_key("cursor") && crate::screenshot::cursor_visible() {
+            if !self.pause.flow.waiting() && ui.tex.contains_key("cursor") && crate::screenshot::cursor_visible() {
                 crate::screens::draw_screen_cursor(&mut self.scene, ui, &v, self.pointer);
             }
         }
@@ -492,8 +492,9 @@ impl App {
             self.audio.start_fail_effect();
         }
         // Stable keeps the music running and runs it down first (`stable_fail.rs`).
-        self.pause.paused = true;
-        self.judge.set_paused(true);
+        let next = self.pause.flow.on_pause();
+        self.pause.flow = next;
+        self.judge.set_paused(next.paused());
         self.play_sounds();
         crate::diag::set_live(Some(self.diag_record("failed")));
         crate::say!("failed at {:.1} s (judgement {}); R restarts", at / 1000.0, self.judge.would_fail().map_or(0, |f| f.judgement));
@@ -625,16 +626,16 @@ impl App {
             // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
             let field_area = crate::scaling::field_area(window);
             f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, window, player, &self.watch.passes);
-            f.set_cursor_visible(!self.resume.waiting);
+            f.set_cursor_visible(!self.pause.flow.waiting());
             f.set_fail_progress(fail_ms, t);
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
             // lazer: Player.updateGameplayState (`LocalUserPlayingState.Playing`) and HoldForHUD (Control)
             // a watched replay is never `Playing` (lazer: ReplayPlayer keeps LocalUserPlayingState.NotPlaying)
-            let playing = !self.args.auto && self.watch.replay.is_none() && !self.pause.paused && self.fail_at.is_none() && !self.pf.break_for_score(t, self.judge.score_completed());
+            let playing = !self.args.auto && self.watch.replay.is_none() && !self.pause.flow.paused() && self.fail_at.is_none() && !self.pf.break_for_score(t, self.judge.score_completed());
             h.set_leaderboard_state(playing, self.modifiers.ctrl);
-            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.holds.pause.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.holds.confirm.take(), blocked: self.pause.paused || self.screen == PlayPhase::Pause } };
+            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.holds.pause.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.holds.confirm.take(), blocked: self.pause.flow.paused() || self.screen == PlayPhase::Pause } };
             // The replay hit-error UR/MEAN counters (the legacy skin keeps the line drawn below).
             if h.skin() != osu_lazer::hud::HudSkin::Legacy {
                 let values = (self.watch.replay.is_some() && self.screen == PlayPhase::Play && crate::settings::replay_hit_error_readout()).then(|| self.watch.stats.hit_error_values(t, crate::replay_stats::READOUT_REFRESH_MS)).flatten();
@@ -666,7 +667,7 @@ impl App {
             self.drain_input();
             self.feed.feeder.hold_through(&self.input);
             self.entry.practice.holding = false;
-            if !self.pause.paused && !self.music.gate.waiting() {
+            if !self.pause.flow.paused() && !self.music.gate.waiting() {
                 self.audio.play();
             }
         }

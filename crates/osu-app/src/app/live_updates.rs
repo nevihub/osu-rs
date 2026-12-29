@@ -38,7 +38,7 @@ impl App {
 
     pub(super) fn live_step(&self) -> Option<f64> {
         if !self.args.lazer_input_timing || !crate::edition::pure() || !self.play || self.over
-            || self.screen != PlayPhase::Play || self.pause.paused || self.resume.waiting
+            || self.screen != PlayPhase::Play || self.pause.flow.paused() || self.pause.flow.waiting()
             || self.entry.practice.holding || self.watch.replay.is_some() || self.fail_at.is_some()
             || !self.feed.feeder.fed_to().is_finite() || !self.rate.is_finite() || self.rate <= 0.0
         {

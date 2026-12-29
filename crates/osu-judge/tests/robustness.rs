@@ -32,18 +32,22 @@ fn note_alloc() {
     }
 }
 
+// SAFETY: forwards every allocation to the system allocator unchanged and only counts calls.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note_alloc();
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract; forward the request unchanged.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller passes a live allocation from this allocator for `layout`; forward the free unchanged.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         note_alloc();
+        // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract; forward the resize unchanged.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }

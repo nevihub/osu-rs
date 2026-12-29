@@ -55,6 +55,7 @@ pub(crate) fn trim_heap() {
         // SAFETY: both are the documented process-heap entry points; the handle is only read back for compaction.
         let heap = unsafe { GetProcessHeap() };
         if !heap.is_null() {
+            // SAFETY: `heap` is the non-null process-heap handle just returned above; `HeapCompact` only reads and compacts it.
             let _ = unsafe { HeapCompact(heap, 0) };
         }
     }
@@ -233,4 +234,6 @@ mod skin_ahead;
 pub(crate) use new_play::{new_play, Ahead};
 mod play_control;
 mod keys_overlays;
+mod pause_flow;
+use pause_flow::*;
 mod pause_practice;

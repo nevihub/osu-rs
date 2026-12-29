@@ -176,35 +176,32 @@ fn add_lane(all: &mut [f64; 4], subset: &mut [f64; 4], idx: usize, t: f64, take:
 /// and it needs far fewer vector registers than an Estrin tree). Within 1 ulp of libm `exp` (measured on a grid
 /// over `[-40, 40]`); a NaN lane stays NaN (its `r` is NaN, and NaN times any scale is NaN).
 #[cfg(target_arch = "x86_64")]
-#[allow(unused_unsafe)]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn exp256_avx(x: __m256d) -> __m256d {
-    // SAFETY: the caller only calls this under a runtime AVX2+FMA check, and `x` comes from a loaded vector.
-    unsafe {
-        let y = _mm256_mul_pd(x, _mm256_set1_pd(std::f64::consts::LOG2_E)); // INV_LN2
-        let z = _mm256_add_pd(y, _mm256_set1_pd(6755399441055744.0)); // EXP_MAGIC
-        let kf = _mm256_sub_pd(z, _mm256_set1_pd(6755399441055744.0));
-        let k64 = _mm256_cvtepi32_epi64(_mm256_cvtpd_epi32(kf));
-        let scale = _mm256_castsi256_pd(_mm256_slli_epi64::<52>(_mm256_add_epi64(k64, _mm256_set1_epi64x(1023))));
-        let r = _mm256_fnmadd_pd(kf, _mm256_set1_pd(0.6931467056274414), x); // LN2_HI
-        let r = _mm256_fnmadd_pd(kf, _mm256_set1_pd(4.7493250390316726e-07), r); // LN2_LO
-        let mut p = _mm256_set1_pd(1.6059043836821613e-10); // 1/13!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.08767569878681e-09)); // 1/12!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.505210838544172e-08)); // 1/11!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.755731922398589e-07)); // 1/10!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.7557319223985893e-06)); // 1/9!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.48015873015873e-05)); // 1/8!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.0001984126984126984)); // 1/7!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.001388888888888889)); // 1/6!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.008333333333333333)); // 1/5!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.041666666666666664)); // 1/4!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.16666666666666666)); // 1/3!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.5)); // 1/2!
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
-        p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
-        _mm256_mul_pd(p, scale)
-    }
+    let y = _mm256_mul_pd(x, _mm256_set1_pd(std::f64::consts::LOG2_E)); // INV_LN2
+    let z = _mm256_add_pd(y, _mm256_set1_pd(6755399441055744.0)); // EXP_MAGIC
+    let kf = _mm256_sub_pd(z, _mm256_set1_pd(6755399441055744.0));
+    let k64 = _mm256_cvtepi32_epi64(_mm256_cvtpd_epi32(kf));
+    let scale = _mm256_castsi256_pd(_mm256_slli_epi64::<52>(_mm256_add_epi64(k64, _mm256_set1_epi64x(1023))));
+    let r = _mm256_fnmadd_pd(kf, _mm256_set1_pd(0.6931467056274414), x); // LN2_HI
+    let r = _mm256_fnmadd_pd(kf, _mm256_set1_pd(4.7493250390316726e-07), r); // LN2_LO
+    let mut p = _mm256_set1_pd(1.6059043836821613e-10); // 1/13!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.08767569878681e-09)); // 1/12!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.505210838544172e-08)); // 1/11!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.755731922398589e-07)); // 1/10!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.7557319223985893e-06)); // 1/9!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(2.48015873015873e-05)); // 1/8!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.0001984126984126984)); // 1/7!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.001388888888888889)); // 1/6!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.008333333333333333)); // 1/5!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.041666666666666664)); // 1/4!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.16666666666666666)); // 1/3!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.5)); // 1/2!
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
+    _mm256_mul_pd(p, scale)
 }
+
 
 /// The four-wide main loop of [`TermCache::sums`] in AVX2: `values[start..]` from an index aligned to four, terms into
 /// the four lanes of `all` (and `subset` for the flagged ones). Returns the first index not processed.
@@ -213,7 +210,7 @@ unsafe fn exp256_avx(x: __m256d) -> __m256d {
 /// The caller must have checked AVX2 and FMA at runtime. `flags` is empty or as long as `values`, and `start` is a
 /// multiple of four (the lanes line up with the vector lanes).
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn logistic_chunks_avx(
     values: &[f64],
@@ -278,7 +275,7 @@ unsafe fn logistic_chunks_avx(
 /// The caller must have checked AVX2 and FMA at runtime, `flags` must be empty or as long as `values`, and
 /// `max_value` must be finite.
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn logistic_moments_avx(
     values: &[f64],
@@ -380,36 +377,33 @@ unsafe fn logistic_moments_avx(
 /// # Safety
 /// NEON is part of the aarch64 baseline this is called under (`target_feature = "neon"` holds on the target).
 #[cfg(target_arch = "aarch64")]
-#[allow(unused_unsafe)]
 #[target_feature(enable = "neon")]
 unsafe fn exp2_neon(x: float64x2_t) -> float64x2_t {
-    // SAFETY: the caller only calls this on aarch64, where NEON f64x2 is baseline.
-    unsafe {
-        let y = vmulq_f64(x, vdupq_n_f64(std::f64::consts::LOG2_E)); // INV_LN2
-        let z = vaddq_f64(y, vdupq_n_f64(6755399441055744.0)); // EXP_MAGIC
-        let kf = vsubq_f64(z, vdupq_n_f64(6755399441055744.0));
-        let k = vcvtq_s64_f64(kf);
-        let scale_bits = vreinterpretq_u64_s64(vshlq_n_s64::<52>(vaddq_s64(k, vdupq_n_s64(1023))));
-        let scale = vreinterpretq_f64_u64(scale_bits);
-        let r = vfmsq_f64(x, kf, vdupq_n_f64(0.6931467056274414)); // LN2_HI
-        let r = vfmsq_f64(r, kf, vdupq_n_f64(4.7493250390316726e-07)); // LN2_LO
-        let mut p = vdupq_n_f64(1.6059043836821613e-10); // 1/13!
-        p = vfmaq_f64(vdupq_n_f64(2.08767569878681e-09), p, r); // 1/12!
-        p = vfmaq_f64(vdupq_n_f64(2.505210838544172e-08), p, r); // 1/11!
-        p = vfmaq_f64(vdupq_n_f64(2.755731922398589e-07), p, r); // 1/10!
-        p = vfmaq_f64(vdupq_n_f64(2.7557319223985893e-06), p, r); // 1/9!
-        p = vfmaq_f64(vdupq_n_f64(2.48015873015873e-05), p, r); // 1/8!
-        p = vfmaq_f64(vdupq_n_f64(0.0001984126984126984), p, r); // 1/7!
-        p = vfmaq_f64(vdupq_n_f64(0.001388888888888889), p, r); // 1/6!
-        p = vfmaq_f64(vdupq_n_f64(0.008333333333333333), p, r); // 1/5!
-        p = vfmaq_f64(vdupq_n_f64(0.041666666666666664), p, r); // 1/4!
-        p = vfmaq_f64(vdupq_n_f64(0.16666666666666666), p, r); // 1/3!
-        p = vfmaq_f64(vdupq_n_f64(0.5), p, r); // 1/2!
-        p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
-        p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
-        vmulq_f64(p, scale)
-    }
+    let y = vmulq_f64(x, vdupq_n_f64(std::f64::consts::LOG2_E)); // INV_LN2
+    let z = vaddq_f64(y, vdupq_n_f64(6755399441055744.0)); // EXP_MAGIC
+    let kf = vsubq_f64(z, vdupq_n_f64(6755399441055744.0));
+    let k = vcvtq_s64_f64(kf);
+    let scale_bits = vreinterpretq_u64_s64(vshlq_n_s64::<52>(vaddq_s64(k, vdupq_n_s64(1023))));
+    let scale = vreinterpretq_f64_u64(scale_bits);
+    let r = vfmsq_f64(x, kf, vdupq_n_f64(0.6931467056274414)); // LN2_HI
+    let r = vfmsq_f64(r, kf, vdupq_n_f64(4.7493250390316726e-07)); // LN2_LO
+    let mut p = vdupq_n_f64(1.6059043836821613e-10); // 1/13!
+    p = vfmaq_f64(vdupq_n_f64(2.08767569878681e-09), p, r); // 1/12!
+    p = vfmaq_f64(vdupq_n_f64(2.505210838544172e-08), p, r); // 1/11!
+    p = vfmaq_f64(vdupq_n_f64(2.755731922398589e-07), p, r); // 1/10!
+    p = vfmaq_f64(vdupq_n_f64(2.7557319223985893e-06), p, r); // 1/9!
+    p = vfmaq_f64(vdupq_n_f64(2.48015873015873e-05), p, r); // 1/8!
+    p = vfmaq_f64(vdupq_n_f64(0.0001984126984126984), p, r); // 1/7!
+    p = vfmaq_f64(vdupq_n_f64(0.001388888888888889), p, r); // 1/6!
+    p = vfmaq_f64(vdupq_n_f64(0.008333333333333333), p, r); // 1/5!
+    p = vfmaq_f64(vdupq_n_f64(0.041666666666666664), p, r); // 1/4!
+    p = vfmaq_f64(vdupq_n_f64(0.16666666666666666), p, r); // 1/3!
+    p = vfmaq_f64(vdupq_n_f64(0.5), p, r); // 1/2!
+    p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+    vmulq_f64(p, scale)
 }
+
 
 /// Clamps two lanes to `[-40, 40]`, preserving NaN lanes (NEON's FMINNM/FMAXNM would drop a NaN lane to the
 /// bound, where the scalar clamp keeps it NaN and the term NaN).
@@ -417,19 +411,17 @@ unsafe fn exp2_neon(x: float64x2_t) -> float64x2_t {
 /// # Safety
 /// NEON is baseline on aarch64, as for [`exp2_neon`].
 #[cfg(target_arch = "aarch64")]
-#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "neon")]
 unsafe fn clamp_exp_neon(x: float64x2_t) -> float64x2_t {
-    // SAFETY: see `exp2_neon`.
-    unsafe {
-        let forty = vdupq_n_f64(40.0);
-        let neg_forty = vdupq_n_f64(-40.0);
-        let unordered = veorq_u64(vceqq_f64(x, x), vdupq_n_u64(u64::MAX));
-        let lo = vbslq_f64(vcgtq_f64(x, neg_forty), x, neg_forty);
-        let hi = vbslq_f64(vcltq_f64(lo, forty), lo, forty);
-        vbslq_f64(unordered, x, hi)
-    }
+    let forty = vdupq_n_f64(40.0);
+    let neg_forty = vdupq_n_f64(-40.0);
+    let unordered = veorq_u64(vceqq_f64(x, x), vdupq_n_u64(u64::MAX));
+    let lo = vbslq_f64(vcgtq_f64(x, neg_forty), x, neg_forty);
+    let hi = vbslq_f64(vcltq_f64(lo, forty), lo, forty);
+    vbslq_f64(unordered, x, hi)
 }
+
 
 /// The two-wide logistic main loop of [`TermCache::sums`] in NEON, processing four values per iteration as two
 /// two-wide halves so the lanes keep the scalar loop's grouping by index modulo four. Returns the first index
@@ -438,7 +430,7 @@ unsafe fn clamp_exp_neon(x: float64x2_t) -> float64x2_t {
 /// # Safety
 /// NEON is baseline on aarch64; `flags` is empty or as long as `values`, and `start` is a multiple of four.
 #[cfg(target_arch = "aarch64")]
-#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "neon")]
 unsafe fn logistic_chunks_neon(
     values: &[f64],
@@ -501,7 +493,7 @@ unsafe fn logistic_chunks_neon(
 /// # Safety
 /// NEON is baseline on aarch64; `flags` must be empty or as long as `values`, and `max_value` must be finite.
 #[cfg(target_arch = "aarch64")]
-#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "neon")]
 unsafe fn logistic_moments_neon(
     values: &[f64],

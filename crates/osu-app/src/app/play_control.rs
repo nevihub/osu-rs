@@ -94,7 +94,7 @@ impl App {
 
     pub(super) fn feed_from(&mut self, events: &[TimedInput], path: probe::Path) {
         let time_ms = self.feed.feeder.fed_to();
-        if !self.args.lazer_input_timing || !time_ms.is_finite() || self.pause.paused || self.resume.waiting
+        if !self.args.lazer_input_timing || !time_ms.is_finite() || self.pause.flow.paused() || self.pause.flow.waiting()
             || self.entry.practice.holding || !self.play || self.screen != PlayPhase::Play || self.watch.replay.is_some() || self.over
         {
             self.apply_events(events, path, true);
@@ -156,8 +156,8 @@ impl App {
             return;
         }
         let mut start = 0;
-        if self.resume.waiting {
-            while start < events.len() && self.resume.waiting {
+        if self.pause.flow.waiting() {
+            while start < events.len() && self.pause.flow.waiting() {
                 let ev = events[start];
                 start += 1;
                 match ev.kind {
@@ -197,7 +197,7 @@ impl App {
                 return;
             }
         }
-        if self.entry.practice.holding || self.pause.paused {
+        if self.entry.practice.holding || self.pause.flow.paused() {
             for ev in &events[start..] {
                 self.feed.feeder.track_input(&mut self.input, ev.kind, self.feed.mouse_buttons);
             }
@@ -323,7 +323,7 @@ impl App {
         self.judge = Box::new(crate::replay_source::reapplied(play, self.watch.replay.as_ref().map(Replay::source), self.watch.replay.is_some()));
         self.resume.hud_button = None;
         self.feed.feeder.reset();
-        self.judge.set_paused(self.pause.paused);
+        self.judge.set_paused(self.pause.flow.paused());
     }
 
     /// Watch the recording already in memory. Rewatching an Auto or file replay just
@@ -368,6 +368,7 @@ impl App {
     }
 
     fn finish_restart(&mut self, start: f64) {
+        let flow = self.pause.flow;
         stop_overlay_loops(&self.audio, self.overlays.menus.as_mut());
         // No virtual-cursor reset here: an in-place restart (Quick Retry, restart-on-fail) is the same play
         // segment with the same drawn cursor, and the hidden OS cursor may sit far from it, so the next key
@@ -407,7 +408,6 @@ impl App {
         self.holds.pause = crate::play_keys::RetryHold::default();
         self.holds.mouse = None;
         self.holds.confirm = None;
-        self.resume.waiting = false;
         self.resume.cursor = None;
         self.resume.left_down_balance = 0;
         self.resume.left_down_at = None;
@@ -425,17 +425,17 @@ impl App {
         self.stats.expect_jump = true;
         self.stats.d.restarts += 1;
         crate::diag::set_live(None);
-        if self.pause.paused {
-            self.pause.paused = false;
+        if self.pause.flow.paused() {
             self.judge.set_paused(false);
         }
+        self.pause.flow = flow.on_retry();
         self.play_sounds();
     }
 
     /// Moves the music to audio time `a`. Music that is not decoded there yet would play as silence, so the clock
     /// waits instead (see [`MusicGate`]) until the decode has caught up (see [`App::poll_music`]).
     fn audio_seek(&mut self, a: f64, restarting: bool) -> bool {
-        let may_play = (restarting || !self.pause.paused) && !self.entry.practice.holding;
+        let may_play = (restarting || !self.pause.flow.paused()) && !self.entry.practice.holding;
         let play = self.music.gate.ready_at(a) && may_play;
         if self.audio.try_seek_with_playback(a, Some(play)).is_err() {
             self.notify("Audio busy, try seeking again");
@@ -450,7 +450,7 @@ impl App {
     /// Once per frame while the streamed music load is not complete: notes the end of it, and lets a clock that waited
     /// for it go on.
     pub(super) fn poll_music(&mut self) {
-        let may_play = !self.pause.paused && !self.entry.practice.holding && self.fail_at.is_none();
+        let may_play = !self.pause.flow.paused() && !self.entry.practice.holding && self.fail_at.is_none();
         match self.music.gate.poll(&*self.audio, may_play) {
             Poll::Idle => {}
             Poll::Finished { duration_ms, error } => {
@@ -539,7 +539,7 @@ impl App {
     /// While playing, allow a second to press Previous again after crossing a marker.
     pub(super) fn seek_bookmark(&mut self, previous: bool) {
         let now = self.map_time();
-        let lenience = if self.pause.paused || self.entry.practice.holding { 0.0 } else { 1000.0 * self.rate };
+        let lenience = if self.pause.flow.paused() || self.entry.practice.holding { 0.0 } else { 1000.0 * self.rate };
         let playable = self.lead_in..=self.pf.end_ms();
         let mut times = self.pf.map.bookmarks.iter().copied().map(f64::from).filter(|t| playable.contains(t));
         let target = if previous { times.rfind(|&t| t < now - lenience) } else { times.find(|&t| t > now) };
@@ -814,7 +814,8 @@ impl App {
         if self.fail_at.is_some() {
             return;
         }
-        let result = if !self.pause.paused {
+        let flow = self.pause.flow;
+        let result = if !flow.paused() {
             self.audio.try_pause()
         } else if !self.entry.practice.holding && !self.music.gate.waiting() {
             self.audio.try_play()
@@ -825,15 +826,16 @@ impl App {
             self.notify("Audio busy, try again");
             return;
         }
-        self.pause.paused = !self.pause.paused;
-        if self.pause.paused {
+        let next = flow.toggled();
+        self.pause.flow = next;
+        if next.paused() {
             // lazer: Player.Pause (`lastPauseActionTime = GameplayClockContainer.CurrentTime`)
             self.pause.last_at = Some(self.map_time());
         }
-        self.judge.set_paused(self.pause.paused);
+        self.judge.set_paused(next.paused());
         // A paused play is what an export made now should show; resuming takes it back.
-        crate::diag::set_live(self.pause.paused.then(|| self.diag_record("paused")));
-        if self.pause.paused {
+        crate::diag::set_live(next.paused().then(|| self.diag_record("paused")));
+        if next.paused() {
             self.resume.hud_button = None;
             self.feed.feeder.pause(&self.input);
         } else {
@@ -903,7 +905,7 @@ impl App {
         }
         if self.screen == PlayPhase::Results {
             self.screen = PlayPhase::Play;
-            self.pause.paused = false;
+            self.pause.flow = self.pause.flow.on_retry();
             self.score.saved = false;
             self.score.new_best = false;
             self.misses = Default::default();

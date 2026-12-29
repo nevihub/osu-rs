@@ -14,6 +14,8 @@
 //! Labels used in the docs: PROVEN = checked against something lazer produced; STRONG = read in lazer's source;
 //! LEAD = a guess. Nothing in this crate is PROVEN against a lazer run yet: it is all STRONG (ported from source).
 
+#![forbid(unsafe_code)]
+
 mod cache;
 mod error;
 pub mod elements;

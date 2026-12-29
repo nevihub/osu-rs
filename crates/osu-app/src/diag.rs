@@ -980,6 +980,7 @@ pub fn mem_now() -> Option<Mem> {
     unsafe extern "C" {
         fn sysconf(name: i32) -> i64;
     }
+    // SAFETY: `sysconf` is a thread-safe libc query with no pointer arguments.
     let page = unsafe { sysconf(30) }; // _SC_PAGESIZE on Linux/glibc
     if page <= 0 {
         return None;
@@ -996,6 +997,7 @@ pub fn process_cpu_ms() -> Option<f64> {
     unsafe extern "C" {
         fn sysconf(name: i32) -> i64;
     }
+    // SAFETY: `sysconf` is a thread-safe libc query with no pointer arguments.
     let ticks = unsafe { sysconf(2) }; // _SC_CLK_TCK on Linux/glibc
     if ticks <= 0 {
         return None;

@@ -1,6 +1,7 @@
 //! Transport and speed control: play, pause, seek, rate (including the fail effect), speed mode, exclusive
 //! mode, sample count/clearing, dropped commands and the lock-free clock handle. Split out of `lib.rs`.
 use super::*;
+use crate::resample::{MapMs, PlaybackRate};
 
 impl AudioEngine {
     /// Starts or resumes playback from the current clock position.
@@ -24,12 +25,13 @@ impl AudioEngine {
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
         let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch;
-        let rate = ctrl.rate;
+        let rate = PlaybackRate::new(ctrl.rate);
+        let pos = MapMs::new(pos_ms);
 
         ctrl.push_cmd(Cmd::Play {
             epoch,
             at_time_ns: now_ns,
-            map_ms: pos_ms,
+            map_ms: pos.get(),
         })?;
 
         ctrl.epoch = epoch;
@@ -38,9 +40,9 @@ impl AudioEngine {
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
-            anchor_map_ms: pos_ms,
+            anchor_map_ms: pos.get(),
             anchor_time_ns: now_ns,
-            effective_rate: rate,
+            effective_rate: rate.get(),
             next_rate: None,
             playing: true,
         });
@@ -76,17 +78,18 @@ impl AudioEngine {
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
         let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch;
+        let pos = MapMs::new(pos_ms);
 
         ctrl.push_cmd(Cmd::Pause {
             epoch,
-            map_ms: pos_ms,
+            map_ms: pos.get(),
         })?;
 
         ctrl.epoch = epoch;
         ctrl.playing = false;
         self.playing_flag.store(false, Ordering::Release);
         self.shared.clock.ctrl_slot.write(ClockSnapshot::paused_at(
-            pos_ms,
+            pos.get(),
             now_ns,
             epoch,
             seek_epoch,
@@ -119,10 +122,11 @@ impl AudioEngine {
     /// Commit a jump and its play/pause state in one queue slot. None preserves the current state.
     pub fn try_seek_with_playback(&self, map_ms: f64, playback: Option<bool>) -> Result<(), AudioError> {
         assert!(map_ms.is_finite(), "seek position must be finite");
+        let map = MapMs::new(map_ms);
         // A windowed music buffer decodes the target first (and waits a moment for it), so the seek plays real audio.
         let music = self.lock().music.clone();
         if let Some(m) = music {
-            m.prepare_seek(map_ms - self.cfg.music_offset_ms);
+            m.prepare_seek(map.minus_ms(self.cfg.music_offset_ms).get());
         }
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
@@ -138,14 +142,14 @@ impl AudioEngine {
         let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
         let playing = playback.unwrap_or(ctrl.playing);
-        let rate = ctrl.rate;
+        let rate = PlaybackRate::new(ctrl.rate);
 
         ctrl.push_cmd(Cmd::Seek {
             playing,
             epoch,
             seek_epoch,
             at_time_ns: now_ns,
-            map_ms,
+            map_ms: map.get(),
         })?;
 
         ctrl.epoch = epoch;
@@ -156,9 +160,9 @@ impl AudioEngine {
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
-            anchor_map_ms: map_ms,
+            anchor_map_ms: map.get(),
             anchor_time_ns: now_ns,
-            effective_rate: if playing { rate } else { 0.0 },
+            effective_rate: if playing { rate.get() } else { 0.0 },
             next_rate: None,
             playing,
         });
@@ -180,7 +184,7 @@ impl AudioEngine {
     /// the audio command queue is full.
     pub fn try_set_rate(&self, rate: f64) -> Result<(), AudioError> {
         assert!(rate.is_finite(), "playback rate must be finite");
-        let rate = rate.clamp(MIN_RATE, MAX_RATE);
+        let rate = PlaybackRate::clamped(rate);
 
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
@@ -195,16 +199,17 @@ impl AudioEngine {
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
         let epoch = next_epoch(ctrl.epoch);
         let audible = self.shared.clock.active_snapshot();
+        let pos = MapMs::new(pos_ms);
 
         ctrl.push_cmd(Cmd::SetRate {
             epoch,
             at_time_ns: now_ns,
-            map_ms: pos_ms,
-            rate,
+            map_ms: pos.get(),
+            rate: rate.get(),
         })?;
 
         ctrl.epoch = epoch;
-        ctrl.rate = rate;
+        ctrl.rate = rate.get();
         // A previous speed request can still be buffered. Keep the audible
         // clock until the mixer publishes the timing of this change.
         self.shared.clock.ctrl_slot.write(ClockSnapshot { epoch, ..audible });
@@ -251,9 +256,10 @@ impl AudioEngine {
         }
         let processor = make_speed_processor(mode, ctrl.info.sample_rate.max(1));
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
+        let pos = MapMs::new(pos_ms);
         let epoch = next_epoch(ctrl.epoch);
         let audible = self.shared.clock.active_snapshot();
-        ctrl.push_cmd(Cmd::SetSpeedProcessor { epoch, at_time_ns: now_ns, map_ms: pos_ms, processor })?;
+        ctrl.push_cmd(Cmd::SetSpeedProcessor { epoch, at_time_ns: now_ns, map_ms: pos.get(), processor })?;
         ctrl.in_flight_garbage += 1;
         ctrl.epoch = epoch;
         ctrl.speed_mode = mode;

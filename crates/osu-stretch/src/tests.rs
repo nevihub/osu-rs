@@ -538,20 +538,24 @@ mod alloc_count {
     thread_local! { pub static ARMED: Cell<bool> = const { Cell::new(false) }; }
 
     pub struct Counting;
+    // SAFETY: forwards every allocation to the system allocator unchanged and only bumps a counter while armed.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, l: Layout) -> *mut u8 {
             if ARMED.with(Cell::get) {
                 COUNT.fetch_add(1, Ordering::SeqCst);
             }
+            // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract; forward the request unchanged.
             unsafe { System.alloc(l) }
         }
         unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            // SAFETY: the caller passes a live allocation from this allocator for `l`; forward the free unchanged.
             unsafe { System.dealloc(p, l) }
         }
         unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
             if ARMED.with(Cell::get) {
                 COUNT.fetch_add(1, Ordering::SeqCst);
             }
+            // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract; forward the resize unchanged.
             unsafe { System.realloc(p, l, n) }
         }
     }

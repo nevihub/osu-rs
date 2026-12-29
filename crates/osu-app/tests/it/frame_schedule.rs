@@ -467,3 +467,150 @@ fn made_up_presses_on_every_schedule() {
     }
     assert!(total >= 6, "only {total} edge presses were checked");
 }
+
+/// SplitMix64: the generated schedules and scripts below use only fixed seeds and this generator, so
+/// a failure is reproduced by the seed printed in the assertion.
+#[derive(Clone)]
+struct ScheduleRng(u64);
+
+impl ScheduleRng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// A self-contained circle-only map for the generated schedule property: no reference files and no
+/// slider-tracking softness, so every judgement is decided by its press and must agree exactly.
+fn generated_circle_map(seed: u64) -> Arc<PlayableBeatmap> {
+    let mut rng = ScheduleRng::new(seed ^ 0x51A7_E500_0000_0001);
+    let count = 4 + rng.below(3) as usize;
+    let mut text = String::from("osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n");
+    let mut t = 1000.0;
+    for _ in 0..count {
+        let x = 64.0f32 + rng.below(385) as f32;
+        let y = 64.0f32 + rng.below(257) as f32;
+        text.push_str(&format!("{x},{y},{t},1,0\n"));
+        t += 520.0 + rng.below(80) as f64;
+    }
+    Arc::new(load_playable(text.as_bytes(), &Mods::none()).unwrap())
+}
+
+fn generated_circle_events(map: &PlayableBeatmap, seed: u64) -> Vec<TimedInput> {
+    let mut rng = ScheduleRng::new(seed ^ 0xE7E4_7000_0000_0001);
+    let mut events = Vec::new();
+    for o in &map.objects {
+        if !matches!(&o.kind, HitObjectKind::Circle) {
+            continue;
+        }
+        let p = o.stacked_position();
+        let off = -35.0 + rng.below(71) as f64;
+        let button = if rng.chance(50) { Button::Z } else { Button::X };
+        events.push(mv(o.start_time - 60.0, [p.x, p.y]));
+        events.push(key(o.start_time + off, button, true));
+        events.push(key(o.start_time + off + 12.0, button, false));
+    }
+    events.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+    events
+}
+
+/// Frame times from `from` through `to`: irregular steps from 1 to 39 ms (as if 25 to 1000 Hz)
+/// with one forced stall of 50 to 200 ms between 25 and 75 percent of the span.
+fn generated_frame_times(seed: u64, from: f64, to: f64) -> Vec<f64> {
+    let mut rng = ScheduleRng::new(seed ^ 0xF4A3_E5C0_0000_0001);
+    let span = to - from;
+    let stall_at = from + span * (0.25 + 0.5 * (rng.below(1000) as f64 / 1000.0));
+    let stall_gap = 50.0 + rng.below(151) as f64;
+    let mut times = vec![from];
+    let mut t = from;
+    let mut stalled = false;
+    while t < to {
+        let step = match rng.below(4) {
+            0 => 1000.0 / (160.0 + rng.below(341) as f64),
+            1 => 1000.0 / (30.0 + rng.below(91) as f64),
+            2 => 4.0 + rng.below(36) as f64,
+            _ => 1.0 + rng.below(13) as f64 / 3.0,
+        };
+        let next = t + step;
+        if !stalled && next >= stall_at {
+            times.push(stall_at);
+            t = stall_at + stall_gap;
+            times.push(t);
+            stalled = true;
+        } else {
+            t = next;
+            times.push(t);
+        }
+    }
+    if times.last().is_none_or(|&last| last < to) {
+        times.push(to);
+    }
+    times
+}
+
+/// The same input played over explicit frame times, with the same `Feeder::run` then `Feeder::frame`
+/// order as [`play`] uses.
+fn play_on_times(map: &Arc<PlayableBeatmap>, plan: &Arc<osu_app::sounds::SoundPlan>, events: &[TimedInput], times: &[f64]) -> Outcome {
+    let mut play = PlayMode::new(Arc::clone(map)).with_sounds(Arc::clone(plan));
+    play.set_field_feed(true);
+    let (mut feeder, mut input) = (Feeder::new(), InputFrame::default());
+    let (mut judgements, mut sounds) = (Vec::new(), Vec::new());
+    let mut next = 0;
+    for &t in times {
+        let upto = events[next..].partition_point(|e| e.time_ms <= t) + next;
+        feeder.run(&mut play, &mut input, &events[next..upto], true, |judge, _, _, _| {
+            judge.take_sounds(&mut sounds);
+            judge.take_field_judgements(&mut judgements);
+        });
+        next = upto;
+        feeder.frame(&mut play, &input, t);
+        play.take_sounds(&mut sounds);
+        play.take_field_judgements(&mut judgements);
+    }
+    assert_eq!(next, events.len(), "the generated schedule ends before the last input event");
+    let s = play.judge().score();
+    Outcome { judgements, total_score: s.total_score(), classic_score: s.classic_score(), combo: s.combo, max_combo: s.max_combo, accuracy: s.accuracy(), sounds }
+}
+
+/// A bounded property run over fixed seeds: generated circle scripts played on generated irregular
+/// schedules (including one 50 to 200 ms stall each) must end in the same judgements, score and
+/// sounds as the dense 1000 Hz play. The four fixed seeds are the entire corpus.
+#[test]
+fn generated_frame_schedules_keep_the_same_play() {
+    for seed in [0x1_0001u64, 0x2_0002, 0x3_0003, 0x4_0004] {
+        let map = generated_circle_map(seed);
+        let events = generated_circle_events(&map, seed);
+        let plan = sound_plan(&map);
+        let from = map.objects[0].start_time - 2000.0;
+        let to = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max) + 1500.0;
+        let base = play(&map, &plan, &events, Schedule::Hz(1000));
+        assert_eq!(base.judgements.len(), map.objects.len(), "seed {seed:#x}: made-up circles judged");
+        assert!(base.judgements.iter().all(|j| j.result.is_hit()), "seed {seed:#x}: every made-up press hits: {:?}", base.judgements);
+        for variant in 0..2u64 {
+            let times = generated_frame_times(seed.wrapping_mul(31).wrapping_add(variant), from, to);
+            assert_eq!(times.first().copied(), Some(from), "seed {seed:#x} variant {variant}");
+            assert!(times.windows(2).all(|w| w[1] > w[0]), "seed {seed:#x} variant {variant}: frame times increase");
+            assert!(times.last().is_some_and(|&t| t >= to), "seed {seed:#x} variant {variant}: schedule reaches the end");
+            let max_gap = times.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+            assert!((49.0..=201.0).contains(&max_gap), "seed {seed:#x} variant {variant}: generated stall gap {max_gap:.2} ms");
+            let o = play_on_times(&map, &plan, &events, &times);
+            let d = differences(&map, &base, &o, 50.0);
+            assert!(d.is_empty(), "seed {seed:#x} variant {variant} ({} frames, max gap {max_gap:.2} ms) disagrees:\n  {}", times.len(), d.join("\n  "));
+        }
+    }
+}

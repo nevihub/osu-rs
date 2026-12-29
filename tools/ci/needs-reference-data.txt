@@ -33,7 +33,7 @@ osu-app app::resume_tests::half_time_music_lead_only_applies_while_stretching
 osu-app app::resume_tests::held_escape_repeats_do_not_close_the_stable_pause_menu
 osu-app app::resume_tests::high_precision_accumulates_through_the_play_and_a_resize_rebases_a_stationary_tap
 osu-app app::resume_tests::hp_off_key_press_judges_at_the_last_window_routed_cursor
-osu-app app::resume_tests::linux_relative_motion_from_winit_deltas_matches_the_raw_route
+osu-app app::resume_tests::linux_relative_motion_from_winit_deltas_matches_the_raw_route # cfg(not(windows))
 osu-app app::resume_tests::live_audio_offset_changes_match_the_lazer_clock_at_every_rate
 osu-app app::resume_tests::only_timed_muted_autoplay_ignores_focus_pause
 osu-app app::resume_tests::opening_settings_over_the_resume_target_brings_the_pause_menu_back
@@ -59,15 +59,15 @@ osu-app beat_sounds::tests::nightcore_and_metronome_samples_come_from_the_skin_f
 osu-app frame::transition_tests::cinema_hides_playfield_and_hud_like_the_oracle_and_leaves_the_picture_undimmed
 osu-app frame::transition_tests::hddt_player_entry_matches_lazer_on_each_update
 osu-app frame::transition_tests::live_hud_mod_spacing_matches_lazers_first_present_clock
-osu-app game::tests::prepare_play_tests::a_loader_prepared_play_installs_its_music_at_attach
-osu-app game::tests::prepare_play_tests::a_loader_prepared_play_leaves_the_preview_playing
-osu-app game::tests::prepare_play_tests::prepare_play_blocks_until_the_map_and_audio_are_ready
-osu-app game::worker_load_tests::a_map_named_on_the_command_line_is_prepared_at_once
-osu-app game::worker_load_tests::a_missing_or_corrupt_map_goes_back_to_song_select_with_the_reason
-osu-app game::worker_load_tests::a_quick_retry_replaces_a_read_that_still_runs
-osu-app game::worker_load_tests::leaving_the_loader_while_the_worker_reads_drops_its_play
-osu-app game::worker_load_tests::settings_changed_while_the_worker_reads_reach_the_play
-osu-app game::worker_load_tests::the_worker_prepares_the_same_play_as_the_window_thread
+osu-app game::tests::prepare_play_tests::a_loader_prepared_play_installs_its_music_at_attach # cfg(windows)
+osu-app game::tests::prepare_play_tests::a_loader_prepared_play_leaves_the_preview_playing # cfg(windows)
+osu-app game::tests::prepare_play_tests::prepare_play_blocks_until_the_map_and_audio_are_ready # cfg(windows)
+osu-app game::worker_load_tests::a_map_named_on_the_command_line_is_prepared_at_once # cfg(windows)
+osu-app game::worker_load_tests::a_missing_or_corrupt_map_goes_back_to_song_select_with_the_reason # cfg(windows)
+osu-app game::worker_load_tests::a_quick_retry_replaces_a_read_that_still_runs # cfg(windows)
+osu-app game::worker_load_tests::leaving_the_loader_while_the_worker_reads_drops_its_play # cfg(windows)
+osu-app game::worker_load_tests::settings_changed_while_the_worker_reads_reach_the_play # cfg(windows)
+osu-app game::worker_load_tests::the_worker_prepares_the_same_play_as_the_window_thread # cfg(windows)
 osu-app lazer_db::tests::the_database_index_equals_the_oracle_index
 osu-app lazer_db::tests::the_database_offsets_equal_the_oracle_offsets
 osu-app lazer_flow::tests::a_record_rates_its_own_random_seed_mirror_axis_and_hidden_setting

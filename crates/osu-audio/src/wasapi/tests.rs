@@ -347,11 +347,11 @@
     #[ignore]
     fn inspect_raw_wasapi_metrics() {
         let _com = ComGuard::init_mta().expect("COM init");
-        // SAFETY: Standard COM enumerator creation in test.
         let enumerator: IMMDeviceEnumerator =
+            // SAFETY: Standard COM enumerator creation in test.
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.expect("enum");
-        // SAFETY: Default render console endpoint.
         let device =
+            // SAFETY: Default render console endpoint.
             unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.expect("device");
         println!("Device: {}", read_device_name(&device));
 

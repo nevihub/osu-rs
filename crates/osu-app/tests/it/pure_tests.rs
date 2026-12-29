@@ -136,9 +136,9 @@ fn the_offset_keys_lock_ten_seconds_in_except_in_breaks_and_replays() {
     assert!(!changes(&mut app, 15_000.0), "after them");
     assert!(changes(&mut app, 25_000.0), "a break");
     app.seek_to(5000.0);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     assert!(!app.critical_settings_allowed(), "paused");
-    app.pause.paused = false;
+    app.pause.flow = PauseFlow::Playing;
     app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[]));
     assert!(changes(&mut app, 15_000.0), "a replay");
 }

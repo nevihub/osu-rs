@@ -130,6 +130,6 @@ impl App {
     /// An export is allowed now: the play is paused, failed, showing its results or over, never mid-frame gameplay
     /// (writing the file would be a hitch).
     pub(crate) fn can_export(&self) -> bool {
-        self.pause.paused || self.screen != PlayPhase::Play || self.over
+        self.pause.flow.paused() || self.screen != PlayPhase::Play || self.over
     }
 }

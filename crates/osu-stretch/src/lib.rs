@@ -32,6 +32,8 @@
 //! Terms: a *frame* is one sample for every channel. Positions are in input
 //! frames counted from the last [`Stretcher::reset`] (or construction).
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 use std::f64::consts::PI;
 
 /// Slowest and fastest rate accepted by [`Stretcher::set_rate`].

@@ -15,7 +15,250 @@ pub(crate) use crate::stream::MusicBuffer;
 
 use osu_stretch::{MAX_RATE as STRETCH_MAX_RATE, MIN_RATE as STRETCH_MIN_RATE, Stretcher};
 
-fn max_stages_for_pitch(pitch: f64) -> u8 {
+/// Playback speed: map time advanced per unit of output time (`MIN_RATE..=MAX_RATE`).
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+pub(crate) struct PlaybackRate(f64);
+
+impl PlaybackRate {
+    #[inline]
+    pub(crate) fn new(rate: f64) -> Self {
+        Self(rate)
+    }
+
+    #[inline]
+    pub(crate) fn clamped(rate: f64) -> Self {
+        Self(rate.clamp(crate::MIN_RATE, crate::MAX_RATE))
+    }
+
+    #[inline]
+    pub(crate) fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn is_exactly_one(self) -> bool {
+        self.0 == 1.0
+    }
+
+    #[inline]
+    fn is_near_one(self) -> bool {
+        (self.0 - 1.0).abs() < 1e-9
+    }
+
+    #[inline]
+    fn map_ms_per_device_frame(self, device_rate: u32) -> MapMsPerDeviceFrame {
+        MapMsPerDeviceFrame((1000.0 / f64::from(device_rate)) * self.0)
+    }
+}
+
+/// Pitch multiplier relative to the decoded recording's pitch.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct PitchFactor(f64);
+
+impl PitchFactor {
+    const UNCHANGED: Self = Self(1.0);
+
+    #[inline]
+    fn new(pitch: f64) -> Self {
+        Self(pitch)
+    }
+
+    #[inline]
+    fn clamped(pitch: f64) -> Self {
+        Self(pitch.clamp(crate::MIN_RATE, crate::MAX_RATE))
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn is_unchanged(self) -> bool {
+        self.0 == 1.0
+    }
+
+    #[inline]
+    fn stretch_ratio(self, rate: PlaybackRate) -> StretchRatio {
+        StretchRatio::new(rate.get() / self.0)
+    }
+}
+
+/// Stretcher tempo ratio (`rate / pitch`): input frames consumed per output frame.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct StretchRatio(f64);
+
+impl StretchRatio {
+    #[inline]
+    fn new(ratio: f64) -> Self {
+        Self(ratio)
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// A position or span on the raw map/music timeline, in milliseconds.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+pub(crate) struct MapMs(f64);
+
+impl MapMs {
+    #[inline]
+    pub(crate) fn new(ms: f64) -> Self {
+        Self(ms)
+    }
+
+    #[inline]
+    pub(crate) fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    pub(crate) fn minus_ms(self, ms: f64) -> Self {
+        Self(self.0 - ms)
+    }
+
+    #[inline]
+    fn to_decoded_pos(self, frames_per_ms: MusicFramesPerMs) -> DecodedFramePos {
+        DecodedFramePos(self.0 * frames_per_ms.get())
+    }
+
+    #[inline]
+    fn after_device_frames(self, frames: u64, device_rate: u32) -> Self {
+        Self(self.0 + (frames as f64 / f64::from(device_rate)) * 1000.0)
+    }
+
+    #[inline]
+    fn after_frames(self, frames: f64, ms_per_frame: MapMsPerDeviceFrame) -> Self {
+        Self(self.0 + frames * ms_per_frame.get())
+    }
+
+    #[inline]
+    fn after_scaled_device_frames(self, frames: u64, device_rate: u32, rate: PlaybackRate) -> Self {
+        Self(self.0 + (frames as f64 / f64::from(device_rate)) * 1000.0 * rate.get())
+    }
+
+    #[inline]
+    fn after_input_frames(self, input_frames: InputFramePos, pitch: PitchFactor, device_rate: u32) -> Self {
+        Self(self.0 + (input_frames.get() * pitch.get() / f64::from(device_rate)) * 1000.0)
+    }
+}
+
+/// Millisecond duration of one device/input frame on the raw music timeline.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct MapMsPerDeviceFrame(f64);
+
+impl MapMsPerDeviceFrame {
+    #[inline]
+    fn from_device_rate(device_rate: u32) -> Self {
+        Self(1000.0 / f64::from(device_rate))
+    }
+
+    #[inline]
+    fn scaled_by_pitch(self, pitch: PitchFactor) -> Self {
+        Self(self.0 * pitch.get())
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn to_decoded_step(self, frames_per_ms: MusicFramesPerMs) -> DecodedFrameStep {
+        DecodedFrameStep(self.0 * frames_per_ms.get())
+    }
+}
+
+/// Decoded music frames per millisecond (sample rate / 1000).
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct MusicFramesPerMs(f64);
+
+impl MusicFramesPerMs {
+    #[inline]
+    fn for_rate(sample_rate: u32) -> Self {
+        Self(f64::from(sample_rate) / 1000.0)
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// Fractional position in decoded music frames.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct DecodedFramePos(f64);
+
+impl DecodedFramePos {
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.0.is_finite()
+    }
+}
+
+/// Decoded music frames advanced per rendered frame.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct DecodedFrameStep(f64);
+
+impl DecodedFrameStep {
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.0.is_finite()
+    }
+
+    #[inline]
+    fn is_non_positive(self) -> bool {
+        self.0 <= 0.0
+    }
+}
+
+/// Position in input frames handed to the stretcher since the stream started.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct InputFramePos(f64);
+
+impl InputFramePos {
+    const ZERO: Self = Self(0.0);
+
+    #[inline]
+    fn new(frames: f64) -> Self {
+        Self(frames)
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn after_output_frames(self, output_frames: u64, ratio: StretchRatio) -> Self {
+        Self(self.0 + output_frames as f64 * ratio.get())
+    }
+}
+
+fn max_stages_for_pitch(pitch: PitchFactor) -> u8 {
+    let pitch = pitch.get();
     if !pitch.is_finite() || pitch <= 0.0 {
         return 1;
     }
@@ -48,7 +291,8 @@ pub enum SpeedMode {
 impl SpeedMode {
     /// [`SpeedMode::PitchShifted`] for a pitch factor (`MIN_RATE..=MAX_RATE`, rounded to 0.001).
     pub fn pitch_shifted(pitch: f64) -> SpeedMode {
-        SpeedMode::PitchShifted((pitch.clamp(crate::MIN_RATE, crate::MAX_RATE) * 1000.0).round() as u16)
+        let pitch = PitchFactor::clamped(pitch);
+        SpeedMode::PitchShifted((pitch.get() * 1000.0).round() as u16)
     }
 }
 
@@ -105,15 +349,16 @@ pub(crate) fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
 #[inline]
 pub(crate) fn read_music(music: &MusicBuffer, raw_music_ms: f64) -> (f32, f32) {
     let rate = music.sample_rate();
-    if raw_music_ms < 0.0 || rate == 0 {
+    let raw_music_ms = MapMs::new(raw_music_ms);
+    if raw_music_ms.get() < 0.0 || rate == 0 {
         return (0.0, 0.0);
     }
-    let pos = raw_music_ms * (f64::from(rate) / 1000.0);
-    let idx = pos.floor() as isize;
+    let pos = raw_music_ms.to_decoded_pos(MusicFramesPerMs::for_rate(rate));
+    let idx = pos.get().floor() as isize;
     if idx as usize >= music.end_frame() {
         return (0.0, 0.0);
     }
-    let frac = (pos - idx as f64) as f32;
+    let frac = (pos.get() - idx as f64) as f32;
 
     // Fast path: the four frames around the position sit in one chunk.
     if idx >= 1
@@ -222,17 +467,17 @@ impl<'a> BlockReader<'a> {
 /// whole frame the run is a plain slice copy (Catmull-Rom at `t == 0` is the frame itself, bit for bit);
 /// everywhere else the per-frame path above runs, falling back at chunk and track boundaries. A
 /// non-positive step (a music rate of 0) is silence, as `read_music` gives.
-pub(crate) fn render_block(music: &MusicBuffer, origin_pos: f64, step: f64, first_index: u64, out: &mut [f32]) {
+fn render_block(music: &MusicBuffer, origin: DecodedFramePos, step: DecodedFrameStep, first_index: u64, out: &mut [f32]) {
     let n = out.len() / 2;
     if n == 0 {
         return;
     }
-    if !step.is_finite() || step <= 0.0 || !origin_pos.is_finite() {
+    if !step.is_finite() || step.is_non_positive() || !origin.is_finite() {
         out.fill(0.0);
         return;
     }
-    let step_fixed = (step * POS_ONE as f64).round() as u64;
-    let origin_fixed = (origin_pos * POS_ONE as f64) as i64;
+    let step_fixed = (step.get() * POS_ONE as f64).round() as u64;
+    let origin_fixed = (origin.get() * POS_ONE as f64) as i64;
     let pos128 = i128::from(origin_fixed) + first_index as i128 * i128::from(step_fixed);
     let mut pos = pos128.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     let mut reader = BlockReader::new(music);
@@ -271,17 +516,17 @@ pub(crate) fn render_block(music: &MusicBuffer, origin_pos: f64, step: f64, firs
 /// position carries f64 rounding noise in its fraction).
 ///
 /// The block reader falls back per frame at the track ends and at chunk boundaries.
-fn read_block_unit_step(music: &MusicBuffer, base_ms: f64, first_index: u64, ms_per_frame: f64, out: &mut [f32]) {
+fn read_block_unit_step(music: &MusicBuffer, base_ms: MapMs, first_index: u64, ms_per_frame: MapMsPerDeviceFrame, out: &mut [f32]) {
     let rate = music.sample_rate();
     if rate == 0 {
         out.fill(0.0);
         return;
     }
-    let per_frame = f64::from(rate) / 1000.0;
+    let per_frame = MusicFramesPerMs::for_rate(rate);
     // One output frame per music frame: the block reader walks the chunk slice in fixed point (a plain
     // copy where the position lands on whole frames), falling back per frame at the track ends. The
     // fractional position is the same for every frame, as the weights version computed it once.
-    render_block(music, base_ms * per_frame, ms_per_frame * per_frame, first_index, out);
+    render_block(music, base_ms.to_decoded_pos(per_frame), ms_per_frame.to_decoded_step(per_frame), first_index, out);
 }
 
 /// Cubic Catmull-Rom resampler (pitch shifts with playback rate).
@@ -310,9 +555,10 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
         first_frame: u64,
         out: &mut [f32],
     ) {
-        let ms_per_device_frame = (1000.0 / f64::from(device_rate)) * rate;
-        if rate == 1.0 && music.sample_rate() == device_rate {
-            read_block_unit_step(music, segment_start_ms, first_frame, ms_per_device_frame, out);
+        let rate = PlaybackRate::new(rate);
+        let ms_per_device_frame = rate.map_ms_per_device_frame(device_rate);
+        if rate.is_exactly_one() && music.sample_rate() == device_rate {
+            read_block_unit_step(music, MapMs::new(segment_start_ms), first_frame, ms_per_device_frame, out);
             return;
         }
         // The general case is the same block walk at a constant step (music frames per output frame):
@@ -322,8 +568,8 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
             out.fill(0.0);
             return;
         }
-        let per_frame = f64::from(music_rate) / 1000.0;
-        render_block(music, segment_start_ms * per_frame, ms_per_device_frame * per_frame, first_frame, out);
+        let per_frame = MusicFramesPerMs::for_rate(music_rate);
+        render_block(music, MapMs::new(segment_start_ms).to_decoded_pos(per_frame), ms_per_device_frame.to_decoded_step(per_frame), first_frame, out);
     }
 
     fn written_raw_ms(
@@ -333,7 +579,8 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
         device_rate: u32,
         rate: f64,
     ) -> f64 {
-        segment_start_ms + (segment_frames as f64 / f64::from(device_rate)) * 1000.0 * rate
+        let rate = PlaybackRate::new(rate);
+        MapMs::new(segment_start_ms).after_scaled_device_frames(segment_frames, device_rate, rate).get()
     }
 }
 
@@ -358,11 +605,11 @@ pub(crate) struct StretchSpeedProcessor {
     device_rate: u32,
     active_stages: u8,
     /// Next output frame's position in stretcher input frames since the stream started.
-    pos_frames: f64,
+    pos_frames: InputFramePos,
     /// Raw music position of input frame 0 of the current stretcher stream.
-    start_raw_ms: f64,
+    start_raw_ms: MapMs,
     /// Music read per input frame, in device frames: 1.0 keeps the pitch of the music, more raises it.
-    pitch: f64,
+    pitch: PitchFactor,
     /// Next input frame (device rate, since `restart`) to hand the stretcher.
     in_next: u64,
     /// Output frames rendered by the stretcher since its last reset.
@@ -374,7 +621,7 @@ pub(crate) struct StretchSpeedProcessor {
     /// Direct mode: the music is read straight, the stretcher is idle.
     direct: bool,
     /// Raw music position of direct frame 0.
-    direct_start_raw_ms: f64,
+    direct_start_raw_ms: MapMs,
     /// Output frames delivered in direct mode.
     direct_frames: u64,
     /// Output frames the stretcher delivered in a row at an exact 1.0 speed.
@@ -390,22 +637,22 @@ impl StretchSpeedProcessor {
             stretcher3: None,
             device_rate,
             active_stages: 1,
-            pos_frames: 0.0,
-            start_raw_ms: 0.0,
-            pitch: 1.0,
+            pos_frames: InputFramePos::ZERO,
+            start_raw_ms: MapMs::new(0.0),
+            pitch: PitchFactor::UNCHANGED,
             in_next: 0,
             out_total: 0,
             direct_enabled: true,
             direct_reentry: true,
             direct: false,
-            direct_start_raw_ms: 0.0,
+            direct_start_raw_ms: MapMs::new(0.0),
             direct_frames: 0,
             exact_run: 0,
         }
     }
 
     /// The pitch factor of the output (see [`SpeedMode::PitchShifted`]); set before the stream starts.
-    pub fn with_pitch(mut self, pitch: f64) -> Self {
+    fn with_pitch(mut self, pitch: PitchFactor) -> Self {
         self.pitch = pitch;
         let stages = max_stages_for_pitch(pitch);
         if stages >= 2 {
@@ -417,7 +664,7 @@ impl StretchSpeedProcessor {
         self
     }
 
-    fn stages_needed(&self, ratio: f64) -> u8 {
+    fn stages_needed(&self, ratio: StretchRatio) -> u8 {
         let max = if self.stretcher3.is_some() {
             3
         } else if self.stretcher2.is_some() {
@@ -425,6 +672,7 @@ impl StretchSpeedProcessor {
         } else {
             1
         };
+        let ratio = ratio.get();
         for n in 1..=max {
             let q = match n {
                 1 => ratio,
@@ -438,7 +686,7 @@ impl StretchSpeedProcessor {
         max
     }
 
-    fn reset_stages(&mut self, start_raw_ms: f64) {
+    fn reset_stages(&mut self, start_raw_ms: MapMs) {
         self.stretcher.reset();
         if let Some(s) = self.stretcher2.as_mut() {
             s.reset();
@@ -449,7 +697,7 @@ impl StretchSpeedProcessor {
         self.start_raw_ms = start_raw_ms;
         self.in_next = 0;
         self.out_total = 0;
-        self.pos_frames = 0.0;
+        self.pos_frames = InputFramePos::ZERO;
     }
 
     /// Frames at an exact 1.0 after which nothing the stretcher held from an earlier speed is left to play.
@@ -459,8 +707,8 @@ impl StretchSpeedProcessor {
 
     /// Whether the stretcher stream can be handed over to direct mode now (speed is exactly 1.0, music at the
     /// device rate). Returns the raw music position of the next output frame.
-    fn direct_entry(&self, device_rate: u32) -> Option<f64> {
-        let ms_per_in = 1000.0 / f64::from(device_rate);
+    fn direct_entry(&self, device_rate: u32) -> Option<MapMs> {
+        let ms_per_in = MapMsPerDeviceFrame::from_device_rate(device_rate);
         if self.out_total == 0 {
             // Fresh stream: the next output frame is input frame 0.
             return Some(self.start_raw_ms);
@@ -471,7 +719,7 @@ impl StretchSpeedProcessor {
         // At a hop edge in steady 1.0, the clock (`straight + 1`) and the audio position (`source_position`) agree.
         let steady = (self.stretcher.straight_position() + 1.0 - src).abs() < 1e-6;
         if self.direct_reentry && self.exact_run >= self.settle_frames() && at_hop_edge && steady {
-            Some(self.start_raw_ms + src * ms_per_in)
+            Some(self.start_raw_ms.after_frames(src, ms_per_in))
         } else {
             None
         }
@@ -480,51 +728,53 @@ impl StretchSpeedProcessor {
     /// Back to the stretcher: a new stream that starts at the music position direct mode reached, so the
     /// sound goes on sample for sample and the clock goes on from the same position.
     fn leave_direct(&mut self, device_rate: u32) {
-        let ms_per_in = 1000.0 / f64::from(device_rate);
+        let ms_per_in = MapMsPerDeviceFrame::from_device_rate(device_rate);
         self.direct = false;
-        self.reset_stages(self.direct_start_raw_ms + self.direct_frames as f64 * ms_per_in);
+        let start = self.direct_start_raw_ms.after_frames(self.direct_frames as f64, ms_per_in);
+        self.reset_stages(start);
         self.active_stages = 1;
         self.exact_run = 0;
     }
 
     /// Runs the stretcher for `out` (whole frames) at the speed `rate`.
-    fn render_stretched(&mut self, music: &MusicBuffer, device_rate: u32, rate: f64, out: &mut [f32]) {
+    fn render_stretched(&mut self, music: &MusicBuffer, device_rate: u32, rate: PlaybackRate, out: &mut [f32]) {
         let pitch = self.pitch;
-        let ratio = rate / pitch;
+        let ratio = pitch.stretch_ratio(rate);
         let stages = self.stages_needed(ratio);
         if stages != self.active_stages {
             let pos = if self.active_stages == 1 {
                 if self.out_total == 0 {
-                    0.0
+                    InputFramePos::ZERO
                 } else {
-                    self.stretcher.straight_position() + ratio
+                    InputFramePos::new(self.stretcher.straight_position() + ratio.get())
                 }
             } else {
                 self.pos_frames
             };
-            let written = self.start_raw_ms + (pos * pitch / f64::from(device_rate)) * 1000.0;
+            let written = self.start_raw_ms.after_input_frames(pos, pitch, device_rate);
             self.reset_stages(written);
             self.active_stages = stages;
         }
-        let ms_per_in = 1000.0 / f64::from(device_rate) * pitch;
+        let ms_per_in = MapMsPerDeviceFrame::from_device_rate(device_rate).scaled_by_pitch(pitch);
         let start = self.start_raw_ms;
         // Always hands over full buffers: silence before the track and past its
         // end is real input too, so the stream never ends and input index stays exact.
         // Each pull is one block walk at a constant step (music frames per input frame), starting from
         // the same `f64` position the per-frame version computed for its first frame.
-        let per_frame = f64::from(music.sample_rate()) / 1000.0;
-        let step = ms_per_in * per_frame;
+        let per_frame = MusicFramesPerMs::for_rate(music.sample_rate());
+        let step = ms_per_in.to_decoded_step(per_frame);
+        let origin = start.to_decoded_pos(per_frame);
         let frames = (out.len() / 2) as u64;
         match stages {
             1 => {
                 let in_next = &mut self.in_next;
                 let mut read = |buf: &mut [f32]| -> usize {
                     let n = buf.len() / 2;
-                    render_block(music, start * per_frame, step, *in_next, buf);
+                    render_block(music, origin, step, *in_next, buf);
                     *in_next += n as u64;
                     n
                 };
-                self.stretcher.set_rate(ratio);
+                self.stretcher.set_rate(ratio.get());
                 self.stretcher.process(&mut read, out);
             }
             2 => {
@@ -533,11 +783,11 @@ impl StretchSpeedProcessor {
                 let in_next = &mut self.in_next;
                 let mut read = |buf: &mut [f32]| -> usize {
                     let n = buf.len() / 2;
-                    render_block(music, start * per_frame, step, *in_next, buf);
+                    render_block(music, origin, step, *in_next, buf);
                     *in_next += n as u64;
                     n
                 };
-                let q = ratio.sqrt();
+                let q = ratio.get().sqrt();
                 s1.set_rate(q);
                 s2.set_rate(q);
                 let mut read1 = |buf: &mut [f32]| -> usize {
@@ -554,11 +804,11 @@ impl StretchSpeedProcessor {
                 let in_next = &mut self.in_next;
                 let mut read = |buf: &mut [f32]| -> usize {
                     let n = buf.len() / 2;
-                    render_block(music, start * per_frame, step, *in_next, buf);
+                    render_block(music, origin, step, *in_next, buf);
                     *in_next += n as u64;
                     n
                 };
-                let q = ratio.powf(1.0 / 3.0);
+                let q = ratio.get().powf(1.0 / 3.0);
                 s1.set_rate(q);
                 s2.set_rate(q);
                 s3.set_rate(q);
@@ -576,13 +826,13 @@ impl StretchSpeedProcessor {
             }
         }
         self.out_total += frames;
-        self.pos_frames += frames as f64 * ratio;
+        self.pos_frames = self.pos_frames.after_output_frames(frames, ratio);
     }
 }
 
 impl SpeedProcessor for StretchSpeedProcessor {
     fn restart(&mut self, start_raw_ms: f64) {
-        self.reset_stages(start_raw_ms);
+        self.reset_stages(MapMs::new(start_raw_ms));
         self.direct = false;
         self.direct_frames = 0;
         self.exact_run = 0;
@@ -602,20 +852,21 @@ impl SpeedProcessor for StretchSpeedProcessor {
         _first_frame: u64,
         out: &mut [f32],
     ) {
-        let exact = (rate - 1.0).abs() < 1e-9 && self.pitch == 1.0;
+        let rate = PlaybackRate::new(rate);
+        let exact = rate.is_near_one() && self.pitch.is_unchanged();
         let direct_ok = self.direct_enabled && exact && music.sample_rate() == device_rate;
         if direct_ok && !self.direct
             && let Some(raw_ms) = self.direct_entry(device_rate)
         {
             self.direct = true;
-                self.direct_start_raw_ms = raw_ms;
+            self.direct_start_raw_ms = raw_ms;
             self.direct_frames = 0;
         }
         if self.direct && !direct_ok {
             self.leave_direct(device_rate);
         }
         if self.direct {
-            let ms_per_in = 1000.0 / f64::from(device_rate);
+            let ms_per_in = MapMsPerDeviceFrame::from_device_rate(device_rate);
             read_block_unit_step(music, self.direct_start_raw_ms, self.direct_frames, ms_per_in, out);
             self.direct_frames += (out.len() / 2) as u64;
             return;
@@ -635,19 +886,20 @@ impl SpeedProcessor for StretchSpeedProcessor {
         device_rate: u32,
         rate: f64,
     ) -> f64 {
+        let rate = PlaybackRate::new(rate);
         if self.direct {
-            return self.direct_start_raw_ms + (self.direct_frames as f64 / f64::from(device_rate)) * 1000.0;
+            return self.direct_start_raw_ms.after_device_frames(self.direct_frames, device_rate).get();
         }
         let pos = if self.active_stages == 1 {
             if self.out_total == 0 {
-                0.0
+                InputFramePos::ZERO
             } else {
-                self.stretcher.straight_position() + rate / self.pitch
+                InputFramePos::new(self.stretcher.straight_position() + self.pitch.stretch_ratio(rate).get())
             }
         } else {
             self.pos_frames
         };
-        self.start_raw_ms + (pos * self.pitch / f64::from(device_rate)) * 1000.0
+        self.start_raw_ms.after_input_frames(pos, self.pitch, device_rate).get()
     }
 }
 
@@ -656,7 +908,7 @@ pub(crate) fn make_speed_processor(mode: SpeedMode, device_rate: u32) -> Box<dyn
     match mode {
         SpeedMode::Resample => Box::new(ResamplingSpeedProcessor::new()),
         SpeedMode::PreservePitch => Box::new(StretchSpeedProcessor::new(device_rate)),
-        SpeedMode::PitchShifted(permille) => Box::new(StretchSpeedProcessor::new(device_rate).with_pitch(f64::from(permille) / 1000.0)),
+        SpeedMode::PitchShifted(permille) => Box::new(StretchSpeedProcessor::new(device_rate).with_pitch(PitchFactor::new(f64::from(permille) / 1000.0))),
     }
 }
 
@@ -865,7 +1117,7 @@ mod tests {
             data.push(v);
         }
         let m = music(DEV, 10, &data);
-        let mut p = StretchSpeedProcessor::new(DEV).with_pitch(0.5);
+        let mut p = StretchSpeedProcessor::new(DEV).with_pitch(PitchFactor::new(0.5));
         p.restart(0.0);
         let mut out = vec![0.0f32; 480 * 2];
         let mut heard = Vec::new();
@@ -901,7 +1153,7 @@ mod tests {
             data.push(v);
         }
         let m = music(DEV, 10, &data);
-        let mut p = StretchSpeedProcessor::new(DEV).with_pitch(0.5);
+        let mut p = StretchSpeedProcessor::new(DEV).with_pitch(PitchFactor::new(0.5));
         p.restart(0.0);
         let mut out = vec![0.0f32; 480 * 2];
         let mut heard = Vec::new();
@@ -925,5 +1177,49 @@ mod tests {
         let clock = p.written_raw_ms(0.0, 0, DEV, 2.0);
         let expect = 200.0 * 2.0 * 480.0 / f64::from(DEV) * 1000.0;
         assert!((clock - expect).abs() < 0.01, "clock {clock} ms after 200 blocks at rate 2, expected {expect} ms");
+    }
+
+    #[test]
+    fn typed_boundaries_preserve_f64_arithmetic() {
+        for &device_rate in &[44_100u32, 48_000, 96_000] {
+            for &rate in &[crate::MIN_RATE, 0.75, 1.0, 1.25, crate::MAX_RATE] {
+                let typed = PlaybackRate::new(rate);
+                assert_eq!(typed.get().to_bits(), rate.to_bits());
+                assert_eq!(
+                    typed.map_ms_per_device_frame(device_rate).get().to_bits(),
+                    ((1000.0 / f64::from(device_rate)) * rate).to_bits()
+                );
+                assert_eq!(
+                    MapMs::new(1234.5678).after_scaled_device_frames(480, device_rate, typed).get().to_bits(),
+                    (1234.5678 + (480.0 / f64::from(device_rate)) * 1000.0 * rate).to_bits()
+                );
+                assert_eq!(
+                    MapMs::new(-50.25).after_device_frames(17, device_rate).get().to_bits(),
+                    (-50.25 + (17.0 / f64::from(device_rate)) * 1000.0).to_bits()
+                );
+                assert_eq!(
+                    MapMs::new(10.0).after_frames(13.5, MapMsPerDeviceFrame::from_device_rate(device_rate)).get().to_bits(),
+                    (10.0 + 13.5 * (1000.0 / f64::from(device_rate))).to_bits()
+                );
+            }
+        }
+        for &music_rate in &[44_100u32, 48_000] {
+            let per_frame = MusicFramesPerMs::for_rate(music_rate);
+            let ms = MapMs::new(987.654321);
+            assert_eq!(
+                ms.to_decoded_pos(per_frame).get().to_bits(),
+                (987.654321 * (f64::from(music_rate) / 1000.0)).to_bits()
+            );
+        }
+        let pitch = PitchFactor::new(0.5);
+        assert_eq!(
+            pitch.stretch_ratio(PlaybackRate::new(2.0)).get().to_bits(),
+            (2.0f64 / 0.5).to_bits()
+        );
+        assert_eq!(PitchFactor::clamped(99.0).get(), crate::MAX_RATE);
+        assert_eq!(
+            MapMs::new(250.0).after_input_frames(InputFramePos::new(120.0), pitch, DEV).get().to_bits(),
+            (250.0 + (120.0 * 0.5 / f64::from(DEV)) * 1000.0).to_bits()
+        );
     }
 }

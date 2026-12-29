@@ -151,9 +151,8 @@ pub(super) fn test_app_with_mods(osu_text: &[u8], mods: Mods) -> (App, Box<dyn s
         input: InputFrame::default(),
         rate: 1.0,
         pause: PauseState {
-            paused: false,
+            flow: PauseFlow::Playing,
             last_at: None,
-            focus_pending: false,
         },
         lead_in,
         start: now,
@@ -182,7 +181,6 @@ pub(super) fn test_app_with_mods(osu_text: &[u8], mods: Mods) -> (App, Box<dyn s
         },
         fail_started: None,
         resume: ResumeState {
-            waiting: false,
             cursor: None,
             left_down_balance: 0,
             left_down_at: None,
@@ -211,7 +209,7 @@ fn test_app() -> (App, Box<dyn std::any::Any>) {
 #[test]
 fn refused_transport_keeps_the_attempt_and_speed_in_sync() {
     let (mut app, _dev) = test_app();
-    app.pause.paused = false;
+    app.pause.flow = PauseFlow::Playing;
     app.audio.play();
     // No callbacks run on this fake device. Fill the queue, then try each player action.
     fill_audio_queue(&app);
@@ -220,7 +218,7 @@ fn refused_transport_keeps_the_attempt_and_speed_in_sync() {
     app.toggle_pause();
     app.seek_to(2000.0);
     app.restart(true);
-    assert!(app.audio.is_playing() && !app.pause.paused);
+    assert!(app.audio.is_playing() && !app.pause.flow.paused());
     assert_eq!((app.rate, app.score.scorable, app.stats.d.restarts, app.stats.expect_jump), before);
     assert!(app.notice.is_some());
 }
@@ -255,7 +253,7 @@ fn pause_uses_exactly_one_pointer_even_during_a_screenshot() {
     assert!(!crate::screenshot::cursor_visible() && !app.want_cursor());
     assert!(crate::screenshot::take_wanted().is_some());
     assert!(crate::screenshot::cursor_visible() && !app.want_cursor());
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
     assert!(!app.draws_menu_cursor() && !app.want_cursor(), "the local resume cursor takes over");
 }
 
@@ -281,10 +279,10 @@ fn blocker_2_quick_continue_click_with_raw_input_does_not_leave_phantom_mouse_ho
     // Now open resume overlay at target and click it once: first click must confirm.
     let target = [640.0, 360.0];
     let held = [app.input.z, app.input.x, app.feed.mouse_buttons && app.input.mouse_left, app.feed.mouse_buttons && app.input.mouse_right];
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
     app.overlays.menus.as_mut().unwrap().show_resume(target, target, 1.0, held);
     app.feed_events(&[TimedInput { time_ms: 110.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume.waiting, "first click on resume target must not be dropped");
+    assert!(!app.pause.flow.waiting(), "first click on resume target must not be dropped");
 }
 
 #[test]
@@ -295,7 +293,7 @@ fn blocker_3_cancelling_resume_keeps_gameplay_cursor_at_pause_pos() {
     app.input.cursor = pos_a;
     app.input.mouse_seen = true;
     app.open_pause();
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // Move pointer to B while resume overlay is up.
     app.feed_events(&[TimedInput { time_ms: 100.0, kind: InputKind::Move { cursor: pos_b }, stamp_qpc: 0 }]);
@@ -315,17 +313,17 @@ fn blocker_4_focus_loss_releases_held_keys_in_resume_overlay() {
     let off_target = [40.0_f32, 40.0];
     menus.show_resume(target, off_target, 1.0, [false; 4]);
     app.overlays.menus = Some(menus);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // Hold Z off-target while target is up, then alt-tab (Focused(false)), release Z elsewhere, return, move onto target, tap Z.
     app.feed_events(&[TimedInput { time_ms: 10.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
-    assert!(app.resume.waiting, "off-target Z hold must leave resume overlay open");
+    assert!(app.pause.flow.waiting(), "off-target Z hold must leave resume overlay open");
     app.window_event(WindowEvent::Focused(false));
     // lazer: Player.Pause while IsResuming cancels the resume and shows the PauseOverlay again
-    assert!(!app.resume.waiting, "focus loss during resume must cancel it");
-    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "focus loss during resume must bring the pause menu back");
+    assert!(!app.pause.flow.waiting(), "focus loss during resume must cancel it");
+    assert!(app.pause.flow.paused() && app.screen == PlayPhase::Pause, "focus loss during resume must bring the pause menu back");
     assert!(!app.input.z, "Z held before alt-tab must count as released");
 }
 
@@ -336,15 +334,15 @@ fn opening_settings_over_the_resume_target_brings_the_pause_menu_back() {
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_resume([640.0, 360.0], [640.0, 360.0], 1.0, [false; 4]);
     app.overlays.menus = Some(menus);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
     app.pause_for_options();
-    assert!(!app.resume.waiting, "a click on the settings panel must not reach the resume target");
-    assert!(app.pause.paused && app.screen == PlayPhase::Pause);
+    assert!(!app.pause.flow.waiting(), "a click on the settings panel must not reach the resume target");
+    assert!(app.pause.flow.paused() && app.screen == PlayPhase::Pause);
     // a press on the target position now does not resume
     app.feed_events(&[TimedInput { time_ms: 10.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
-    assert!(app.pause.paused, "the play stays paused under the settings panel");
+    assert!(app.pause.flow.paused(), "the play stays paused under the settings panel");
 }
 
 fn update_test_hud(app: &mut App, hud: &mut crate::lazer_hud::LazerHud) {
@@ -374,7 +372,7 @@ fn attach_skip_hud(app: &mut App, assets: &std::path::Path) -> [f32; 2] {
 #[test]
 fn consistency_keeps_a_complete_attempt_when_only_the_intro_was_skipped() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
-    app.pause.paused = false;
+    app.pause.flow = PauseFlow::Playing;
     app.checks.valid = true;
     app.stats.expect_jump = false;
     app.skip_intro();
@@ -396,9 +394,9 @@ fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
         menus.show_resume(skip_pos, skip_pos, 1.0, [false; 4]);
         app.overlays.menus = Some(menus);
         app.pointer = skip_pos;
-        app.pause.paused = true;
+        app.pause.flow = PauseFlow::Paused;
         app.screen = PlayPhase::Pause;
-        app.resume.waiting = true;
+        app.pause.flow = PauseFlow::Resuming;
 
         if raw_active {
             app.feed_events(&[TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
@@ -406,7 +404,7 @@ fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
         } else {
             app.handle_winit_mouse_input(MouseButton::Left, true, false);
         }
-        assert!(!app.resume.waiting, "click on target must confirm resume (raw={raw_active})");
+        assert!(!app.pause.flow.waiting(), "click on target must confirm resume (raw={raw_active})");
         assert_eq!(app.screen, PlayPhase::Play);
         assert!(
             app.map_time() < 1000.0,
@@ -433,14 +431,14 @@ fn review_blocker_1_confirm_with_x_moves_gameplay_cursor_to_b_without_extra_move
     app.open_pause();
     menus.show_resume(target_screen, off_screen, 1.0, [false; 4]);
     app.overlays.menus = Some(menus);
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // Move to B on the target while resume overlay is open, then confirm with X.
     app.feed_events(&[TimedInput { time_ms: 910.0, kind: InputKind::Move { cursor: pos_b }, stamp_qpc: 0 }]);
     assert_eq!(app.input.cursor, pos_a, "gameplay cursor must remain at A while overlay is open");
     app.overlays.menus.as_mut().unwrap().resume_move(target_screen);
     app.feed_events(&[TimedInput { time_ms: 920.0, kind: InputKind::Button { button: Button::X, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume.waiting, "X on target must confirm resume");
+    assert!(!app.pause.flow.waiting(), "X on target must confirm resume");
     assert_eq!(app.input.cursor, pos_b, "confirming resume must sync gameplay cursor to B");
 
     // Hit the circle at B with Z at t=1000 without any extra move.
@@ -458,7 +456,7 @@ fn open_pause_and_find_retry(app: &mut App) -> [f32; 2] {
     std::thread::sleep(std::time::Duration::from_millis(5));
     let _ = menus.frame(&app.audio);
     app.overlays.menus = Some(menus);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
     retry_pos
 }
@@ -493,9 +491,9 @@ fn review_blocker_3_out_of_step_raw_and_winit_clicks_do_not_press_skip() {
     menus.show_resume(skip_pos, off_pos, 1.0, [false; 4]);
     app.overlays.menus = Some(menus);
     app.pointer = off_pos;
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // 1. Click off target: winit sees the down first.
     app.handle_winit_mouse_input(MouseButton::Left, true, true);
@@ -504,12 +502,12 @@ fn review_blocker_3_out_of_step_raw_and_winit_clicks_do_not_press_skip() {
         TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
         TimedInput { time_ms: 1.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
     ]);
-    assert!(app.resume.waiting, "off-target click must leave resume overlay open");
+    assert!(app.pause.flow.waiting(), "off-target click must leave resume overlay open");
 
     app.pointer = skip_pos;
     app.overlays.menus.as_mut().unwrap().resume_move(skip_pos);
     app.feed_events(&[TimedInput { time_ms: 2.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume.waiting, "second on-target click must confirm resume");
+    assert!(!app.pause.flow.waiting(), "second on-target click must confirm resume");
     assert_eq!(app.screen, PlayPhase::Play);
 
     // 3. Winit now handles the first release and the second (confirming) press.
@@ -533,16 +531,16 @@ fn review_blocker_4_confirming_key_held_through_move_does_not_light_hud_key_coun
     let target = [640.0_f32, 360.0];
     menus.show_resume(target, target, 1.0, [false; 4]);
     app.overlays.menus = Some(menus);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // Confirm with Z and keep holding Z while moving the mouse during active gameplay.
     app.feed_events(&[
         TimedInput { time_ms: 1100.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 },
         TimedInput { time_ms: 1110.0, kind: InputKind::Move { cursor: [300.0, 200.0] }, stamp_qpc: 0 },
     ]);
-    assert!(!app.resume.waiting, "Z on target must confirm resume");
+    assert!(!app.pause.flow.waiting(), "Z on target must confirm resume");
     assert_eq!(app.key_overlay.scale(0, 1120.0), 1.0, "confirming Z held through move must not light HUD key counter");
     assert_eq!(app.key_overlay.count_alpha(0, 1120.0), 0.0, "confirming Z held through move must not count in HUD key counter");
 }
@@ -587,11 +585,11 @@ fn finding_1_hud_key_counter_syncs_released_key_on_resume() {
     // 3. Resume target appears; confirm with X while pointer is still.
     let target = [640.0_f32, 360.0];
     let held = [app.input.z, app.input.x, app.feed.mouse_buttons && app.input.mouse_left, app.feed.mouse_buttons && app.input.mouse_right];
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
     app.overlays.menus.as_mut().unwrap().show_resume(target, target, 1.0, held);
     app.feed_events(&[TimedInput { time_ms: 100.0, kind: InputKind::Button { button: Button::X, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume.waiting, "X on target must confirm resume");
-    assert!(!app.pause.paused);
+    assert!(!app.pause.flow.waiting(), "X on target must confirm resume");
+    assert!(!app.pause.flow.paused());
 
     // HUD must reflect that Z was released while paused.
     assert!(!app.key_overlay.down[0], "HUD key counter must release Z on resume");
@@ -651,13 +649,13 @@ fn check_delayed_resume_click(reopen: impl FnOnce(&mut App)) {
     let _ = menus.frame(&app.audio);
     app.overlays.menus = Some(menus);
     app.pointer = retry_pos;
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // 1. Raw down confirms resume over Retry's position.
     app.feed_events(&[TimedInput { time_ms: 100.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume.waiting);
+    assert!(!app.pause.flow.waiting());
     assert_eq!(app.screen, PlayPhase::Play);
 
     // Reopen pause before the window delivers its copy of the confirming click.
@@ -691,22 +689,22 @@ fn finding_4_title_bar_click_does_not_swallow_next_skip_click() {
     menus.show_resume(target, [640.0, -15.0], 1.0, [false; 4]);
     app.overlays.menus = Some(menus);
     app.pointer = [640.0, -15.0];
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // 1. Title-bar click while resume target is up: raw sees down/up, winit sends nothing.
     app.feed_events(&[
         TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
         TimedInput { time_ms: 1.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
     ]);
-    assert!(app.resume.waiting, "title-bar click must not confirm resume");
+    assert!(app.pause.flow.waiting(), "title-bar click must not confirm resume");
 
     // 2. Move onto target and confirm with X.
     app.pointer = target;
     app.overlays.menus.as_mut().unwrap().resume_move(target);
     app.feed_events(&[TimedInput { time_ms: 2.0, kind: InputKind::Button { button: Button::X, down: true }, stamp_qpc: 0 }]);
-    assert!(!app.resume.waiting);
+    assert!(!app.pause.flow.waiting());
     assert_eq!(app.screen, PlayPhase::Play);
 
     // 3. Click Skip via winit: must NOT be swallowed by the earlier title-bar raw down.
@@ -727,10 +725,10 @@ fn a_hit_key_rebound_while_held_leaves_nothing_stuck_on_resume() {
     app.input.z = true;
     app.input.x = true;
     app.feed.feeder.pause(&app.input);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.release_hit_buttons();
     assert!(!app.input.z && !app.input.x, "both buttons are released");
-    app.pause.paused = false;
+    app.pause.flow = PauseFlow::Playing;
     let synced = app.feed.feeder.resume_from_pause(app.judge.as_mut(), &app.input);
     assert!(!synced.z && !synced.x, "nothing is held on resume");
     // a later press of the new key is a plain press
@@ -809,7 +807,7 @@ fn focus_loss_during_a_break_does_not_pause() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     assert!(app.pf.is_break_time(app.map_time()), "the test moment must be a break (map_time={})", app.map_time());
     app.window_event(WindowEvent::Focused(false));
-    assert!(!app.pause.paused, "focus loss during a break must not pause");
+    assert!(!app.pause.flow.paused(), "focus loss during a break must not pause");
     assert_eq!(app.screen, PlayPhase::Play);
 }
 
@@ -818,7 +816,7 @@ fn focus_loss_on_the_results_screen_does_not_pause() {
     let (mut app, _dev) = test_app();
     app.screen = PlayPhase::Results;
     app.window_event(WindowEvent::Focused(false));
-    assert!(!app.pause.paused);
+    assert!(!app.pause.flow.paused());
 }
 
 #[test]
@@ -827,7 +825,7 @@ fn only_timed_muted_autoplay_ignores_focus_pause() {
         let (mut app, _dev) = test_app();
         (app.args.auto, app.args.mute, app.args.exit_after) = (auto, mute, limit);
         app.window_event(WindowEvent::Focused(false));
-        assert_eq!(app.pause.paused || app.pause.focus_pending, !(auto && mute && limit.is_some()));
+        assert_eq!(app.pause.flow.paused() || app.pause.flow.focus_pending(), !(auto && mute && limit.is_some()));
     }
 }
 
@@ -848,15 +846,15 @@ fn a_pause_inside_the_cooldown_is_ignored_and_a_later_one_works() {
             app.overlays.menus = Some(crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None));
         }
         app.open_pause();
-        assert!(app.pause.paused, "menus={with_menus}");
+        assert!(app.pause.flow.paused(), "menus={with_menus}");
         app.close_menu();
-        assert!(!app.pause.paused && app.screen == PlayPhase::Play, "resumed at once (menus={with_menus})");
+        assert!(!app.pause.flow.paused() && app.screen == PlayPhase::Play, "resumed at once (menus={with_menus})");
         app.key(KeyCode::Escape, true, false);
-        assert!(!app.pause.paused, "a pause <1 s of gameplay after the last pause must be ignored (menus={with_menus})");
+        assert!(!app.pause.flow.paused(), "a pause <1 s of gameplay after the last pause must be ignored (menus={with_menus})");
         assert_eq!(app.screen, PlayPhase::Play, "menus={with_menus}");
         app.seek_to(10_000.0);
         app.key(KeyCode::Escape, true, false);
-        assert!(app.pause.paused, "a pause after the cooldown must work (menus={with_menus})");
+        assert!(app.pause.flow.paused(), "a pause after the cooldown must work (menus={with_menus})");
     }
 }
 
@@ -866,11 +864,11 @@ fn a_pause_inside_the_cooldown_is_ignored_and_a_later_one_works() {
 fn held_escape_repeats_do_not_close_the_stable_pause_menu() {
     let (mut app, _dev) = test_app();
     app.open_pause();
-    assert!(app.pause.paused && app.screen == PlayPhase::Pause);
+    assert!(app.pause.flow.paused() && app.screen == PlayPhase::Pause);
     app.key(KeyCode::Escape, true, true);
-    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "a repeat of the held Escape must be ignored");
+    assert!(app.pause.flow.paused() && app.screen == PlayPhase::Pause, "a repeat of the held Escape must be ignored");
     app.key(KeyCode::Escape, true, false);
-    assert!(!app.pause.paused && app.screen == PlayPhase::Play, "a fresh press still continues");
+    assert!(!app.pause.flow.paused() && app.screen == PlayPhase::Play, "a fresh press still continues");
 }
 
 /// Item 3 (deferred): a focus-loss pause refused during a break is rescheduled, not dropped, and
@@ -881,23 +879,23 @@ fn held_escape_repeats_do_not_close_the_stable_pause_menu() {
 fn a_focus_loss_pause_during_a_break_is_deferred_until_the_break_ends() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.window_event(WindowEvent::Focused(false));
-    assert!(!app.pause.paused && app.pause.focus_pending, "the pause waits out the break");
+    assert!(!app.pause.flow.paused() && app.pause.flow.focus_pending(), "the pause waits out the break");
     app.tick_focus_pause();
-    assert!(!app.pause.paused, "still in the break: no pause yet");
+    assert!(!app.pause.flow.paused(), "still in the break: no pause yet");
     app.seek_to(9_000.0);
     assert!(!app.in_break(), "9000 ms is gameplay for this map");
     app.tick_focus_pause();
-    assert!(app.pause.paused, "the deferred focus-loss pause happens once the break is over");
-    assert!(!app.pause.focus_pending);
+    assert!(app.pause.flow.paused(), "the deferred focus-loss pause happens once the break is over");
+    assert!(!app.pause.flow.focus_pending());
 
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.window_event(WindowEvent::Focused(false));
-    assert!(app.pause.focus_pending);
+    assert!(app.pause.flow.focus_pending());
     app.window_event(WindowEvent::Focused(true));
-    assert!(!app.pause.focus_pending, "regaining focus cancels the deferred pause");
+    assert!(!app.pause.flow.focus_pending(), "regaining focus cancels the deferred pause");
     app.seek_to(9_000.0);
     app.tick_focus_pause();
-    assert!(!app.pause.paused);
+    assert!(!app.pause.flow.paused());
 }
 
 /// Item 5: Continue without the resume cursor (no orange cursor was shown) syncs the gameplay
@@ -916,7 +914,7 @@ fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
     assert_eq!(app.input.cursor, [100.0, 120.0]);
     let expected = app.renderer.as_ref().unwrap().screen_to_playfield(pointer_b);
     app.key(KeyCode::Escape, true, false);
-    assert!(!app.pause.paused && app.screen == PlayPhase::Play);
+    assert!(!app.pause.flow.paused() && app.screen == PlayPhase::Play);
     assert_eq!(app.input.cursor, expected, "Continue must sync the gameplay cursor to the real pointer");
 }
 
@@ -1197,9 +1195,9 @@ fn a_click_through_the_notifications_panel_does_not_resume() {
     menus.show_resume(target, target, 1.0, [false; 4]);
     app.overlays.menus = Some(menus);
     app.pointer = target;
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
 
     // Open the Notifications panel (Ctrl+N) and let its slide finish.
     assert!(crate::updater::panel_input(crate::updater::PanelEvent::Toggle));
@@ -1210,14 +1208,14 @@ fn a_click_through_the_notifications_panel_does_not_resume() {
     }
     let panel_shown = crate::updater::panel_visible();
     app.feed_events(&[TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
-    let resumed_through_panel = !app.resume.waiting;
+    let resumed_through_panel = !app.pause.flow.waiting();
     // Close the panel and click the target again: now it resumes.
     crate::updater::panel_input(crate::updater::PanelEvent::Toggle);
     app.feed_events(&[
         TimedInput { time_ms: 1.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
         TimedInput { time_ms: 2.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
     ]);
-    let resumed_after_close = !app.resume.waiting;
+    let resumed_after_close = !app.pause.flow.waiting();
     assert!(panel_shown, "the panel must be shown for this test");
     assert!(!resumed_through_panel, "a click taken by the Notifications panel must not resume");
     assert!(resumed_after_close, "the same click resumes once the panel is closed");
@@ -1634,7 +1632,7 @@ fn practice_bookmarks_skip_unplayable_points_and_allow_one_second_to_go_back_aga
     app.seek_to(6250.0);
     app.key(KeyCode::ArrowLeft, true, false);
     assert!((app.map_time() - 1000.0).abs() < 20.0, "1250 map ms is less than a second at 1.5x");
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.seek_to(6250.0);
     app.key(KeyCode::ArrowLeft, true, false);
     assert!((app.map_time() - 5000.0).abs() < 20.0, "no lenience when paused");
@@ -1690,7 +1688,7 @@ fn an_import_line_in_a_direct_play_waits_out_gameplay_then_shows() {
     assert_eq!(app.pending_import_notices, ["Imported 1 beatmap set"], "kept back during gameplay");
     assert!(app.notice.is_none(), "nothing shows mid-play");
 
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.flush_import_notices();
     assert!(app.pending_import_notices.is_empty(), "shown on the pause");
     assert_eq!(app.notice.as_ref().map(|(t, _)| t.as_ref()), Some("Imported 1 beatmap set"));
@@ -1708,16 +1706,16 @@ fn autopilot_continue_shows_the_delayed_countdown_and_a_click_does_not_skip_it()
     app.overlays.menus = Some(menus);
     app.mods.assist.autopilot = true;
     app.from_menu = true;
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
 
     // at map time 0 this map is in its opening break, where lazer resumes at once; play from inside the objects
     app.seek_to(10_000.0);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
     app.begin_resume();
-    assert!(app.resume.waiting, "the countdown waits like the resume overlay does");
-    assert!(app.pause.paused, "the gameplay clock must not restart when the countdown starts");
+    assert!(app.pause.flow.waiting(), "the countdown waits like the resume overlay does");
+    assert!(app.pause.flow.paused(), "the gameplay clock must not restart when the countdown starts");
     assert!(app.overlays.menus.as_ref().unwrap().delayed_resume_visible(), "Continue shows the delayed countdown");
 
     // a click at the centre confirms nothing (the countdown is not skipped)
@@ -1727,12 +1725,12 @@ fn autopilot_continue_shows_the_delayed_countdown_and_a_click_does_not_skip_it()
         TimedInput { time_ms: 101.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
     ]);
     app.tick_lazer_overlays();
-    assert!(app.resume.waiting && app.pause.paused, "a click during the countdown must not resume");
+    assert!(app.pause.flow.waiting() && app.pause.flow.paused(), "a click during the countdown must not resume");
 
     // Escape cancels the countdown back to the pause menu
     app.key(KeyCode::Escape, true, false);
-    assert!(!app.resume.waiting, "Escape cancels the countdown");
-    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "Escape brings the pause menu back");
+    assert!(!app.pause.flow.waiting(), "Escape cancels the countdown");
+    assert!(app.pause.flow.paused() && app.screen == PlayPhase::Pause, "Escape brings the pause menu back");
     assert!(!app.overlays.menus.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
 }
 
@@ -1756,20 +1754,20 @@ fn escape_during_the_countdown_begins_a_hold_when_holding_to_pause_is_on() {
     app.mods.assist.autopilot = true;
     app.from_menu = true;
     app.seek_to(10_000.0);
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     app.screen = PlayPhase::Pause;
     app.begin_resume();
-    assert!(app.resume.waiting, "the countdown is up");
+    assert!(app.pause.flow.waiting(), "the countdown is up");
 
     app.key(KeyCode::Escape, true, false);
-    assert!(app.resume.waiting, "the press only begins the hold: the countdown is not cancelled at once");
+    assert!(app.pause.flow.waiting(), "the press only begins the hold: the countdown is not cancelled at once");
     app.key(KeyCode::Escape, false, false);
-    assert!(app.resume.waiting, "releasing the key aborts the hold: the countdown is still up");
+    assert!(app.pause.flow.waiting(), "releasing the key aborts the hold: the countdown is still up");
 
     app.key(KeyCode::Escape, true, false);
     app.tick_lazer_overlays();
-    assert!(!app.resume.waiting, "holding Escape to the delay cancels the countdown");
-    assert!(app.pause.paused && app.screen == PlayPhase::Pause, "the pause menu is back");
+    assert!(!app.pause.flow.waiting(), "holding Escape to the delay cancels the countdown");
+    assert!(app.pause.flow.paused() && app.screen == PlayPhase::Pause, "the pause menu is back");
     assert!(!app.overlays.menus.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
     crate::settings::update_live(|s| {
         s.require_hold = false;
@@ -1915,16 +1913,16 @@ fn stable_continue_waits_for_a_fresh_press_at_the_paused_cursor() {
     app.open_pause();
     app.pointer = [1120.0, 310.0];
     app.menu_click();
-    assert!(app.pause.paused && app.resume.waiting);
+    assert!(app.pause.flow.paused() && app.pause.flow.waiting());
     let event = |kind| TimedInput { time_ms: 9500.0, kind, stamp_qpc: 0 };
     let press = |down| event(InputKind::Button { button: Button::MouseLeft, down });
     app.feed_events(&[event(InputKind::Move { cursor: away }), press(true)]);
-    assert!(app.pause.paused && app.resume.waiting);
+    assert!(app.pause.flow.paused() && app.pause.flow.waiting());
     assert_eq!(app.input.cursor, target);
     app.feed_events(&[event(InputKind::Move { cursor: target }), press(true)]);
-    assert!(app.pause.paused && app.resume.waiting, "holding a button while moving in cannot resume");
+    assert!(app.pause.flow.paused() && app.pause.flow.waiting(), "holding a button while moving in cannot resume");
     app.feed_events(&[press(false), press(true)]);
-    assert!(!app.pause.paused && !app.resume.waiting && app.screen == PlayPhase::Play);
+    assert!(!app.pause.flow.paused() && !app.pause.flow.waiting() && app.screen == PlayPhase::Play);
     crate::settings::update_live(|s| s.presentation = old);
 }
 
@@ -2137,7 +2135,7 @@ fn f6_starts_live_input_without_the_replays_buttons_or_pause_cooldown() {
         app.feed.feeder.frame(app.judge.as_mut(), &app.input, f64::from(ms));
     }
     app.feed_events(&[TimedInput { time_ms: 10_000.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
-    assert_eq!(app.judge.snapshot().unwrap().great, 1, "the first tap of the same key must count, got {:?}, input {:?}, paused {}", app.judge.result(0), app.input, app.pause.paused);
+    assert_eq!(app.judge.snapshot().unwrap().great, 1, "the first tap of the same key must count, got {:?}, input {:?}, paused {}", app.judge.result(0), app.input, app.pause.flow.paused());
     assert_eq!(app.judge.section_stats().judged, 1);
 }
 
@@ -2363,7 +2361,7 @@ fn clicking_the_last_miss_in_stable_results_starts_an_unscored_live_loop() {
     app.pointer = [708., 682.];
     app.menu_click();
     assert_eq!(app.section.range(), Some((10000., 10001.)));
-    assert!(app.screen == PlayPhase::Play && !app.pause.paused && !app.score.scorable && app.watch.replay.is_none());
+    assert!(app.screen == PlayPhase::Play && !app.pause.flow.paused() && !app.score.scorable && app.watch.replay.is_none());
     assert!(app.judge.result(0).is_none());
 }
 
@@ -2380,7 +2378,7 @@ fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
     for y in [323., 369., 415.] {
         app.pointer = [276., y];
         assert!(app.click_adjustment((1280, 720)));
-        assert!(app.pause.paused && app.screen == PlayPhase::Pause);
+        assert!(app.pause.flow.paused() && app.screen == PlayPhase::Pause);
     }
     assert_eq!(app.rate, 1.05);
     assert!((app.pf.map.difficulty.ar - ar - 0.1).abs() < 0.001);
@@ -2394,7 +2392,7 @@ fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
     assert!(!app.click_adjustment((1280, 720)));
     app.key(KeyCode::ArrowDown, true, false);
     assert!((app.pf.map.difficulty.ar - ar - 0.1).abs() < 0.001);
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
     assert!(app.pause_controls().is_none());
 }
 

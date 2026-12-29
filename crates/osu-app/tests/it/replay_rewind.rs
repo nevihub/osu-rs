@@ -368,3 +368,202 @@ fn seek_practice_still_resets_and_skips_objects_before_the_jump() {
     assert_eq!(play.judge().now(), REPEAT_AT);
     assert!(play.judge().object_result(0).is_none());
 }
+
+/// SplitMix64 with fixed seeds: the generated cases below are reproducible from the seed printed
+/// in each failure.
+#[derive(Clone)]
+struct RewindRng(u64);
+
+impl RewindRng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// A self-contained generated map: a circle, a one- or two-span slider, a middle circle or short
+/// slider, and a spinner last. The second and fourth objects are always the first slider and the
+/// spinner, so generated rewind targets land inside them.
+fn generated_map_and_frames(seed: u64) -> (Arc<PlayableBeatmap>, Vec<osu_judge::ReplayFrame>) {
+    let mut rng = RewindRng::new(seed ^ 0x0BEE_F000_0000_0001);
+    let mut text = String::from("osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n");
+    let (x, y) = (80 + rng.below(240), 70 + rng.below(240));
+    text.push_str(&format!("{x},{y},1000,1,0\n"));
+    let (sx, sy) = (80 + rng.below(140), 70 + rng.below(240));
+    let len = if rng.chance(50) { 140 } else { 180 };
+    let spans = if rng.chance(50) { 1 } else { 2 };
+    text.push_str(&format!("{sx},{sy},2500,2,0,L|{}:{sy},{spans},{len}\n", sx + len));
+    let (mx, my) = (80 + rng.below(240), 70 + rng.below(240));
+    if rng.chance(50) {
+        text.push_str(&format!("{mx},{my},4500,1,0\n"));
+    } else {
+        let slx = 80 + rng.below(260);
+        text.push_str(&format!("{slx},{my},4500,2,0,L|{}:{my},1,140\n", slx + 140));
+    }
+    let dur = 800 + 50 * rng.below(5);
+    text.push_str(&format!("256,192,6000,8,0,{}\n", 6000 + dur));
+    let map = Arc::new(load_playable(text.as_bytes(), &Mods::none()).unwrap());
+    assert!(matches!(map.objects[1].kind, HitObjectKind::Slider(_)), "seed {seed:#x}: object 1 is the first slider");
+    assert!(matches!(map.objects[3].kind, HitObjectKind::Spinner(_)), "seed {seed:#x}: object 3 is the spinner");
+    let frames = autoplay::perfect_frames(&map);
+    assert!(!frames.is_empty(), "seed {seed:#x}: autoplay frames");
+    (map, frames)
+}
+
+/// One target inside the first slider (before a two-span repeat) and one inside the closing
+/// spinner, chosen deterministically from `seed`.
+fn generated_rewind_targets(map: &PlayableBeatmap, seed: u64) -> Vec<f64> {
+    let mut rng = RewindRng::new(seed ^ 0xCAFE_F000_0000_0001);
+    let slider = &map.objects[1];
+    let spinner = &map.objects[3];
+    let slider_fraction = 0.28 + 0.17 * (rng.below(1000) as f64 / 1000.0);
+    let spinner_fraction = 0.25 + 0.35 * (rng.below(1000) as f64 / 1000.0);
+    vec![
+        slider.start_time + (slider.end_time - slider.start_time) * slider_fraction,
+        spinner.start_time + (spinner.end_time - spinner.start_time) * spinner_fraction,
+    ]
+}
+
+/// After a replay rebuild only active loops may be restarted, and no historical judgements or
+/// blocked presses may be queued for the HUD or playfield.
+fn assert_generated_rewind_clean(play: &mut PlayMode, when: &str) {
+    let mut sounds: Vec<TimedSound> = Vec::new();
+    play.take_sounds(&mut sounds);
+    for s in &sounds {
+        assert!(matches!(s.event, osu_app::sounds::SoundEvent::LoopStart { .. }), "{when}: rebuilt history re-emitted {s:?}");
+    }
+    let mut field = Vec::new();
+    play.take_field_judgements(&mut field);
+    assert!(field.is_empty(), "{when}: rebuilt history queued {} playfield judgements", field.len());
+    let mut hud = Vec::new();
+    play.take_hud_judgements(&mut hud);
+    assert!(hud.is_empty(), "{when}: rebuilt history queued {} HUD judgements", hud.len());
+    let mut blocked = Vec::new();
+    play.take_blocked(&mut blocked);
+    assert!(blocked.is_empty(), "{when}: rebuilt history queued blocked presses {blocked:?}");
+}
+
+fn play_until(replay: &mut Replay, play: &mut PlayMode, until: f64) {
+    while let Some(f) = replay.take_until(until) {
+        play.frame(f.time, &input_of(&f));
+    }
+}
+
+/// Bounded property over four fixed seeds: generated maps replayed with `take_until`, rewound
+/// into a slider and then into the closing spinner, end in exactly the state of uninterrupted
+/// playback and emit only the sounds after the final rewind target.
+#[test]
+fn generated_replay_rewinds_match_uninterrupted_playback() {
+    for seed in [0x0A11u64, 0x0B22, 0x0C33, 0x0D44] {
+        let (map, frames) = generated_map_and_frames(seed);
+        let plan = sound_plan(&map);
+
+        let mut straight = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+        straight.set_field_feed(true);
+        straight.set_hud_feed(true);
+        let mut straight_replay = Replay::from_frames(&map, &frames);
+        let mut straight_sounds: Vec<TimedSound> = Vec::new();
+        while let Some(f) = straight_replay.take_until(f64::INFINITY) {
+            straight.frame(f.time, &input_of(&f));
+            let mut out = Vec::new();
+            straight.take_sounds(&mut out);
+            straight_sounds.extend(out);
+        }
+        let want = state(&straight, &map);
+        let targets = generated_rewind_targets(&map, seed);
+
+        let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+        play.set_field_feed(true);
+        play.set_hud_feed(true);
+        let mut replay = Replay::from_frames(&map, &frames);
+        let mut last_target = f64::NEG_INFINITY;
+        for (k, &target) in targets.iter().enumerate() {
+            play_until(&mut replay, &mut play, target + 650.0);
+            replay.seek_play(target, &mut play);
+            assert_generated_rewind_clean(&mut play, &format!("seed {seed:#x} rewind {k} to {target:.2}"));
+            if k == 0 {
+                assert!(play.judge().object_result(0).is_some(), "seed {seed:#x}: the earlier circle's verdict is kept");
+                assert!(!play.judge().is_skipped(1) && play.judge().object_result(1).is_none(), "seed {seed:#x}: the slider is active, not skipped");
+                assert!(play.judge().slider_nested_result(1, 0).is_some(), "seed {seed:#x}: the slider head verdict is kept");
+            } else {
+                assert!(play.judge().object_result(1).is_some(), "seed {seed:#x}: the completed slider verdict is kept");
+                assert!(!play.judge().is_skipped(3) && play.judge().object_result(3).is_none(), "seed {seed:#x}: the spinner is active, not skipped");
+                let view = play.judge().spinner_view(3).expect("the spinner view");
+                assert!(view.total_rotation > 0.0 && view.progress > 0.0, "seed {seed:#x}: the spinner's rotation is kept: {view:?}");
+            }
+            last_target = target;
+        }
+        let mut after = Vec::new();
+        while let Some(f) = replay.take_until(f64::INFINITY) {
+            play.frame(f.time, &input_of(&f));
+            let mut out = Vec::new();
+            play.take_sounds(&mut out);
+            after.extend(out);
+        }
+        assert_eq!(state(&play, &map), want, "seed {seed:#x} targets {targets:?}: rewound play ends in the straight play's state");
+        let expected_sounds: Vec<TimedSound> = straight_sounds.into_iter().filter(|s| s.time > last_target).collect();
+        assert_eq!(after, expected_sounds, "seed {seed:#x} targets {targets:?}: only sounds after the final target are emitted");
+    }
+}
+
+/// Bounded property over four fixed seeds using `Replay::advance` host frames at a 16 ms grid:
+/// generated maps rewound into the first slider and the closing spinner end in the same state as
+/// uninterrupted playback.
+#[test]
+fn generated_advance_rewinds_match_uninterrupted_playback() {
+    const STEP: f64 = 16.0;
+    for seed in [0x0101u64, 0x0202, 0x0303, 0x0404] {
+        let (map, frames) = generated_map_and_frames(seed);
+        let plan = sound_plan(&map);
+        let lead_in = map.objects[0].start_time - 2000.0;
+        let grid = |t: f64| lead_in + ((t - lead_in) / STEP).floor() * STEP;
+        let end = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max) + 1500.0;
+
+        let mut straight = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+        straight.set_field_feed(true);
+        straight.set_hud_feed(true);
+        let mut straight_replay = Replay::from_frames(&map, &frames);
+        let mut t = lead_in;
+        while t <= end {
+            straight_replay.advance(t, |f| straight.frame(f.time, &input_of(f)));
+            t += STEP;
+        }
+        let want = state(&straight, &map);
+        let targets: Vec<f64> = generated_rewind_targets(&map, seed).into_iter().map(grid).collect();
+
+        let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+        play.set_field_feed(true);
+        play.set_hud_feed(true);
+        let mut replay = Replay::from_frames(&map, &frames);
+        let mut cursor = lead_in;
+        for (k, &target) in targets.iter().enumerate() {
+            while cursor <= target + 650.0 {
+                replay.advance(cursor, |f| play.frame(f.time, &input_of(f)));
+                cursor += STEP;
+            }
+            replay.seek_play(target, &mut play);
+            assert_generated_rewind_clean(&mut play, &format!("seed {seed:#x} advance rewind {k} to {target:.2}"));
+            cursor = target + STEP;
+        }
+        while cursor <= end {
+            replay.advance(cursor, |f| play.frame(f.time, &input_of(f)));
+            cursor += STEP;
+        }
+        assert_eq!(state(&play, &map), want, "seed {seed:#x} targets {targets:?}: advance rewind ends in the straight play's state");
+    }
+}

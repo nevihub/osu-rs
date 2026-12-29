@@ -159,7 +159,7 @@ impl App {
                 }
             }
             KeyCode::KeyY => {
-                if self.raw_mode_active() && !self.pause.paused && self.screen == PlayPhase::Play {
+                if self.raw_mode_active() && !self.pause.flow.paused() && self.screen == PlayPhase::Play {
                     self.checks.mouse.advance();
                     self.checks.valid = false;
                     self.checks.status = "Use short passes away from screen edges".into();
@@ -252,7 +252,7 @@ impl App {
             return;
         }
         self.checks.refreshed = Some(now);
-        if self.checks.mouse.active() && (!self.raw_mode_active() || self.pause.paused || !self.feed.sens.focused) {
+        if self.checks.mouse.active() && (!self.raw_mode_active() || self.pause.flow.paused() || !self.feed.sens.focused) {
             self.checks.mouse = Default::default();
             self.checks.status = "Mouse test interrupted. Ctrl+Y to restart.".into();
         }

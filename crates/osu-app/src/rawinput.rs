@@ -85,19 +85,64 @@ const MOUSE_VIRTUAL_DESKTOP: u32 = 2;
 #[cfg_attr(not(windows), allow(dead_code))]
 const MOUSE_IN_PIXELS: u32 = 64;
 
+/// A point in physical desktop (screen) pixels: the origin is the primary screen's top-left, or the virtual
+/// desktop's top-left for a virtual-desktop report. Raw Input's absolute reports arrive in this space.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DesktopPoint([f32; 2]);
+
+/// A point in the game window's physical client pixels.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ClientPoint([f32; 2]);
+
+/// A whole client pixel: a [`ClientPoint`] floored to whole pixels for a button click.
+#[cfg(any(windows, test))]
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClientPixel([i32; 2]);
+
+impl DesktopPoint {
+    /// Turns a desktop point into client pixels by subtracting `client_origin`, the client area's top-left corner
+    /// in desktop pixels (`ClientToScreen`/SDL3's `window->x/y`).
+    fn to_client(self, client_origin: [i32; 2]) -> ClientPoint {
+        let [x, y] = self.0;
+        ClientPoint([x - client_origin[0] as f32, y - client_origin[1] as f32])
+    }
+}
+
+#[cfg(any(windows, test))]
+impl ClientPoint {
+    /// The whole client pixel containing this point.
+    fn floored(self) -> ClientPixel {
+        ClientPixel(self.0.map(|v| v.floor() as i32))
+    }
+}
+
+#[cfg(any(windows, test))]
+impl ClientPixel {
+    /// A whole client pixel as a float client point.
+    fn to_point(self) -> ClientPoint {
+        ClientPoint(self.0.map(|v| v as f32))
+    }
+}
+
 /// The screen position of an absolute report (`lLastX/Y`) in pixels, mapped as lazer's default SDL3 Windows
 /// raw-input path maps it. `area` is the screen the report spans as x, y, width, height: the virtual desktop when
 /// `MOUSE_VIRTUAL_DESKTOP` is set, otherwise the primary screen (both from `GetSystemMetrics`, as in SDL3). A
 /// normalized report (0..65535) is divided, multiplied and truncated to whole pixels like SDL3's `int` cast, then
 /// kept on the area's last pixel. A `MOUSE_IN_PIXELS` report (`0x40`, set by the osu!tablet) already carries pixels
 /// relative to `area`'s origin (the virtual screen's origin for a virtual-desktop report).
+pub fn absolute_point(last: [i32; 2], flags: u32, area: [i32; 4]) -> [f32; 2] {
+    desktop_point(last, flags, area).0
+}
+
 // lazer: osu-framework/osu.Framework/Platform/SDL3/SDL3Window.cs SDL3Window.Create (SDL_HINT_PEN_MOUSE_EVENTS="0"),
 // osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs SDL3Window.handlePenMotionEvent,
 // SDL 3.5.0 (ppy.SDL3-CS 2026.1002.1) src/video/windows/SDL_windowsevents.c WIN_HandleRawMouseInput
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn absolute_point(last: [i32; 2], flags: u32, area: [i32; 4]) -> [f32; 2] {
+fn desktop_point(last: [i32; 2], flags: u32, area: [i32; 4]) -> DesktopPoint {
     let pixels = flags & MOUSE_IN_PIXELS != 0;
-    std::array::from_fn(|i| {
+    DesktopPoint(std::array::from_fn(|i| {
         let (origin, size) = (area[i], area[i + 2]);
         let offset = if pixels {
             i64::from(last[i])
@@ -106,24 +151,26 @@ pub fn absolute_point(last: [i32; 2], flags: u32, area: [i32; 4]) -> [f32; 2] {
             i64::from(scaled as i32)
         };
         (i64::from(origin) + offset) as f32
-    })
+    }))
 }
 
 /// A report's position in client pixels: [`absolute_point`] minus `client_origin`, the client area's top-left corner
 /// in screen pixels (`ClientToScreen`/SDL3's `window->x/y`). Both are physical pixels: winit and SDL3 are
 /// per-monitor-v2 DPI aware on Windows and SDL3's window `Scale` is 1 there (`SDL_GetWindowSize` and
 /// `SDL_GetWindowSizeInPixels` both read `GetClientRect`), so no DPI factor is applied.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn absolute_client_point(last: [i32; 2], flags: u32, area: [i32; 4], client_origin: [i32; 2]) -> [f32; 2] {
-    let p = absolute_point(last, flags, area);
-    [p[0] - client_origin[0] as f32, p[1] - client_origin[1] as f32]
+    client_point(last, flags, area, client_origin).0
+}
+
+fn client_point(last: [i32; 2], flags: u32, area: [i32; 4], client_origin: [i32; 2]) -> ClientPoint {
+    desktop_point(last, flags, area).to_client(client_origin)
 }
 
 /// A pen report's button click is at the report's own position (SDL3 queues the pen motion before the button), not at
 /// a separate OS cursor sample that a dropped move could leave elsewhere.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn absolute_click_pixel(at: [f32; 2]) -> [i32; 2] {
-    at.map(|v| v.floor() as i32)
+#[cfg(any(windows, test))]
+fn absolute_click_pixel(at: ClientPoint) -> ClientPixel {
+    at.floored()
 }
 
 pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
@@ -148,7 +195,7 @@ impl RawInput {
 
 #[cfg(windows)]
 mod imp {
-    use super::{absolute_click_pixel, absolute_client_point, push_event, Overflow, RawEvent, RawKind, MOUSE_MOVE_ABSOLUTE, MOUSE_VIRTUAL_DESKTOP, QUEUE_CAPACITY};
+    use super::{absolute_click_pixel, client_point, push_event, ClientPixel, ClientPoint, Overflow, RawEvent, RawKind, MOUSE_MOVE_ABSOLUTE, MOUSE_VIRTUAL_DESKTOP, QUEUE_CAPACITY};
     use crate::motion_early_redraw::MotionWakeLatch;
     use crate::timed::Button;
     use std::sync::atomic::{fence, AtomicBool, AtomicIsize, Ordering};
@@ -443,7 +490,7 @@ mod imp {
 
     /// Where an absolute report puts the cursor, in the game window's client pixels (physical pixels, as lazer's SDL3
     /// `Scale` is 1 on Windows). `None` when the game window is not in front.
-    fn report_client(shared: &Shared, last: [i32; 2], flags: u32) -> Option<[f32; 2]> {
+    fn report_client(shared: &Shared, last: [i32; 2], flags: u32) -> Option<ClientPoint> {
         let hwnd = front_window(shared)?;
         // SAFETY: plain calls, no arguments but the metric's index.
         let area = unsafe {
@@ -458,11 +505,11 @@ mod imp {
         if !unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool() {
             return None;
         }
-        Some(absolute_client_point(last, flags, area, [origin.x, origin.y]))
+        Some(client_point(last, flags, area, [origin.x, origin.y]))
     }
 
     /// The cursor in the game window's client pixels, if the game window is the foreground window.
-    fn cursor_client(shared: &Shared) -> Option<[i32; 2]> {
+    fn cursor_client(shared: &Shared) -> Option<ClientPixel> {
         let hwnd = front_window(shared)?;
         let mut p = POINT::default();
         // SAFETY: `p` is a valid, writable POINT.
@@ -471,7 +518,7 @@ mod imp {
         if !unsafe { ScreenToClient(hwnd, &mut p) }.as_bool() {
             return None;
         }
-        Some([p.x, p.y])
+        Some(ClientPixel([p.x, p.y]))
     }
 
     fn handle(lparam: LPARAM, qpc: i64, shared: &Shared, out: &mut rtrb::Producer<RawEvent>, wake: &impl Fn()) {
@@ -504,7 +551,7 @@ mod imp {
             let down = u32::from(kb.Flags) & RI_KEY_BREAK == 0;
             // The button carries the cursor itself: a key pressed before any mouse move of this play, or after a
             // flood of dropped moves, is judged where the cursor really is.
-            push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client } });
+            push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client: client.0 } });
             woke = true;
         } else if ri.header.dwType == RIM_TYPEMOUSE.0 {
             // SAFETY: the header says this report is a mouse one, so the `mouse` member is the one that was written.
@@ -528,16 +575,16 @@ mod imp {
             let at = if moved && absolute {
                 report_client(shared, [m.lLastX, m.lLastY], mode)
             } else {
-                cursor_client(shared).map(|p| p.map(|v| v as f32))
+                cursor_client(shared).map(ClientPixel::to_point)
             };
             let Some(at) = at else { return };
             // A relative mouse click carries the OS cursor, which a confined window stops at its edge. An absolute
             // pen report's click is at the report's own position (SDL3 queues the pen motion before the button), so a
             // dropped move cannot move the click to a different OS cursor sample.
             let client = if any_button {
-                if absolute { absolute_click_pixel(at) } else { cursor_client(shared).unwrap_or(at.map(|v| v.floor() as i32)) }
+                if absolute { absolute_click_pixel(at) } else { cursor_client(shared).unwrap_or_else(|| at.floored()) }
             } else {
-                [0; 2]
+                ClientPixel([0; 2])
             };
             moved_on = moved;
             if moved {
@@ -545,11 +592,11 @@ mod imp {
                 crate::tablet_view::RING.note(qpc, absolute);
             }
             // The position first: a report's movement happens before its click.
-            let move_pushed = push(out, shared, RawEvent { qpc, kind: RawKind::Move { client: at, delta: (!absolute).then_some([m.lLastX, m.lLastY]) } });
+            let move_pushed = push(out, shared, RawEvent { qpc, kind: RawKind::Move { client: at.0, delta: (!absolute).then_some([m.lLastX, m.lLastY]) } });
             moved_pushed = moved && move_pushed;
             for (f, button, down) in buttons {
                 if flags & f != 0 {
-                    push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client } });
+                    push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client: client.0 } });
                     woke = true;
                 }
             }
@@ -735,7 +782,32 @@ mod tests {
         let virtual_desktop = [-2560, -360, 4480, 1440];
         assert_eq!(absolute_point([3060, 660], virtual_flags, virtual_desktop), [500.0, 300.0]);
         assert_eq!(absolute_client_point([3060, 660], virtual_flags, virtual_desktop, [100, 80]), [400.0, 220.0]);
-        assert_eq!(absolute_click_pixel(absolute_client_point([3060, 660], virtual_flags, virtual_desktop, [100, 80])), [400, 220]);
+        assert_eq!(absolute_click_pixel(client_point([3060, 660], virtual_flags, virtual_desktop, [100, 80])).0, [400, 220]);
+    }
+
+    /// The internal coordinate types carry no runtime cost, keep the desktop-to-client origin subtraction exact,
+    /// and floor client points (including negative fractional ones) to the pixel that holds the click.
+    #[test]
+    fn desktop_client_and_pixel_spaces_keep_the_same_mapping() {
+        use std::mem::{align_of, size_of};
+        assert_eq!(size_of::<DesktopPoint>(), size_of::<[f32; 2]>());
+        assert_eq!(align_of::<DesktopPoint>(), align_of::<[f32; 2]>());
+        assert_eq!(size_of::<ClientPoint>(), size_of::<[f32; 2]>());
+        assert_eq!(align_of::<ClientPoint>(), align_of::<[f32; 2]>());
+        assert_eq!(size_of::<ClientPixel>(), size_of::<[i32; 2]>());
+        assert_eq!(align_of::<ClientPixel>(), align_of::<[i32; 2]>());
+
+        let flags = MOUSE_MOVE_ABSOLUTE | MOUSE_IN_PIXELS | MOUSE_VIRTUAL_DESKTOP;
+        let area = [-2560, -360, 4480, 1440];
+        let desktop = desktop_point([3060, 660], flags, area);
+        assert_eq!(desktop, DesktopPoint([500.0, 300.0]));
+        assert_eq!(desktop.to_client([100, 80]), ClientPoint([400.0, 220.0]));
+        assert_eq!(client_point([3060, 660], flags, area, [100, 80]), ClientPoint([400.0, 220.0]));
+        assert_eq!(absolute_point([3060, 660], flags, area), desktop.0);
+        assert_eq!(absolute_client_point([3060, 660], flags, area, [100, 80]), desktop.to_client([100, 80]).0);
+        assert_eq!(absolute_click_pixel(ClientPoint([400.75, 220.25])), ClientPixel([400, 220]));
+        assert_eq!(ClientPoint([-0.25, -1.0]).floored(), ClientPixel([-1, -1]));
+        assert_eq!(ClientPixel([-1, 5]).to_point(), ClientPoint([-1.0, 5.0]));
     }
 
     /// Windowed reports span the screen (primary or virtual), never the window's size; the client area's own screen

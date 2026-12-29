@@ -24,6 +24,8 @@
 //!
 //! The transport is the [`Http`] trait, so the tests run on fixed answers and never touch the network.
 
+#![forbid(unsafe_code)]
+
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

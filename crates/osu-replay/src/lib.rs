@@ -15,6 +15,8 @@
 //! dropped, and a `.osr` of another ruleset is refused. Replays of maps older than file version 5 need the decoder's
 //! `EARLY_VERSION_TIMING_OFFSET` shift of lazer: pass it to [`Osr::frames`].
 
+#![forbid(unsafe_code)]
+
 use lzma_rust2::{LzmaOptions, LzmaReader, LzmaWriter};
 use osu_judge::ReplayFrame;
 use serde::{Deserialize, Serialize};

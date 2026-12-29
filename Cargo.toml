@@ -22,6 +22,12 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [profile.dev]
 debug = "line-tables-only"
 opt-level = 1

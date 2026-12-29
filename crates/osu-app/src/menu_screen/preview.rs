@@ -70,7 +70,34 @@ impl MenuApp<'_, '_> {
     }
 }
 
+/// Identifies a preview request locally: its decode job, the finished result and the newest-id atomic.
+/// A remap keeps the id of an unchanged pending decode and renews it to cancel a stale one; it is not a
+/// library or beatmap id. Zero-cost wrapper around the `u64` at the job/atomic boundaries.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RequestId(u64);
+
+impl RequestId {
+    const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    const fn raw(self) -> u64 {
+        self.0
+    }
+
+    fn publish_next(&mut self, latest: &AtomicU64) {
+        *self = self.next();
+        latest.store(self.raw(), Ordering::Release);
+    }
+
+    const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
 pub(super) struct Job {
+    /// The local [`RequestId`] as its raw `u64` on the worker queue (tests construct this literal directly).
     pub(super) id: u64,
     pub(super) lib: Arc<Library>,
     pub(super) d: DifficultyRef,
@@ -89,7 +116,7 @@ pub(super) enum TrackStart {
 }
 
 struct Done {
-    id: u64,
+    id: RequestId,
     music: Result<DecodedMusic, String>,
     read_ms: f64,
     decode_ms: f64,
@@ -174,7 +201,7 @@ pub(super) fn preview_rest(lazer: bool, stable_delay: Duration) -> Duration {
 
 /// What was asked for last, to say how long it took.
 struct Asked {
-    id: u64,
+    id: RequestId,
     key: PreviewKey,
     d: DifficultyRef,
     start: TrackStart,
@@ -205,7 +232,7 @@ pub(super) struct Preview {
     jobs: Option<Sender<Job>>,
     done: Receiver<Done>,
     latest: Arc<AtomicU64>,
-    next_id: u64,
+    next_id: RequestId,
     asked: Option<Asked>,
     /// The segment's length in ms while it plays (for the loop): an estimate until the decode has finished.
     pub(super) segment_ms: f64,
@@ -292,11 +319,12 @@ impl Preview {
                     while let Ok(newer) = jrx.try_recv() {
                         job = newer;
                     }
-                    if worker_latest.load(Ordering::Acquire) != job.id {
+                    let id = RequestId::new(job.id);
+                    if worker_latest.load(Ordering::Acquire) != id.raw() {
                         continue;
                     }
                     let started = Instant::now();
-                    let cancel = || worker_latest.load(Ordering::Acquire) != job.id;
+                    let cancel = || worker_latest.load(Ordering::Acquire) != id.raw();
                     let result = prepare_preview(&job, &cancel);
                     if cancel() {
                         continue;
@@ -306,7 +334,7 @@ impl Preview {
                         Ok((m, r)) => (Ok(m), r),
                         Err(e) => (Err(e), 0.0),
                     };
-                    if dtx.send(Done { id: job.id, music, read_ms, decode_ms: total_ms - read_ms }).is_err() {
+                    if dtx.send(Done { id, music, read_ms, decode_ms: total_ms - read_ms }).is_err() {
                         return;
                     }
                 }
@@ -326,7 +354,7 @@ impl Preview {
             jobs: Some(jtx),
             done: drx,
             latest,
-            next_id: 0,
+            next_id: RequestId::new(0),
             asked: None,
             segment_ms: 0.0,
             segment_done: true,
@@ -369,8 +397,7 @@ impl Preview {
         self.requested = None;
         self.paused = false;
         self.asked = None;
-        self.next_id += 1;
-        self.latest.store(self.next_id, Ordering::Release);
+        self.next_id.publish_next(&self.latest);
     }
 
     /// Drops the installed track without touching the selection, a pending decode or its debounce.
@@ -423,16 +450,14 @@ impl Preview {
                 if specs_differ(&old_spec, &new_spec) || key.1 != new_key.1 {
                     // The old job decodes from the old library's index/preview point: cancel it and ask the new
                     // one without adding a debounce the selection has already waited through.
-                    self.next_id += 1;
-                    self.latest.store(self.next_id, Ordering::Release);
+                    self.next_id.publish_next(&self.latest);
                     self.dispatch(now_asked, start, changed_at, rest_ms);
                 } else {
                     self.asked = Some(Asked { id, key: new_key, d: now_asked, start, changed_at, rest_ms });
                 }
             } else {
                 // The pending decode's map is gone: its result is stale.
-                self.next_id += 1;
-                self.latest.store(self.next_id, Ordering::Release);
+                self.next_id.publish_next(&self.latest);
             }
         }
         let mut stale_playing = false;
@@ -473,8 +498,7 @@ impl Preview {
             self.stop_playing();
             if was_requested && self.want.is_none() && self.asked.is_none() && self.engine.is_some() {
                 let start = old_playing_start.unwrap_or(TrackStart::Preview(0.0));
-                self.next_id += 1;
-                self.latest.store(self.next_id, Ordering::Release);
+                self.next_id.publish_next(&self.latest);
                 self.dispatch(now, start, Instant::now(), 0.0);
             }
         }
@@ -498,8 +522,7 @@ impl Preview {
         if progress.error.is_some() || pos < 0.0 || pos >= progress.duration_ms - 50.0 {
             return;
         }
-        self.next_id += 1;
-        self.latest.store(self.next_id, Ordering::Release);
+        self.next_id.publish_next(&self.latest);
         self.asked = None;
         self.want = None;
         let key = key_in(&self.lib, d);
@@ -605,8 +628,7 @@ impl Preview {
             self.want = Some((d, Instant::now()));
             self.want_rest = rest;
             // Whatever is being decoded for an earlier selection is stale.
-            self.next_id += 1;
-            self.latest.store(self.next_id, Ordering::Release);
+            self.next_id.publish_next(&self.latest);
             self.asked = None;
         }
     }
@@ -667,7 +689,7 @@ impl Preview {
         let key = key_in(&self.lib, d);
         self.asked = Some(Asked { id, key, d, start, changed_at, rest_ms });
         if let Some(tx) = &self.jobs {
-            let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: FULL_TRACK_MS, start });
+            let _ = tx.send(Job { id: id.raw(), lib: Arc::clone(&self.lib), d, max_ms: FULL_TRACK_MS, start });
         }
     }
 
@@ -943,10 +965,10 @@ mod preview_tests {
         let a_old = DifficultyRef { set: osu_library::SetId(0), index: 0 };
         let at = Instant::now() - Duration::from_millis(25);
         preview.requested = Some(a_old);
-        preview.next_id = 7;
-        preview.latest.store(7, Ordering::Release);
+        preview.next_id = RequestId::new(7);
+        preview.latest.store(preview.next_id.raw(), Ordering::Release);
         preview.asked = Some(Asked {
-            id: 7,
+            id: RequestId::new(7),
             key: (0, "a.mp3".to_string()),
             d: a_old,
             start: TrackStart::Preview(0.0),
@@ -957,8 +979,8 @@ mod preview_tests {
         preview.replace_library(Arc::clone(&new));
         let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
         let asked = preview.asked.as_ref().expect("a fresh decode is asked for");
-        assert_eq!(asked.id, 8, "the old job id is cancelled");
-        assert_eq!(preview.latest.load(Ordering::Acquire), 8);
+        assert_eq!(asked.id, RequestId::new(8), "the old job id is cancelled");
+        assert_eq!(preview.latest.load(Ordering::Acquire), RequestId::new(8).raw());
         assert_eq!(asked.key, (1, "a.mp3".to_string()));
         assert_eq!(asked.d, a_new);
         assert_eq!(asked.start, TrackStart::Preview(0.0));
@@ -981,10 +1003,10 @@ mod preview_tests {
         let a_old = DifficultyRef { set: osu_library::SetId(0), index: 0 };
         let at = Instant::now() - Duration::from_millis(25);
         preview.requested = Some(a_old);
-        preview.next_id = 7;
-        preview.latest.store(7, Ordering::Release);
+        preview.next_id = RequestId::new(7);
+        preview.latest.store(preview.next_id.raw(), Ordering::Release);
         preview.asked = Some(Asked {
-            id: 7,
+            id: RequestId::new(7),
             key: (0, "a.mp3".to_string()),
             d: a_old,
             start: TrackStart::Preview(-2_600.0),
@@ -995,8 +1017,8 @@ mod preview_tests {
         preview.replace_library(Arc::clone(&new));
         let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
         let asked = preview.asked.as_ref().expect("the pending decode is kept");
-        assert_eq!(asked.id, 7);
-        assert_eq!(preview.latest.load(Ordering::Acquire), 7, "the unchanged job is not cancelled");
+        assert_eq!(asked.id, RequestId::new(7));
+        assert_eq!(preview.latest.load(Ordering::Acquire), RequestId::new(7).raw(), "the unchanged job is not cancelled");
         assert_eq!(asked.key, (1, "a.mp3".to_string()));
         assert_eq!(asked.d, a_new);
         assert_eq!(asked.start, TrackStart::Preview(-2_600.0));
@@ -1021,8 +1043,8 @@ mod preview_tests {
         preview.requested = Some(a_old);
         preview.want = Some((a_old, at));
         preview.want_rest = Duration::from_millis(150);
-        preview.next_id = 7;
-        preview.latest.store(7, Ordering::Release);
+        preview.next_id = RequestId::new(7);
+        preview.latest.store(preview.next_id.raw(), Ordering::Release);
 
         preview.replace_library(Arc::clone(&new));
         let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
@@ -1032,6 +1054,23 @@ mod preview_tests {
         assert_eq!(wat, at, "the debounce start time is preserved");
         assert_eq!(preview.want_rest, Duration::from_millis(150));
         assert!(preview.asked.is_none());
-        assert_eq!(preview.latest.load(Ordering::Acquire), 7);
+        assert_eq!(preview.latest.load(Ordering::Acquire), RequestId::new(7).raw());
+    }
+
+    #[test]
+    fn local_request_ids_are_zero_cost_and_published_as_raw_u64() {
+        use std::mem::size_of;
+        assert_eq!(size_of::<RequestId>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<RequestId>>(), size_of::<Option<u64>>());
+        assert_eq!(RequestId::new(7).raw(), 7);
+        assert_eq!(RequestId::new(7).next(), RequestId::new(8));
+
+        let (_dir, lib) = preview_lib(&[("A", MD5_A, "a.mp3", 20_000.0, Some(1_000))]);
+        let mut preview = Preview::new(lib, &preview_args(Duration::from_millis(150)), None);
+        assert_eq!(preview.next_id, RequestId::new(0));
+        assert_eq!(preview.latest.load(Ordering::Acquire), RequestId::new(0).raw());
+        preview.next_id.publish_next(&preview.latest);
+        assert_eq!(preview.next_id, RequestId::new(1));
+        assert_eq!(preview.latest.load(Ordering::Acquire), RequestId::new(1).raw());
     }
 }

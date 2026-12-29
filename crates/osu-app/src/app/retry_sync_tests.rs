@@ -70,7 +70,7 @@ fn retry_sync_fifty_in_place_retries_do_not_drift() {
         };
         if from_pause {
             app.audio.pause();
-            app.pause.paused = true;
+            app.pause.flow = PauseFlow::Paused;
             app.judge.set_paused(true);
             dev.step();
         }
@@ -83,7 +83,7 @@ fn retry_sync_fifty_in_place_retries_do_not_drift() {
             "attempt {i}: audio must be running after a retry (holding={} waiting={} paused={} dropped={})",
             app.entry.practice.holding,
             app.music.gate.waiting(),
-            app.pause.paused,
+            app.pause.flow.paused(),
             app.audio.dropped_commands()
         );
         let drift = drift_after(&app, &mut dev, app.timing.offsets.audio_time(target, app.rate), 20);

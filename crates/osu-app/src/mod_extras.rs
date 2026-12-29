@@ -8,6 +8,105 @@ use osu_lazer::argon::visibility::VisibilityMods;
 use osu_lazer::playfield::flashlight::FlashlightSettings;
 use osu_menu::PlayOptions;
 
+/// Tempo factor selected by the mods (`speed_change` / SpeedChange).
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct ModRate(f64);
+
+impl ModRate {
+    #[inline]
+    fn new(rate: f64) -> Self {
+        Self(rate)
+    }
+
+    #[inline]
+    fn total(self, user_rate: UserRate) -> PlaybackRate {
+        PlaybackRate::new(self.0 * user_rate.get())
+    }
+
+    #[inline]
+    fn pitch_factor(self, nightcore: bool, adjust_pitch: bool) -> PitchFactor {
+        if nightcore && self.0 != 1.0 {
+            PitchFactor::new(if self.0 > 1.0 { 1.5 } else { 0.75 })
+        } else if adjust_pitch {
+            PitchFactor::new(self.0)
+        } else {
+            PitchFactor::new(1.0)
+        }
+    }
+}
+
+/// User playback speed (lazer's `MasterGameplayClockContainer.UserPlaybackRate`).
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct UserRate(f64);
+
+impl UserRate {
+    #[inline]
+    fn new(rate: f64) -> Self {
+        Self(rate)
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn is_one(self) -> bool {
+        self.0 == 1.0
+    }
+
+    #[inline]
+    fn pitch_over(self, mod_pitch: PitchFactor) -> PitchFactor {
+        PitchFactor::new(mod_pitch.get() * self.0)
+    }
+}
+
+/// Combined playback speed: map time advanced per unit of real time (`mod_rate * user_rate`).
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct PlaybackRate(f64);
+
+impl PlaybackRate {
+    #[inline]
+    fn new(rate: f64) -> Self {
+        Self(rate)
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// Pitch multiplier relative to the recording's pitch (frequency).
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+struct PitchFactor(f64);
+
+impl PitchFactor {
+    #[inline]
+    fn new(pitch: f64) -> Self {
+        Self(pitch)
+    }
+
+    #[inline]
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    #[inline]
+    fn is_unity(self) -> bool {
+        (self.0 - 1.0).abs() < 1e-9
+    }
+
+    #[inline]
+    fn matches_total(self, total: PlaybackRate) -> bool {
+        (self.0 - total.get()).abs() < 1e-9
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ModExtras {
     /// lazer: OsuModHidden.OnlyFadeApproachCircles
@@ -79,24 +178,20 @@ impl ModExtras {
     // MasterGameplayClockContainer.cs addAdjustmentsToTrack (UserPlaybackRate is Frequency)
     pub fn playback_speed_mode(&self, mod_rate: f64, user_rate: f64) -> osu_audio::SpeedMode {
         use osu_audio::SpeedMode;
-        let total = mod_rate * user_rate;
-        let mod_pitch = if self.nightcore && mod_rate != 1.0 {
-            if mod_rate > 1.0 { 1.5 } else { 0.75 }
-        } else if self.adjust_pitch {
-            mod_rate
-        } else {
-            1.0
-        };
-        let pitch = mod_pitch * user_rate;
-        if (pitch - 1.0).abs() < 1e-9 {
+        let mod_rate = ModRate::new(mod_rate);
+        let user_rate = UserRate::new(user_rate);
+        let total = mod_rate.total(user_rate);
+        let mod_pitch = mod_rate.pitch_factor(self.nightcore, self.adjust_pitch);
+        let pitch = user_rate.pitch_over(mod_pitch);
+        if pitch.is_unity() {
             SpeedMode::PreservePitch
-        } else if self.nightcore && user_rate == 1.0 {
+        } else if self.nightcore && user_rate.is_one() {
             // Keep the mod's fixed pitch when the selected tempo happens to match it.
-            SpeedMode::pitch_shifted(pitch)
-        } else if (pitch - total).abs() < 1e-9 {
+            SpeedMode::pitch_shifted(pitch.get())
+        } else if pitch.matches_total(total) {
             SpeedMode::Resample
         } else {
-            SpeedMode::pitch_shifted(pitch)
+            SpeedMode::pitch_shifted(pitch.get())
         }
     }
 
@@ -206,5 +301,31 @@ impl ModExtras {
             v.push("TD");
         }
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_rate_and_pitch_boundaries_preserve_f64_arithmetic() {
+        let mod_rate = ModRate::new(1.75);
+        let user_rate = UserRate::new(0.05);
+        assert_eq!(mod_rate.total(user_rate).get().to_bits(), (1.75f64 * 0.05).to_bits());
+        let mod_pitch = mod_rate.pitch_factor(false, false);
+        assert_eq!(mod_pitch.get().to_bits(), 1.0f64.to_bits());
+        assert_eq!(user_rate.pitch_over(mod_pitch).get().to_bits(), (1.0f64 * 0.05).to_bits());
+        assert_eq!(mod_rate.pitch_factor(false, true).get().to_bits(), 1.75f64.to_bits());
+        assert_eq!(ModRate::new(1.3).pitch_factor(true, false).get(), 1.5);
+        assert_eq!(ModRate::new(0.8).pitch_factor(true, true).get(), 0.75);
+        assert_eq!(
+            ModExtras { nightcore: true, ..ModExtras::default() }.playback_speed_mode(1.3, 1.0),
+            osu_audio::SpeedMode::pitch_shifted(1.5)
+        );
+        assert_eq!(
+            ModExtras { adjust_pitch: true, ..ModExtras::default() }.playback_speed_mode(1.25, 1.0),
+            osu_audio::SpeedMode::Resample
+        );
     }
 }

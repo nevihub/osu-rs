@@ -386,6 +386,7 @@ mod imp {
                 };
                 if thread_stop.load(Ordering::SeqCst) {
                     // The wake-up connection from `Listener`'s drop, or a stopped listener: close and go.
+                    // SAFETY: `cur` is this thread's pipe handle, not yet wrapped in a `File`; the `File` takes ownership and closes it on drop.
                     drop(unsafe { std::fs::File::from_raw_handle(cur as RawHandle) });
                     return;
                 }

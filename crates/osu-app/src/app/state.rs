@@ -183,8 +183,6 @@ pub(super) struct PlayOverlays {
 
 /// Click-to-resume after a pause.
 pub(super) struct ResumeState {
-    /// The pause overlay was left with Continue and the orange cursor waits for its click (`OsuResumeOverlay`).
-    pub(super) waiting: bool,
     /// Latest playfield cursor seen while `resume_wait` is true; synced into `input.cursor` on confirmation.
     pub(super) cursor: Option<[f32; 2]>,
     /// Net unmatched `MouseLeft` down edges between raw input (+) and winit (-) during resume, so delayed winit
@@ -197,13 +195,10 @@ pub(super) struct ResumeState {
 
 /// The pause and its cooldown.
 pub(super) struct PauseState {
-    pub(super) paused: bool,
+    pub(super) flow: PauseFlow,
     /// Gameplay time (ms) of the last successful pause (`Player.lastPauseActionTime`): a further pause
     /// inside the 1 s cooldown after it is ignored while the play is actually playing.
     pub(super) last_at: Option<f64>,
-    /// The window lost the focus while a pause was not yet allowed (a break, or the pause cooldown):
-    /// lazer reschedules the focus-loss pause until it can happen (`Player.updatePauseOnFocusLostState`).
-    pub(super) focus_pending: bool,
 }
 
 /// When frames run, and whether anyone can see them.

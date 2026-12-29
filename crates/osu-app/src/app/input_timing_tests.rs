@@ -130,7 +130,7 @@ fn paused_at_target() -> (App, Box<dyn std::any::Any>) {
     app.overlays.menus = Some(menus);
     app.toggle_pause();
     app.screen = PlayPhase::Pause;
-    app.resume.waiting = true;
+    app.pause.flow = PauseFlow::Resuming;
     (app, device)
 }
 
@@ -139,7 +139,7 @@ fn resume_action_counts_once_in_the_hud_and_never_hits_the_circle_behind_it() {
     for (index, key) in [Button::Z, Button::X, Button::MouseLeft, Button::MouseRight].into_iter().enumerate() {
         let (mut app, _device) = paused_at_target();
         app.feed_events(&[button(key, true), moved()]);
-        assert!(!app.resume.waiting && !app.pause.paused);
+        assert!(!app.pause.flow.waiting() && !app.pause.flow.paused());
         app.flush_frame_mouse();
         assert!(app.judge.result(0).is_none());
         assert!(app.key_overlay.down[index]);
@@ -441,7 +441,7 @@ mod window_mouse {
         app.holds.pause.press(app.clock_ms() - 5000.0, crate::settings::hold_delay());
         queue(&mut app, vec![raw(Button::Z, true, key)]);
         app.frame_at(None);
-        assert!(app.pause.paused);
+        assert!(app.pause.flow.paused());
         let recorded = changes(&app);
         assert!(recorded.first().is_some_and(|f| f.1), "missing queued press: {recorded:?}");
         near(recorded[0].0, stamp);
@@ -533,7 +533,7 @@ mod window_mouse {
             app.window_event(WindowEvent::Focused(false));
             assert!(app.feed.sens.clicks.waiting.is_none() && app.feed.raw.as_ref().unwrap().is_empty());
             assert_eq!(app.judge.result(0).map(|h| h.kind), Some(Judgement::Great), "the key before focus loss still counts (lazer={lazer})");
-            assert!(app.pause.paused, "focus loss pauses after judging the queued reports (lazer={lazer})");
+            assert!(app.pause.flow.paused(), "focus loss pauses after judging the queued reports (lazer={lazer})");
         }
     }
 
@@ -547,12 +547,12 @@ mod window_mouse {
             app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
             assert!(app.in_break());
             app.window_event(WindowEvent::Focused(false));
-            assert!(!app.pause.paused && app.pause.focus_pending);
+            assert!(!app.pause.flow.paused() && app.pause.flow.focus_pending());
             app.seek_to(9_000.0);
             assert!(!app.in_break());
             app.window_event(WindowEvent::Focused(true));
-            assert!(app.pause.paused, "a deferred pause that became due while unfocused survives regain (lazer={lazer})");
-            assert!(!app.pause.focus_pending);
+            assert!(app.pause.flow.paused(), "a deferred pause that became due while unfocused survives regain (lazer={lazer})");
+            assert!(!app.pause.flow.focus_pending());
         }
     }
 
@@ -567,12 +567,12 @@ mod window_mouse {
         app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
         assert!(app.in_break() && app.live_step().is_some());
         app.window_event(WindowEvent::Focused(false));
-        assert!(!app.pause.paused && app.pause.focus_pending);
+        assert!(!app.pause.flow.paused() && app.pause.flow.focus_pending());
         app.timing.offsets.extra_ms += 9_000.0;
         assert!(!app.in_break());
         assert!(app.tick_while_waiting().is_none(), "the due pause stops the live wait");
-        assert!(app.pause.paused, "a live update stall still pauses when the break ends while unfocused");
-        assert!(!app.pause.focus_pending);
+        assert!(app.pause.flow.paused(), "a live update stall still pauses when the break ends while unfocused");
+        assert!(!app.pause.flow.focus_pending());
         assert!(app.feed.feeder.fed_to() < 8_000.0, "no gameplay update runs past the break-end pause");
     }
 
@@ -586,13 +586,13 @@ mod window_mouse {
             app.input.seed_pointer([256.0, 192.0]);
             app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
             app.window_event(WindowEvent::Focused(false));
-            assert!(!app.pause.paused && app.pause.focus_pending);
+            assert!(!app.pause.flow.paused() && app.pause.flow.focus_pending());
             let qpc = qpc_now();
             app.timing.offsets.extra_ms += 10_000.0 - app.stamp_time(qpc);
             assert!(!app.in_break());
             queue(&mut app, vec![raw(Button::Z, true, qpc)]);
             app.window_event(WindowEvent::Focused(true));
-            assert!(app.pause.paused, "regain keeps the due focus-loss pause (lazer={lazer})");
+            assert!(app.pause.flow.paused(), "regain keeps the due focus-loss pause (lazer={lazer})");
             assert!(app.judge.result(0).is_none(), "the queued report after regain is not judged once the pause is due (lazer={lazer})");
         }
     }
@@ -845,9 +845,9 @@ fn live_clock_is_isolated_from_practice_replay_pause_and_non_play_screens() {
     assert!(app.live_step().is_none());
     let _pure = crate::edition::TestPure::start();
     assert!(app.live_step().is_some());
-    app.pause.paused = true;
+    app.pause.flow = PauseFlow::Paused;
     assert!(app.live_step().is_none());
-    app.pause.paused = false;
+    app.pause.flow = PauseFlow::Playing;
     app.args.lazer_input_timing = false;
     assert!(app.live_step().is_none());
     app.args.lazer_input_timing = true;
@@ -978,4 +978,313 @@ fn a_raw_press_can_be_followed_to_judgement_fake_mixer_and_next_presentation() {
     let present = e["present_return_ms"].as_f64().unwrap();
     assert!(0.0 <= judge && judge <= queued && queued <= mix && mix <= render && render <= present);
     assert_eq!(output["pending"], 0);
+}
+
+struct TimingPropertyRng(u64);
+
+impl TimingPropertyRng {
+    fn new(seed: u64) -> Self {
+        Self((seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x94D0_49BB_1331_11EB) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+const PROP_ON: [f32; 2] = [256.0, 192.0];
+const PROP_OFF: [f32; 2] = [64.0, 32.0];
+
+#[derive(Clone, Copy)]
+struct EventTimingModel {
+    cursor: [f32; 2],
+    mouse_seen: bool,
+    z: bool,
+    x: bool,
+    ml: bool,
+    mr: bool,
+    hit: Option<f64>,
+    fed_to: f64,
+}
+
+impl EventTimingModel {
+    fn seeded() -> Self {
+        Self { cursor: PROP_ON, mouse_seen: true, z: false, x: false, ml: false, mr: false, hit: None, fed_to: 1048.75 }
+    }
+
+    fn apply(&mut self, ev: &TimedInput) {
+        let t = ev.time_ms.max(self.fed_to);
+        match ev.kind {
+            InputKind::Move { cursor } => {
+                if !self.mouse_seen || self.cursor != cursor {
+                    self.cursor = cursor;
+                    self.mouse_seen = true;
+                    self.fed_to = t;
+                }
+            }
+            InputKind::Button { button, down } => {
+                let old = match button {
+                    Button::Z => self.z,
+                    Button::X => self.x,
+                    Button::MouseLeft => self.ml,
+                    Button::MouseRight => self.mr,
+                };
+                if old == down {
+                    return;
+                }
+                let before_left = self.z || self.ml;
+                let before_right = self.x || self.mr;
+                match button {
+                    Button::Z => self.z = down,
+                    Button::X => self.x = down,
+                    Button::MouseLeft => self.ml = down,
+                    Button::MouseRight => self.mr = down,
+                }
+                let after_left = self.z || self.ml;
+                let after_right = self.x || self.mr;
+                if self.hit.is_none() && self.cursor == PROP_ON && ((!before_left && after_left) || (!before_right && after_right)) {
+                    self.hit = Some(t);
+                }
+                self.fed_to = t;
+            }
+        }
+    }
+}
+
+type EventTimingResult = (Option<(Judgement, f64, bool)>, [bool; 4], [f32; 2], f64);
+
+fn run_event_timing_case(events: &[TimedInput], chunks: &[usize]) -> EventTimingResult {
+    let (mut app, _device) = play(false);
+    app.feed.mouse_buttons = true;
+    let mut start = 0;
+    for &len in chunks {
+        let end = (start + len).min(events.len());
+        app.feed_events(&events[start..end]);
+        start = end;
+    }
+    if start < events.len() {
+        app.feed_events(&events[start..]);
+    }
+    let result = app.judge.result(0).map(|r| (r.kind, r.time_ms, r.skipped));
+    let inputs = [app.input.z, app.input.x, app.input.mouse_left, app.input.mouse_right];
+    (result, inputs, app.input.cursor, app.feed.feeder.fed_to())
+}
+
+/// lazer: InputManager.cs GetPendingInputs and Update apply each accepted report in arrival order; an event
+/// that arrives late at the feeder is judged no earlier than the clock already reached. Generated event-time
+/// streams with moves and cross-binding presses must match an independent state model in any arrival order and
+/// any batch split.
+#[test]
+fn generated_event_timing_streams_match_the_state_model_in_any_order_and_batch_split() {
+    let _pure = crate::edition::TestPure::start();
+    for seed in 1..=16u64 {
+        let mut rng = TimingPropertyRng::new(seed);
+        let mut slots: Vec<usize> = (0..13).collect();
+        for i in (1..slots.len()).rev() {
+            let j = rng.below(i + 1);
+            slots.swap(i, j);
+        }
+        let count = 5 + rng.below(6);
+        slots.truncate(count);
+        slots.sort_unstable();
+        let mut events = Vec::with_capacity(count);
+        for &slot in &slots {
+            let time_ms = 1040.0 + slot as f64 * 0.75;
+            let kind = if rng.below(3) == 0 {
+                let cursor = if rng.below(2) == 0 { PROP_ON } else { PROP_OFF };
+                InputKind::Move { cursor }
+            } else {
+                let button = [Button::Z, Button::X, Button::MouseLeft, Button::MouseRight][rng.below(4)];
+                let down = rng.below(2) == 0;
+                InputKind::Button { button, down }
+            };
+            events.push(TimedInput { time_ms, kind, stamp_qpc: 0 });
+        }
+        let mut reversed = events.clone();
+        reversed.reverse();
+        let mut shuffled = events.clone();
+        for i in (1..shuffled.len()).rev() {
+            let j = rng.below(i + 1);
+            shuffled.swap(i, j);
+        }
+        for (order_index, order) in [events.clone(), reversed, shuffled].iter().enumerate() {
+            let mut expected = EventTimingModel::seeded();
+            for ev in order {
+                expected.apply(ev);
+            }
+            let expected_result = expected.hit.map(|t| (Judgement::Great, t, false));
+            let mut chunkings = vec![vec![order.len()], vec![1; order.len()]];
+            let mut random_chunks = Vec::new();
+            let mut remaining = order.len();
+            while remaining > 0 {
+                let take = 1 + rng.below(remaining.min(4));
+                random_chunks.push(take);
+                remaining -= take;
+            }
+            chunkings.push(random_chunks);
+            let mut signatures = Vec::new();
+            for chunks in chunkings {
+                let ctx = format!("seed {seed} order {order_index} chunks {chunks:?}");
+                let got = run_event_timing_case(order, &chunks);
+                assert_eq!(got.0, expected_result, "{ctx}: result");
+                assert_eq!(got.1, [expected.z, expected.x, expected.ml, expected.mr], "{ctx}: input state");
+                assert_eq!(got.2, expected.cursor, "{ctx}: cursor");
+                assert!((got.3 - expected.fed_to).abs() < 1e-9, "{ctx}: fed_to {} vs {}", got.3, expected.fed_to);
+                signatures.push((got.0, got.1, got.2, got.3.to_bits()));
+            }
+            for signature in &signatures[1..] {
+                assert_eq!(signature, &signatures[0], "seed {seed} order {order_index}: batch split changes the outcome");
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FrameTimingModel {
+    cursor: [f32; 2],
+    z: bool,
+    x: bool,
+    ml: bool,
+    mr: bool,
+    hit: bool,
+    frames: Vec<(f64, f32, f32, bool, bool)>,
+}
+
+impl FrameTimingModel {
+    fn new() -> Self {
+        Self { cursor: PROP_ON, z: false, x: false, ml: false, mr: false, hit: false, frames: vec![(1048.75, PROP_ON[0], PROP_ON[1], false, false)] }
+    }
+
+    fn apply(&mut self, ev: &TimedInput) {
+        match ev.kind {
+            InputKind::Move { cursor } => self.cursor = cursor,
+            InputKind::Button { button, down } => {
+                let old = match button {
+                    Button::Z => self.z,
+                    Button::X => self.x,
+                    Button::MouseLeft => self.ml,
+                    Button::MouseRight => self.mr,
+                };
+                if old == down {
+                    return;
+                }
+                let before_left = self.z || self.ml;
+                let before_right = self.x || self.mr;
+                match button {
+                    Button::Z => self.z = down,
+                    Button::X => self.x = down,
+                    Button::MouseLeft => self.ml = down,
+                    Button::MouseRight => self.mr = down,
+                }
+                let after_left = self.z || self.ml;
+                let after_right = self.x || self.mr;
+                if !self.hit && self.cursor == PROP_ON && ((!before_left && after_left) || (!before_right && after_right)) {
+                    self.hit = true;
+                }
+                if (after_left, after_right) != (before_left, before_right) {
+                    self.frames.push((1048.75, self.cursor[0], self.cursor[1], after_left, after_right));
+                }
+            }
+        }
+    }
+}
+
+type FrameSignature = (
+    Option<(Judgement, f64, bool)>,
+    Vec<(f64, f32, f32, bool, bool)>,
+    [bool; 4],
+    [f32; 2],
+    f64,
+);
+
+fn run_frame_timing_case(events: &[TimedInput], chunks: &[usize]) -> FrameSignature {
+    let (mut app, _device) = play(true);
+    app.feed.mouse_buttons = true;
+    let mut start = 0;
+    for &len in chunks {
+        let end = (start + len).min(events.len());
+        app.feed_events(&events[start..end]);
+        start = end;
+    }
+    if start < events.len() {
+        app.feed_events(&events[start..]);
+    }
+    app.flush_frame_mouse();
+    let result = app.judge.result(0).map(|r| (r.kind, r.time_ms, r.skipped));
+    let frames = app.judge.recorded_frames().unwrap().into_iter().map(|f| (f.time, f.x, f.y, f.left, f.right)).collect();
+    let inputs = [app.input.z, app.input.x, app.input.mouse_left, app.input.mouse_right];
+    (result, frames, inputs, app.input.cursor, app.feed.feeder.fed_to())
+}
+
+/// lazer: the parent input handler delivers keyboard reports before pointer reports while the gameplay clock
+/// holds the previous update. Generated mixed reports must judge at the completed update time with keys first
+/// and pointer reports in order, independent of how the reports are split into batches (without an update between).
+#[test]
+fn generated_frame_timing_keeps_keyboard_before_pointer_and_matches_the_completed_update_model() {
+    for seed in 1..=16u64 {
+        let mut rng = TimingPropertyRng::new(seed ^ 0x7F4A_7C15_9E37_79B9);
+        let count = 6 + rng.below(7);
+        let mut events = Vec::with_capacity(count);
+        for _ in 0..count {
+            let kind = match rng.below(6) {
+                0 => InputKind::Move { cursor: PROP_ON },
+                1 => InputKind::Move { cursor: PROP_OFF },
+                2 => InputKind::Button { button: Button::Z, down: rng.below(2) == 0 },
+                3 => InputKind::Button { button: Button::X, down: rng.below(2) == 0 },
+                4 => InputKind::Button { button: Button::MouseLeft, down: rng.below(2) == 0 },
+                _ => InputKind::Button { button: Button::MouseRight, down: rng.below(2) == 0 },
+            };
+            let time_ms = 1048.75 + rng.below(4) as f64 * 0.25;
+            events.push(TimedInput { time_ms, kind, stamp_qpc: 0 });
+        }
+        let is_key = |ev: &TimedInput| matches!(ev.kind, InputKind::Button { button: Button::Z | Button::X, .. });
+        let mut canonical = Vec::with_capacity(events.len());
+        for ev in &events {
+            if is_key(ev) {
+                canonical.push(*ev);
+            }
+        }
+        for ev in &events {
+            if !is_key(ev) {
+                canonical.push(*ev);
+            }
+        }
+        let mut model = FrameTimingModel::new();
+        for ev in &canonical {
+            model.apply(ev);
+        }
+        let expected_result = model.hit.then_some((Judgement::Great, 1048.75, false));
+        let mut chunkings = vec![vec![events.len()], vec![1; events.len()]];
+        let mut random_chunks = Vec::new();
+        let mut remaining = events.len();
+        while remaining > 0 {
+            let take = 1 + rng.below(remaining.min(5));
+            random_chunks.push(take);
+            remaining -= take;
+        }
+        chunkings.push(random_chunks);
+        let mut signatures = Vec::new();
+        for chunks in chunkings {
+            let ctx = format!("seed {seed} chunks {chunks:?}");
+            let got = run_frame_timing_case(&events, &chunks);
+            assert_eq!(got.0, expected_result, "{ctx}: result");
+            assert_eq!(got.1, model.frames, "{ctx}: recorded frames");
+            assert_eq!(got.2, [model.z, model.x, model.ml, model.mr], "{ctx}: input state");
+            assert_eq!(got.3, model.cursor, "{ctx}: cursor");
+            assert_eq!(got.4, 1048.75, "{ctx}: frame timing never advances the update clock on a report");
+            signatures.push(got);
+        }
+        for signature in &signatures[1..] {
+            assert_eq!(signature, &signatures[0], "seed {seed}: batch split changes the frame-timing outcome");
+        }
+    }
 }

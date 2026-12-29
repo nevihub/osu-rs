@@ -95,6 +95,7 @@ pub(crate) struct TriggerQueue {
 // for that position and only read by the thread that won the CAS on `dequeue`; the
 // per-cell sequence number (release/acquire) orders the two.
 unsafe impl Sync for TriggerQueue {}
+// SAFETY: sending the whole queue moves it to one thread, and `Trigger` is plain data.
 unsafe impl Send for TriggerQueue {}
 
 impl TriggerQueue {
@@ -661,5 +662,109 @@ mod tests {
 
         done.store(true, Ordering::Relaxed);
         stopper.join().unwrap();
+    }
+
+    #[test]
+    fn trigger_queue_small_concurrent_wrap_preserves_every_trigger() {
+        use std::sync::Arc;
+
+        const PRODUCERS: u32 = 2;
+        const PER_PRODUCER: u32 = 4;
+        let q = Arc::new(TriggerQueue::new(4));
+        let producers: Vec<_> = (0..PRODUCERS)
+            .map(|p| {
+                let q = Arc::clone(&q);
+                std::thread::spawn(move || {
+                    for i in 0..PER_PRODUCER {
+                        let sample = p * PER_PRODUCER + i;
+                        while !q.push(Trigger { sample, ..Trigger::default() }) {
+                            std::thread::yield_now();
+                        }
+                    }
+                })
+            })
+            .collect();
+        let mut seen = Vec::new();
+        while seen.len() < (PRODUCERS * PER_PRODUCER) as usize {
+            if let Some(t) = q.pop() {
+                seen.push(t.sample);
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        seen.sort_unstable();
+        let expected: Vec<u32> = (0..PRODUCERS * PER_PRODUCER).collect();
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn trigger_queue_many_producers_and_consumers_keep_each_producers_order() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const PRODUCERS: u32 = 4;
+        const PER_PRODUCER: u32 = 64;
+        const CONSUMERS: usize = 2;
+        const TOTAL: usize = (PRODUCERS * PER_PRODUCER) as usize;
+        let q = Arc::new(TriggerQueue::new(32));
+        let producers: Vec<_> = (0..PRODUCERS)
+            .map(|p| {
+                let q = Arc::clone(&q);
+                std::thread::spawn(move || {
+                    for i in 0..PER_PRODUCER {
+                        let sample = p * PER_PRODUCER + i;
+                        while !q.push(Trigger { sample, ..Trigger::default() }) {
+                            std::thread::yield_now();
+                        }
+                    }
+                })
+            })
+            .collect();
+        let popped = Arc::new(AtomicUsize::new(0));
+        let consumers: Vec<_> = (0..CONSUMERS)
+            .map(|_| {
+                let q = Arc::clone(&q);
+                let popped = Arc::clone(&popped);
+                std::thread::spawn(move || {
+                    let mut mine = Vec::new();
+                    while popped.load(Ordering::Relaxed) < TOTAL {
+                        match q.pop() {
+                            Some(t) => {
+                                popped.fetch_add(1, Ordering::Relaxed);
+                                mine.push(t.sample);
+                            }
+                            None => std::thread::yield_now(),
+                        }
+                    }
+                    mine
+                })
+            })
+            .collect();
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        let mut seen = Vec::new();
+        for consumer in consumers {
+            let mine = consumer.join().unwrap();
+            let mut last = vec![None; PRODUCERS as usize];
+            for &sample in &mine {
+                let p = (sample / PER_PRODUCER) as usize;
+                let i = sample % PER_PRODUCER;
+                if let Some(previous) = last[p] {
+                    assert!(
+                        i > previous,
+                        "producer {p} arrived out of order to one consumer: {previous} then {i}"
+                    );
+                }
+                last[p] = Some(i);
+            }
+            seen.extend(mine);
+        }
+        seen.sort_unstable();
+        let expected: Vec<u32> = (0..PRODUCERS * PER_PRODUCER).collect();
+        assert_eq!(seen, expected);
     }
 }

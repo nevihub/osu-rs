@@ -2,6 +2,8 @@
 //! folder watcher and the CLI replay report. No window, sound or GPU: everything here reads
 //! replay files and beatmap bytes and returns plain data the app draws or prints.
 
+#![forbid(unsafe_code)]
+
 pub mod api_mods;
 pub mod practice_report;
 pub mod replay_analysis;

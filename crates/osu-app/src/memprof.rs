@@ -133,6 +133,7 @@ fn forget(ptr: *mut u8, size: usize) {
 // SAFETY: forwards every call to `System` unchanged; the bookkeeping only reads the pointers and sizes.
 unsafe impl GlobalAlloc for Prof {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        // SAFETY: forwards `l`, which the caller upholds valid for `GlobalAlloc::alloc`.
         let p = unsafe { System.alloc(l) };
         LIVE.fetch_add(l.size(), Ordering::Relaxed);
         note_main_alloc();
@@ -140,6 +141,7 @@ unsafe impl GlobalAlloc for Prof {
         p
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        // SAFETY: forwards `l`, which the caller upholds valid for `GlobalAlloc::alloc_zeroed`.
         let p = unsafe { System.alloc_zeroed(l) };
         LIVE.fetch_add(l.size(), Ordering::Relaxed);
         note_main_alloc();
@@ -149,10 +151,12 @@ unsafe impl GlobalAlloc for Prof {
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         forget(p, l.size());
         LIVE.fetch_sub(l.size(), Ordering::Relaxed);
+        // SAFETY: forwards the caller's live block `p` and its layout `l` to the system allocator.
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
         forget(p, l.size());
+        // SAFETY: forwards the caller's valid `p`, `l` and `new` to `GlobalAlloc::realloc`.
         let q = unsafe { System.realloc(p, l, new) };
         LIVE.fetch_add(new, Ordering::Relaxed);
         LIVE.fetch_sub(l.size(), Ordering::Relaxed);

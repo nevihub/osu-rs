@@ -99,7 +99,7 @@ fi
 if [ -z "${PYTHON:-}" ]; then
   if [ "$IS_WINDOWS" = 1 ]; then PYTHON=python; else PYTHON=python3; fi
 fi
-if printf '%s\n' "$PATHS" | grep -qE '^(reference/|tools/(differential|lazer-oracle|test-support)/)'; then
+if printf '%s\n' "$PATHS" | grep -qE '^(reference/|tools/ci/needs-reference-data\.txt$|tools/(differential|lazer-oracle|test-support)/)'; then
   WORKSPACE=1
 elif [ "$WORKSPACE" = 0 ] && [ -n "$CRATES" ]; then
   CRATES="$("$PYTHON" -I tools/differential/downstream.py $CRATES)" || exit 1
@@ -186,6 +186,44 @@ else
   : >"$SUMMARY_FILE"
 fi
 
+review_diff() {
+  local base=("--cached") review=()
+  if [ -n "$RANGE" ]; then base=("$RANGE"); fi
+  if [ -n "${OSU_RS_EVIDENCE_REVIEW:-}" ]; then review=(--review "$OSU_RS_EVIDENCE_REVIEW"); fi
+  git diff --no-ext-diff --no-textconv --binary "${base[@]}" >"$LOG_DIR/change.diff" || return 1
+  if [ ! -s "$LOG_DIR/change.diff" ]; then
+    [ -z "$PATHS" ] || return 1
+    echo "empty change"
+    return 0
+  fi
+  "$PYTHON" -I tools/check/evidence_guard.py diff "$LOG_DIR/change.diff" \
+    --author "${OSU_RS_AUTHOR:-$(git config user.name || true)}" ${review[@]+"${review[@]}"}
+}
+
+run_tests() {
+  cargo nextest list --locked --cargo-profile fasttest ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} \
+    --message-format json >"$LOG_DIR/inventory.json" || return 1
+  NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --locked --cargo-profile fasttest ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} \
+    -j 2 --message-format libtest-json-plus >"$LOG_DIR/results.jsonl"
+}
+
+if run_logged evidence review_diff; then
+  add_summary "evidence review: ok — $LAST_LINE"
+else
+  add_summary "evidence review: FAIL — $LAST_LINE"
+  FAILURES=$((FAILURES + 1))
+fi
+
+if run_logged architecture "$PYTHON" -I -B tools/check/architecture.py &&
+   run_logged test-map "$PYTHON" -I -B tools/check/architecture.py --check-map &&
+   run_logged check-tools "$PYTHON" -I -B -m unittest discover -s tools/check &&
+   run_logged verify-tools "$PYTHON" -I -B -m unittest discover -s tools/verify; then
+  add_summary "architecture and verification tools: ok"
+else
+  add_summary "architecture and verification tools: FAIL"
+  exit 1
+fi
+
 if run_logged fixtures "$PYTHON" -I tools/differential/fixtures.py; then
   add_summary "fixture integrity: ok — $LAST_LINE"
 else
@@ -211,8 +249,17 @@ else
     add_summary "clippy -D warnings ($CRATE_LIST): FAIL"
     FAILURES=$((FAILURES + 1))
   fi
-  if run_logged tests cargo nextest run --cargo-profile fasttest ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} -j 2; then
+  if run_logged tests run_tests; then
     add_summary "tests nextest fasttest -j 2 ($CRATE_LIST): ok${LAST_LINE:+ — $LAST_LINE}"
+    scope=(--crates "$CRATES")
+    if [ "$WORKSPACE" = 1 ]; then scope=(--workspace); fi
+    if run_logged private "$PYTHON" -I tools/check/evidence_guard.py verify-private \
+       --inventory "$LOG_DIR/inventory.json" --results "$LOG_DIR/results.jsonl" "${scope[@]}"; then
+      add_summary "private reference tests: ok — $LAST_LINE"
+    else
+      add_summary "private reference tests: FAIL — $LAST_LINE"
+      FAILURES=$((FAILURES + 1))
+    fi
   else
     add_summary "tests nextest fasttest -j 2 ($CRATE_LIST): FAIL"
     FAILURES=$((FAILURES + 1))

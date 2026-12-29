@@ -1,0 +1,143 @@
+# Verification manifests and reports
+
+`tools/verify/verify.py` is a standard-library Python 3.10+ CLI for moving a verification run between machines:
+it describes the workspace with portable source and fixture manifests, checks a checkout before running,
+runs commands in isolated target/cache directories, writes a machine-readable report, and validates reports
+before integration. Run it from the repository root with `python3 -I tools/verify/verify.py`.
+
+## Manifests and preflight
+
+A manifest records the relative POSIX paths, sizes, kinds and SHA-256 values under explicit source and fixture
+roots. Source text (valid UTF-8 without a NUL byte) is normalized from CRLF and lone CR to LF before hashing,
+so Linux, macOS and Windows checkouts agree. Source binary files are hashed as exact bytes. Fixture files are
+always hashed as exact bytes, including text fixtures, so fixture line-ending changes are detected.
+
+Paths must be safe relative paths: no absolute path, drive letter, `..`, `.`, empty segment, backslash, control
+character or NUL. Symlinks inside scanned roots are rejected. Default excluded names are `.git`, `target`,
+`__pycache__`, `.pytest_cache` and `.verify-state`; add more with `--exclude` (name or relative glob). The
+effective roots and excludes are stored in the manifest, and the manifest carries a digest over its canonical
+body. Loading rejects a bad digest, unsafe path, malformed entry, duplicate path or path outside its roots.
+
+```sh
+python3 -I tools/verify/verify.py manifest --root . \
+  --source crates --source tools --fixture reference/golden \
+  --output snapshot.json
+
+python3 -I tools/verify/verify.py preflight --root . --manifest snapshot.json --json
+
+python3 -I tools/verify/verify.py diff --old base.json --new snapshot.json
+```
+
+`preflight` rescans the workspace with the manifest's stored scope and reports `changed`, `missing` and
+`unlisted` files. It exits 0 only on an exact match and otherwise exits 1. `diff` prints `changed_files` and
+per-file added/removed/modified details. Keep manifests, plans and state outside scanned roots (or exclude
+them) so writing a manifest does not add an unlisted file to the next scan.
+
+## Plan
+
+A plan is JSON; paths in `snapshot` and `base_snapshot` are relative to the plan file's folder (or absolute).
+
+```json
+{
+  "schema": 1,
+  "kind": "verify-plan",
+  "snapshot": "snapshot.json",
+  "base_snapshot": "base.json",
+  "commands": [
+    {"id": "tests", "kind": "test", "argv": ["cargo", "nextest", "run", "--cargo-profile", "fasttest", "-p", "osu-core"]},
+    {"id": "perf", "kind": "performance",
+     "argv": ["bash", "tools/check/speed-budget.sh", "--only", "scroll"],
+     "metrics": [
+       {"name": "scroll_p99_ms", "pattern": "song_select_scroll_p99_ms +([0-9.]+)", "budget_max": 0.210}
+     ]},
+    {"id": "clippy", "kind": "command", "argv": ["cargo", "clippy", "-p", "osu-core", "--all-targets", "--", "-D", "warnings"]}
+  ],
+  "review": {"required": true}
+}
+```
+
+- `commands` is non-empty; ids are unique. `argv` is run without a shell; `timeout` is optional seconds
+  (default 1800). Unknown fields are rejected.
+- `kind: "test"` parses the command's real output (`auto` detects nextest, cargo test and pytest summaries;
+  or set `parser` to `nextest`, `cargo-test` or `pytest`). A missing summary, zero passed tests, any failed
+  test or a nonzero exit fails the command. Cargo test `ignored` and nextest/pytest `skipped` are reported as
+  `skipped`.
+- `kind: "performance"` requires at least one metric. Each `pattern` must have a capture group; the last match
+  in combined stdout/stderr is parsed as a finite number. `budget_min`/`budget_max` are optional; a value
+  outside a budget fails the command. Missing output fails parsing.
+- `kind: "command"` must exit 0.
+- `review.required` defaults to false when `review` is absent and to true when `"review": {}` is given.
+
+## Running
+
+```sh
+python3 -I tools/verify/verify.py run --root . --plan verify-plan.json \
+  --state-dir /tmp/osu-verify-state --report report.json --review review.json \
+  --machine-id mac-mini --toolchain-id rust-1.100.1
+```
+
+`run` first preflights the workspace against `snapshot`; a mismatch exits 1 before any command and writes no
+report. Machine and toolchain ids default to detected host/toolchain values; the override flags are useful
+for deterministic tests. The isolation key is a 32-hex hash of machine id, toolchain id and snapshot digest.
+Under `--state-dir` (default `<root>/.verify-state`), target and cache directories are
+`target/<key>` and `cache/<key>`. Commands receive isolated `CARGO_TARGET_DIR`, `VERIFY_TARGET_DIR`,
+`VERIFY_CACHE_DIR`, `XDG_CACHE_HOME` and `PYTHONPYCACHEPREFIX`; different machines, toolchains or snapshots
+never share those directories.
+
+The report is JSON written atomically (`--report -` prints it). It includes `snapshot`, `base_snapshot`,
+`plan_sha256`, `changed_files` (source and fixture paths differing from `base_snapshot`; empty when no base
+snapshot is declared), `machine`,
+`toolchain`, `run_key`, isolated directory paths, per-command `exit_code`, `timed_out`, `duration_ms`,
+`status`, stdout/stderr/output hashes, parsed `tests`, parsed `performance`, and top-level aggregated
+`tests` (passed/failed/skipped), `performance`, `review`, `failures` and `ok`. Command failures still write the
+report with `ok: false` and exit 1; a report is never marked green from a flag alone.
+
+Review input:
+
+```json
+{
+  "reviewer": "astra-6.3",
+  "verdict": "approved",
+  "snapshot": "<snapshot digest>",
+  "changed_files": ["src/file.rs"],
+  "findings": []
+}
+```
+
+`verdict` is `approved`, `rejected` or `changes_requested`; `changed_files` must match the plan's expected
+change set exactly, `snapshot` must match, and blocking findings reject the review. Review statuses are
+`approved`, `rejected`, `stale`, `mismatched`, `invalid`, `missing` or `not_required`.
+
+## Integration gate
+
+```sh
+python3 -I tools/verify/verify.py integrate --root . --plan verify-plan.json \
+  --reports /tmp/report-mac.json /tmp/report-windows.json --json
+```
+
+Integration preflights the local workspace against the expected snapshot, then validates every report.
+It accepts reports from multiple machines and toolchains but rejects any report that is:
+
+- **stale**: snapshot, base snapshot or plan digest differs from the current plan, or the workspace drifted;
+- **mismatched**: wrong changed files, `run_key` that does not match machine id + toolchain id + snapshot,
+  target/cache paths not keyed by `run_key`, command ids/argv/kinds not matching the plan, unsafe paths,
+  metric budgets differing from the plan, recorded status or `ok` contradicting derived evidence, or
+  top-level tests/performance not matching command outcomes;
+- **incomplete**: missing required fields, command outcomes, output hashes, test summaries, performance
+  metrics or required review;
+- **failing**: nonzero exit code, timeout, failed tests, zero passed tests, performance outside budget,
+  rejected/blocking review, or a report marked failed.
+
+It re-derives test and performance acceptance from the recorded counts, exit codes, values and plan budgets
+instead of trusting reported `status`/`ok` flags. Success prints `{"ok": true, "reports": [...], ...}` and
+exits 0; rejection exits 1 with `{kind, message}` errors under `--json`.
+
+## Tests
+
+```sh
+python3 -I tools/verify/test_verify.py
+```
+
+Unit tests cover manifests, line-ending normalization, exact fixtures, path validation, preflight, diff,
+isolated runs, all report sections, review handling, cross-machine integration and stale/mismatched/
+incomplete/failing/self-attested-green negative cases using temporary fixtures only.

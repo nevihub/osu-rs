@@ -3,7 +3,7 @@ use super::*;
 fn player() -> (App, Box<dyn std::any::Any>) {
     let map = crate::manifest_dir().join("../../reference/maps/catmull.osu");
     let (mut app, dev) = super::super::resume_tests::test_app_with_map(&std::fs::read(map).unwrap());
-    app.pause.paused = false;
+    app.pause.flow = PauseFlow::Playing;
     app.key(KeyCode::ControlLeft, true, false);
     (app, dev)
 }

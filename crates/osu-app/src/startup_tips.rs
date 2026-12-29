@@ -414,6 +414,7 @@ mod win {
     /// Whether the default sound output sits on a Bluetooth device: the endpoint's topology connector says which
     /// device it is wired to, and Bluetooth ones are `bthenum` / `bthle...` instances.
     pub fn bluetooth_output() -> Option<bool> {
+        // SAFETY: COM is initialized and uninitialized on this thread; each COM call uses an interface returned by the previous one, and `CoTaskMemFree` frees the id returned by the API.
         unsafe {
             let inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
             let r = (|| -> Option<bool> {
@@ -442,6 +443,7 @@ mod win {
     /// Two different, real GPUs for "minimum power" and "high performance" is a hybrid PC (Windows' own definition of
     /// which is the power-saving and which the fast adapter).
     pub fn hybrid() -> Option<Hybrid> {
+        // SAFETY: DXGI factory and adapter calls need no COM initialization; each descriptor is read from the struct the API filled.
         unsafe {
             let f: IDXGIFactory6 = CreateDXGIFactory1().ok()?;
             let pick = |p: DXGI_GPU_PREFERENCE| -> Option<(String, i64, bool)> {
@@ -470,6 +472,7 @@ mod win {
 
     /// The power calls: on battery, power saver on, has a battery, power mode is Best performance.
     pub fn power() -> Power {
+        // SAFETY: the power calls take initialized out-structs or point at a local GUID; a non-null scheme pointer is freed with `LocalFree`.
         unsafe {
             let mut st = SYSTEM_POWER_STATUS::default();
             let status = GetSystemPowerStatus(&mut st).is_ok();
@@ -514,6 +517,7 @@ mod win {
     fn overlay() -> Option<GUID> {
         use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
         use windows::core::{PCSTR, w};
+        // SAFETY: `powrprof.dll` is loaded and the symbol is looked up by name before its `FARPROC` is transmuted to the documented `PowerGetEffectiveOverlayScheme` signature and called with a valid out-pointer.
         unsafe {
             let lib = LoadLibraryW(w!("powrprof.dll")).ok()?;
             let f = GetProcAddress(lib, PCSTR(c"PowerGetEffectiveOverlayScheme".as_ptr().cast()))?;

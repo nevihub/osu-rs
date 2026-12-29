@@ -28,14 +28,17 @@ fn note() {
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         note();
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract; forward the request unchanged.
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         note();
+        // SAFETY: the caller passes a live allocation from this allocator for `l`; forward the free unchanged.
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         note();
+        // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract; forward the resize unchanged.
         unsafe { System.realloc(p, l, n) }
     }
 }

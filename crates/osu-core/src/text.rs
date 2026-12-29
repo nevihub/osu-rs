@@ -1,5 +1,5 @@
 //! Text that several places keep: a clone shares it.
-use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{alloc::{Layout, alloc, dealloc, handle_alloc_error}, ptr::NonNull};
 
 /// Text that never changes once made. A big library's titles, tags, names and hashes are held by the library and by song select:
@@ -61,7 +61,10 @@ impl Drop for Text {
     fn drop(&mut self) {
         // As `Arc`: every other holder's reads (`Release`) are over before (`Acquire`) the last one frees the block.
         if !std::ptr::eq(self.0.as_ptr(), &EMPTY) && self.head().count.fetch_sub(1, Ordering::Release) == 1 {
-            fence(Ordering::Acquire);
+            // The final decrement belongs to the other holders' release sequences.
+            // Like Arc under ThreadSanitizer, acquire through the count itself so the
+            // synchronization is visible to tools that cannot model standalone fences.
+            self.head().count.load(Ordering::Acquire);
             // SAFETY: this was the last holder of a heap block made by `From<&str>` with the same layout.
             unsafe { dealloc(self.0.as_ptr().cast(), layout(self.head().len)) }
         }

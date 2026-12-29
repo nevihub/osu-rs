@@ -106,6 +106,9 @@ Most Rust types keep lazer's class name. Where a name was shortened, the `// laz
 
 ## Layout and owners
 
+See the [subsystem guides](architecture/README.md) and [generated dependency and test map](architecture/MAP.md).
+The replay integration tests also use osu-core and osu-library. These two dependencies are restricted to tests by the architecture check.
+
 Each worker owns one folder and edits only that folder. A change you need in another folder goes in your report as a proposal.
 
 | Folder | Job | May depend on |
@@ -115,7 +118,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 | `crates/osu-render` | Draws a `Scene` (a list of shapes). Knows no game rules. | `wgpu`, `winit`, `bytemuck`, `fontdue`, `image`, `pollster` |
 | `crates/osu-judge` | Hit judging, combo, accuracy. Headless. Matches lazer's judge files. | `osu-core`, `serde_json` |
 | `crates/osu-stretch` | Speed change that keeps pitch. Pure maths, no sound device. | nothing |
-| `crates/osu-library` | Finds maps in the user's lazer library (read-only) and in `.osz` files. | `osu-pp`, `zip`, `serde_json`, `md5`, `windows-sys` (Windows) |
+| `crates/osu-library` | Finds maps in the user's lazer library (read-only) and in `.osz` files. | `osu-core`, `osu-pp`, `zip`, `serde_json`, `md5`, `windows-sys` (Windows) |
 | `crates/osu-skin` | Reads a lazer skin: files, `skin.ini`, images, sounds. No drawing. | `image`, `zip`, `serde_json`, `sha2` |
 | `crates/osu-ui` | A small retained layer copied from osu-framework (drawables, layout, transforms, easing, hit-testing) that writes a `Scene`; lazer screens are ported onto it. Checked against `framework-fixtures` oracle output. | `osu-render`, `image` |
 | `crates/osu-lazer` | Lazer's game-side UI and gameplay drawables ported onto `osu-ui` (pause overlay, dialog buttons, Argon pieces, ...). Headless; checked with tree, event and pixel compares against the oracle. | `osu-ui`, `osu-render`, `osu-core`, `osu-judge`, `image`, `memchr`, `icu_collator` |

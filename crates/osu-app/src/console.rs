@@ -19,6 +19,7 @@ mod imp {
 
     fn valid(h: STD_HANDLE) -> bool {
         // `GetStdHandle` is an error for INVALID_HANDLE_VALUE and gives a null handle when none was passed in.
+        // SAFETY: `GetStdHandle` takes a standard-handle id by value and needs no setup.
         unsafe { GetStdHandle(h) }.is_ok_and(|h| !h.is_invalid())
     }
 
@@ -28,11 +29,13 @@ mod imp {
             return;
         }
         // No console of our own: use the parent's (a terminal). Fails for a double-click, where there is none.
+        // SAFETY: `AttachConsole` takes the parent process id constant and no pointers.
         if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
             HAS_OUTPUT.store(out || err, Ordering::Relaxed);
             return;
         }
         let conout = || {
+            // SAFETY: `CreateFileW` opens the console device `CONOUT$` with valid flags and a null overlapped pointer.
             unsafe {
                 CreateFileW(w!("CONOUT$"), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None::<HANDLE>)
             }
@@ -40,6 +43,7 @@ mod imp {
         };
         let mut ok = out || err;
         for (set, which) in [(out, STD_OUTPUT_HANDLE), (err, STD_ERROR_HANDLE)] {
+            // SAFETY: `h` is a valid console handle from `conout`; `SetStdHandle` only records it for the process.
             if !set && let Some(h) = conout() && unsafe { SetStdHandle(which, h) }.is_ok() {
                 ok = true;
             }
@@ -52,6 +56,7 @@ mod imp {
             return;
         }
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated UTF-16 that outlives the call, and the message box has no owner window.
         unsafe { MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("osu-rs"), MB_OK | MB_ICONERROR) };
     }
 }

@@ -3,6 +3,8 @@
 //! The app owns the window, the sound and the game. It feeds [`Event`]s to [`Menu::handle`], calls
 //! [`Menu::update`] once per frame, draws with [`Menu::build`], and reacts to the returned [`Action`]s.
 
+#![forbid(unsafe_code)]
+
 mod colour;
 mod draw;
 pub mod filter;

@@ -11,6 +11,8 @@
 //! Frame cost is proportional to what changed. The public geometry accessors
 //! (`draw_info`, `draw_size`, `screen_space_draw_quad`, ...) still compute from the properties on demand and are not for hot loops.
 
+#![forbid(unsafe_code)]
+
 pub(crate) mod cache;
 pub mod colour;
 pub mod dump;

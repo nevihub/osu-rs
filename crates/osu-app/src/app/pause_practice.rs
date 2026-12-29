@@ -14,8 +14,8 @@ pub(super) struct Controls {
 impl App {
     pub(super) fn pause_controls(&self) -> Option<Controls> {
         (!crate::edition::pure() && self.screen == PlayPhase::Pause
-            && self.pause.paused
-            && !self.resume.waiting
+            && self.pause.flow.paused()
+            && !self.pause.flow.waiting()
             && self.fail_at.is_none()
             && self.watch.replay.is_none()
             && !self.args.auto)

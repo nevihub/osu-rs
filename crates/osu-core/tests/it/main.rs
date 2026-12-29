@@ -1,5 +1,6 @@
 mod golden;
 mod golden_samples;
+mod malformed_beatmap;
 mod mod_goldens;
 mod samples_rules;
 mod storyboard_start;

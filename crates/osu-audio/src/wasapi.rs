@@ -553,9 +553,11 @@ pub(crate) fn list_wasapi_output_devices() -> Vec<crate::OutputDevice> {
     let Ok(collection) = (unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
         return Vec::new();
     };
+    // SAFETY: `collection` is a live `IMMDeviceCollection` returned above; `GetCount` reads its length.
     let count = unsafe { collection.GetCount() }.unwrap_or(0);
     let mut out = Vec::with_capacity(count as usize);
     for i in 0..count {
+        // SAFETY: `i` is below the count just read from this live collection.
         if let Ok(dev) = unsafe { collection.Item(i) }
             && let Some(id) = read_device_id(&dev)
             && !out.iter().any(|d: &crate::OutputDevice| d.id == id)
@@ -1438,8 +1440,8 @@ fn run_wasapi_thread<F>(
         }
     };
 
-    // SAFETY: COM is initialized on this thread; creates the standard `MMDeviceEnumerator`.
     let enumerator: IMMDeviceEnumerator =
+        // SAFETY: COM is initialized on this thread; creates the standard `MMDeviceEnumerator`.
         match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
             Ok(e) => e,
             Err(e) => {
@@ -1454,9 +1456,11 @@ fn run_wasapi_thread<F>(
     let named_device = wanted_device.as_deref().and_then(|wanted| {
         // SAFETY: Enumerates active render endpoints to match by endpoint ID first, then friendly name.
         let collection = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }.ok()?;
+        // SAFETY: `collection` is a live endpoint collection returned above; `GetCount` reads its length.
         let count = unsafe { collection.GetCount() }.ok()?;
         let mut by_name = None;
         for i in 0..count {
+            // SAFETY: `i` is below the collection's count just read.
             if let Ok(dev) = unsafe { collection.Item(i) } {
                 if read_device_id(&dev).as_deref() == Some(wanted) {
                     return Some(dev);
@@ -1469,9 +1473,9 @@ fn run_wasapi_thread<F>(
         by_name
     });
 
-    // SAFETY: Queries the default console render endpoint when no specific device was matched.
     let device = match named_device {
         Some(d) => d,
+        // SAFETY: `enumerator` is live; asking for the default render console endpoint needs no inputs.
         None => match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) } {
             Ok(d) => d,
             Err(e) if e.code() == HRESULT_NOT_FOUND => {
