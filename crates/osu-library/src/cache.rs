@@ -305,6 +305,35 @@ pub(crate) fn write(dir: &Path, index: &Path, stamp: Stamp, l: &Loaded) -> bool 
 
 // ---- reading ----
 
+/// An in-memory file reference from `Out::file`. Scanning a set only needs
+/// the names, so leave the hashes packed until a file is requested.
+pub(crate) enum FileRef<'a> {
+    Hash(&'a [u8]),
+    Text(&'a str),
+}
+
+impl FileRef<'_> {
+    pub(crate) fn append_to(self, out: &mut String) {
+        match self {
+            Self::Hash(bytes) => {
+                out.reserve(64);
+                for &b in bytes {
+                    let hex = b"0123456789abcdef";
+                    out.push(hex[usize::from(b >> 4)] as char);
+                    out.push(hex[usize::from(b & 15)] as char);
+                }
+            }
+            Self::Text(name) => out.push_str(name),
+        }
+    }
+
+    pub(crate) fn into_string(self) -> String {
+        let mut out = String::new();
+        self.append_to(&mut out);
+        out
+    }
+}
+
 pub(crate) struct In<'a> {
     pub(crate) b: &'a [u8],
     pub(crate) at: usize,
@@ -347,10 +376,10 @@ impl<'a> In<'a> {
         Some(std::str::from_utf8(self.take(n)?).ok()?.to_owned())
     }
     /// What [`Out::file`] wrote; `None` at the end and for any other byte, which is passed.
-    pub(crate) fn file(&mut self) -> Option<String> {
+    pub(crate) fn file(&mut self) -> Option<FileRef<'a>> {
         match self.u8()? {
-            1 => Some(self.take(32)?.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| char::from(b"0123456789abcdef"[usize::from(n)])).collect()),
-            2 => self.str(),
+            1 => Some(FileRef::Hash(self.take(32)?)),
+            2 => Some(FileRef::Text(self.text()?)),
             _ => None,
         }
     }

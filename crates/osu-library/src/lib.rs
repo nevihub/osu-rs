@@ -148,9 +148,11 @@ impl OsuFiles {
     /// The file of difficulty `index` of `set`, the set these were made for.
     pub(crate) fn get(&self, set: &SongSet, index: usize) -> Option<String> {
         let (d, mut block) = (set.difficulties.get(index)?, cache::In::new(&self.0));
-        (0..index).for_each(|_| drop(block.file()));
+        for _ in 0..index {
+            let _ = block.file();
+        }
         let is_cut = self.0.get(block.at) == Some(&CUT);
-        Some(block.file().unwrap_or_else(|| usual_name(set, d).iter().flat_map(|part| part.split(|c| is_cut && cut(c))).collect()))
+        Some(block.file().map(cache::FileRef::into_string).unwrap_or_else(|| usual_name(set, d).iter().flat_map(|part| part.split(|c| is_cut && cut(c))).collect()))
     }
 }
 
@@ -204,17 +206,24 @@ impl LazerFiles {
     }
 
     pub(crate) fn blob(&self) -> String {
-        self.iter().flat_map(|(name, hash)| [name, "\0", &hash, "\0"].map(str::to_owned)).collect()
+        let mut out = String::with_capacity(self.0.len());
+        for (name, hash) in self.iter() {
+            out.push_str(name);
+            out.push('\0');
+            hash.append_to(&mut out);
+            out.push('\0');
+        }
+        out
     }
 
     fn hash_for(&self, name: &str) -> Option<String> {
         self.iter().find(|(k, _)| *k == name).or_else(|| {
             let want = norm_name(name);
-            self.iter().find(|(k, _)| norm_name(k) == want)
-        }).map(|(_, hash)| hash)
+            self.iter().find(|(k, _)| matches_normalized(k, &want))
+        }).map(|(_, hash)| hash.into_string())
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, String)> {
+    fn iter(&self) -> impl Iterator<Item = (&str, cache::FileRef<'_>)> {
         let mut block = cache::In::new(&self.0);
         std::iter::from_fn(move || Some((block.text()?, block.file()?)))
     }
@@ -302,6 +311,16 @@ fn trace_lap(what: &str, t: &mut std::time::Instant) {
 
 fn norm_name(s: &str) -> String {
     s.replace('\\', "/").to_lowercase()
+}
+
+/// The requested name has already been normalized. Avoid allocating a
+/// lowercase copy of every candidate on a missing or case-mismatched lookup.
+fn matches_normalized(name: &str, want: &str) -> bool {
+    if name.is_ascii() && !name.contains('\\') {
+        name.eq_ignore_ascii_case(want)
+    } else {
+        norm_name(name) == want
+    }
 }
 
 impl Library {
@@ -573,7 +592,7 @@ impl Library {
         set.difficulties.first()?;
         if let SetFiles::Lazer(map) = &set.files {
             let root = self.lazer_root.as_ref()?;
-            if !map.iter().all(|(_, h)| lazer::hash_path(root, &h).is_ok_and(|p| p.is_file())) {
+            if !map.iter().all(|(_, h)| lazer::hash_path(root, &h.into_string()).is_ok_and(|p| p.is_file())) {
                 return None;
             }
         }
@@ -660,7 +679,7 @@ impl Library {
             SetFiles::Folder { root, name: folder } => open_in_folder(&self.stable_dir(*root, folder)?, name),
             SetFiles::Dir(d) => {
                 let want = norm_name(name);
-                let rel = d.names.iter().find(|n| norm_name(n) == want).ok_or_else(missing)?;
+                let rel = d.names.iter().find(|n| matches_normalized(n, &want)).ok_or_else(missing)?;
                 open_path(d.dir.join(rel))
             }
         }

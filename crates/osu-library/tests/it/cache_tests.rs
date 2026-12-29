@@ -127,6 +127,33 @@ fn repeated_texts_are_shared_and_the_cache_stays_the_same_bytes() {
     assert!(!same(&a.title, &back.sets[1].title));
 }
 
+#[test]
+fn packed_file_search_keeps_exact_first_then_first_normalized_match() {
+    let hash = "0123456789abcdef".repeat(4);
+    let upper = hash.to_uppercase();
+    let blob = format!("Sub\\HiT.wav\0{hash}\0sub/hit.wav\0{upper}\0Äudio.ogg\0track\0K.png\0kelvin\0");
+    let files = LazerFiles::from_blob(&blob);
+    assert_eq!(files.hash_for("sub/hit.wav"), Some(upper));
+    assert_eq!(files.hash_for("SUB/hit.WAV"), Some(hash));
+    assert_eq!(files.hash_for("äUDIO.ogg").as_deref(), Some("track"));
+    // Lowercase can change the UTF-8 length.
+    assert_eq!(files.hash_for("k.png").as_deref(), Some("kelvin"));
+    assert_eq!(files.hash_for("sub/absent.wav"), None);
+    assert_eq!(files.blob(), blob);
+}
+
+#[test]
+fn packed_set_names_and_values_survive_a_large_round_trip() {
+    let mut expected = String::new();
+    for i in 0..1300 {
+        expected.push_str(&format!("SB/Image-{i:04}.png\0{i:064x}\0"));
+    }
+    let files = LazerFiles::from_blob(&expected);
+    assert_eq!(files.hash_for("sb\\Image-1299.png"), Some(format!("{:064x}", 1299)));
+    assert_eq!(files.iter().count(), 1300);
+    assert_eq!(files.blob(), expected);
+}
+
 /// A hash or a file name comes back as the text it was: a sha256 in lower case from 32 bytes, a name osu! gives from the set, any other
 /// as it was. The usual names and the last ones after them take no room.
 #[test]
