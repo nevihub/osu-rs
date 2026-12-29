@@ -242,7 +242,7 @@ pub(crate) fn probe_info(bytes: &Bytes) -> Result<ProbeInfo, AudioError> {
 }
 
 /// Decodes MP3, OGG Vorbis, or WAV bytes fully into interleaved stereo `f32` PCM.
-pub(crate) fn decode_audio_bytes(bytes: Vec<u8>, gapless: bool) -> Result<DecodedAudio, AudioError> {
+pub(crate) fn decode_audio_bytes(bytes: impl Into<Arc<Vec<u8>>>, gapless: bool) -> Result<DecodedAudio, AudioError> {
     decode_audio_range(bytes, gapless, None, None, &|| false).map(|(d, _)| d)
 }
 
@@ -251,17 +251,18 @@ pub(crate) fn decode_audio_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decode
 /// Returns the audio and the millisecond the first returned frame is at. `cancel` is asked between packets and
 /// ends the decode with an error when it says true.
 pub(crate) fn decode_audio_range(
-    bytes: Vec<u8>,
+    bytes: impl Into<Arc<Vec<u8>>>,
     gapless: bool,
     start_ms: Option<f64>,
     max_ms: Option<f64>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(DecodedAudio, f64), AudioError> {
+    let bytes = Bytes(Source::Memory(bytes.into()));
     if bytes.is_empty() {
         return Err(AudioError::Decode("empty audio buffer".into()));
     }
     let mut samples: Vec<f32> = Vec::new();
-    let meta = decode_into(&Bytes::new(bytes), gapless, start_ms, max_ms, cancel, &mut |_, frames| {
+    let meta = decode_into(&bytes, gapless, start_ms, max_ms, cancel, &mut |_, frames| {
         samples.extend_from_slice(frames);
         true
     })?;
@@ -568,8 +569,9 @@ pub(crate) fn resample_stereo_offline(
 }
 
 /// Shares PCM as `Arc<[f32]>` with spare capacity dropped; load-time only, never on the callback thread.
-pub(crate) fn freeze_samples(mut samples: Vec<f32>) -> Arc<[f32]> {
-    samples.shrink_to_fit(); Arc::from(samples.into_boxed_slice())
+pub(crate) fn freeze_samples(samples: Vec<f32>) -> Arc<[f32]> {
+    // Arc copies only the live samples into its own allocation.
+    Arc::from(samples)
 }
 
 /// A sample with no sound in it: what an empty or header-only skin file becomes.
@@ -637,12 +639,17 @@ fn vorbis_headers_only(bytes: &[u8]) -> bool {
 /// Decodes a short sound (hit sound, skin sound). Like [`decode_audio_bytes`], but an
 /// empty file and header-only WAV or Vorbis placeholders load as silence
 /// (skins ship such placeholder files to mute a sound).
-pub(crate) fn decode_sample_bytes(bytes: Vec<u8>, gapless: bool) -> Result<DecodedAudio, AudioError> {
+pub(crate) fn decode_sample_bytes(bytes: impl Into<Arc<Vec<u8>>>, gapless: bool) -> Result<DecodedAudio, AudioError> {
+    let bytes = bytes.into();
     if bytes.is_empty() || wav_without_audio(&bytes) || vorbis_headers_only(&bytes) {
         return Ok(silent_audio(44_100));
     }
+    if let Some(audio) = crate::riff_fallback::plain_pcm16_sample(&bytes) {
+        return Ok(audio);
+    }
     // symphonia turns down some WAVs that BASS plays (GSM, MS ADPCM, odd fmt chunk, cut-off data): decode those by hand.
-    match decode_audio_bytes(bytes.clone(), gapless) {
+    // Both the decoder and the fallback can borrow the same encoded file as the sound plan.
+    match decode_audio_bytes(Arc::clone(&bytes), gapless) {
         Ok(d) => Ok(d),
         Err(e) if crate::riff_fallback::is_riff_wave(&bytes) => crate::riff_fallback::decode_riff_wave(&bytes).or(Err(e)),
         Err(e) => Err(e),
@@ -664,6 +671,30 @@ mod tests {
         assert!(!vorbis_headers_only(&ogg[..end - 1]));
         assert!(!vorbis_headers_only(&ogg[..end + 1]));
         assert!(!vorbis_headers_only(&ogg));
+    }
+
+    #[test]
+    fn sample_bytes_fall_back_to_riff_when_symphonia_rejects_the_file() {
+        // GSM and MS ADPCM WAVs symphonia turns down: sharing the bytes with the symphonia decode must
+        // still reach the RIFF fallback, bit-for-bit the direct fallback decode (these fixtures match
+        // BASS in `riff_fallback::tests::bass_golden`).
+        for name in ["riff/gsm_loud.wav", "riff/adpcm_mono.wav"] {
+            let bytes = data(name);
+            let ours = decode_sample_bytes(bytes.clone(), false).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let direct = crate::riff_fallback::decode_riff_wave(&bytes).unwrap();
+            assert_eq!(ours.frames, direct.frames, "{name}");
+            assert_eq!(ours.sample_rate, direct.sample_rate, "{name}");
+            assert_eq!(
+                ours.samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+                direct.samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+                "{name}: fallback samples changed"
+            );
+        }
+    }
+
+    #[test]
+    fn sample_bytes_reject_garbage() {
+        assert!(matches!(decode_sample_bytes(vec![0x13; 500], true), Err(AudioError::Decode(_))));
     }
 
     // Fixtures in `tests/data`: a 1 s tone with an onset at 20 ms, encoded by ffmpeg/LAME three ways, and what BASS

@@ -65,6 +65,8 @@ pub struct Loaded {
     pub set_files: Option<SetFiles>,
     /// The names of the files of the map's folder (for its own skin pictures); empty for `--osu`.
     pub set_names: Vec<String>,
+    /// The other difficulties in this set that share the beatmap offset.
+    pub offset_siblings: Vec<osu_core::Md5>,
     /// The map's creator and its background picture file (for the results screen).
     pub creator: String,
     /// The difficulty name and the set's online id (for the saved score).
@@ -438,7 +440,7 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         if let Some(read) = &set_files {
             add_set_storyboard(&mut map, &bytes, &set_names, read);
         }
-        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files, set_names, creator: String::new(), difficulty: String::new(), set_id: None, background: None }));
+        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files, set_names, offset_siblings: Vec::new(), creator: String::new(), difficulty: String::new(), set_id: None, background: None }));
     }
     let mut lib = open_library(args)?;
     let (r, _) = choose(&mut lib, args)?;
@@ -496,8 +498,9 @@ pub fn load_difficulty_with_osu<L: std::ops::Deref<Target = Library> + 'static>(
     let background = if d.background_file.is_empty() { None } else { lib.read_file(set_id, &d.background_file).ok() };
     let set_names = lib.file_names(set_id).unwrap_or_default();
     add_set_storyboard(&mut map, &bytes, &set_names, &|name| lib.read_file(set_id, name).ok());
+    let offset_siblings = set.audio_siblings(r.index);
     let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
-    Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files), set_names, creator, difficulty, set_id: online_id, background })
+    Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files), set_names, offset_siblings, creator, difficulty, set_id: online_id, background })
 }
 
 #[cfg(test)]

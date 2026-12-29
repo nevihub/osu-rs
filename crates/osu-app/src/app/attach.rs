@@ -152,7 +152,11 @@ impl App {
         };
         let delta = offsets::tempo_offset_ms(pending.rate, self.music.pitch_kept) - offsets::tempo_offset_ms(pending.rate, pending.mode == SpeedMode::PreservePitch);
         self.timing.offsets.fixed_ms += delta;
-        self.audio.seek(pending.audio_first - delta * pending.rate);
+        // lazer: GameplayClockContainer.cs Reset and FramedBeatmapClock.cs Seek subtract the
+        // current offset. A loader edit can put the start before the decoded stream window.
+        let start = self.timing.offsets.audio_time(pending.map_first, pending.rate);
+        self.audio.try_seek_with_playback(start, Some(false)).map_err(|e| format!("the map's audio could not seek to its start: {e}"))?;
+        self.music.gate.after_seek(&*self.audio, start, false);
         self.clock = self.audio.clock();
         Ok(())
     }

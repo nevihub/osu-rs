@@ -41,6 +41,34 @@ fn u32le(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
+/// A complete stereo or mono 16-bit sample with exactly the standard two chunks.
+/// Decode straight into the interleaved buffer. Leave extensions, metadata,
+/// partial frames, placeholders and inconsistent headers to the regular path.
+pub(crate) fn plain_pcm16_sample(b: &[u8]) -> Option<DecodedAudio> {
+    if b.len() <= 44 || !is_riff_wave(b) || &b[12..22] != b"fmt \x10\0\0\0\x01\0"
+        || &b[34..40] != b"\x10\0data" || u32le(b, 4) as usize != b.len() - 8 || u32le(b, 40) as usize != b.len() - 44
+    {
+        return None;
+    }
+    let channels = u16le(b, 22);
+    let rate = u32le(b, 24);
+    if !matches!(channels, 1 | 2) || !(8_000..=192_000).contains(&rate) {
+        return None;
+    }
+    let align = channels * 2;
+    let data = &b[44..];
+    if u16le(b, 32) != align || u32le(b, 28) != rate * u32::from(align) || !data.len().is_multiple_of(usize::from(align)) {
+        return None;
+    }
+    let frames = data.len() / usize::from(align);
+    let pcm = data.as_chunks::<2>().0.iter().map(|&v| f32::from(i16::from_le_bytes(v)) / 32_768.0);
+    let samples = if channels == 1 { pcm.flat_map(|v| [v, v]).collect() } else { pcm.collect() };
+    Some(DecodedAudio {
+        samples, sample_rate: rate, source_channels: channels, frames,
+        duration_ms: (frames as f64 / f64::from(rate)) * 1000.0, encoder_delay_frames: None,
+    })
+}
+
 /// Walks the chunks; a chunk that claims more than the file holds ends at the end of the file.
 /// Returns the `fmt ` chunk, the `data` chunk and the `fact` sample count (frames per channel) if one comes first.
 fn find_chunks(b: &[u8]) -> (Option<&[u8]>, Option<&[u8]>, Option<usize>) {
@@ -410,6 +438,50 @@ mod tests {
         v.extend(claimed.to_le_bytes());
         v.extend(data);
         v
+    }
+
+    fn standard_pcm16(channels: u16, rate: u32, data: &[u8]) -> Vec<u8> {
+        let mut sample = wav(1, channels, rate, 2 * channels, 16, &[], data, data.len() as u32);
+        sample[4..8].copy_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        sample
+    }
+
+    #[test]
+    fn plain_pcm16_matches_the_general_decoder_for_every_signed_sample_value() {
+        use crate::decode::{decode_audio_bytes, decode_sample_bytes};
+        let data: Vec<_> = (i16::MIN..=i16::MAX).flat_map(i16::to_le_bytes).collect();
+        for (channels, rate) in [(1, 44_100), (2, 48_000)] {
+            for len in [2 * usize::from(channels), 10_004, data.len()] {
+                let wav = standard_pcm16(channels, rate, &data[..len]);
+                let direct = plain_pcm16_sample(&wav).unwrap();
+                for gapless in [false, true] {
+                    let expected = decode_audio_bytes(wav.clone(), gapless).unwrap();
+                    let loaded = decode_sample_bytes(wav.clone(), gapless).unwrap();
+                    for d in [&direct, &loaded] {
+                        assert_eq!((d.frames, d.sample_rate, d.source_channels), (expected.frames, expected.sample_rate, expected.source_channels));
+                        assert_eq!(d.duration_ms.to_bits(), expected.duration_ms.to_bits());
+                        assert_eq!(d.encoder_delay_frames, expected.encoder_delay_frames);
+                        assert!(d.samples.iter().map(|v| v.to_bits()).eq(expected.samples.iter().map(|v| v.to_bits())));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn non_standard_wavs_stay_on_the_general_path() {
+        let valid = standard_pcm16(2, 44_100, &[0; 8]);
+        for i in 0..valid.len() {
+            assert!(plain_pcm16_sample(&valid[..i]).is_none());
+        }
+        for at in [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 36, 40] {
+            let mut changed = valid.clone();
+            changed[at] ^= 1;
+            assert!(plain_pcm16_sample(&changed).is_none(), "header field at {at}");
+        }
+        assert!(plain_pcm16_sample(&standard_pcm16(2, 48_000, &[0; 6])).is_none());
+        assert!(plain_pcm16_sample(&standard_pcm16(1, 48_000, &[])).is_none());
+        assert!(plain_pcm16_sample(&standard_pcm16(1, 0, &[0; 8])).is_none());
     }
 
     #[test]

@@ -169,7 +169,8 @@ pub struct PlanFile {
     pub layer: Layer,
     /// The file name as the layer lists it.
     pub name: String,
-    pub bytes: Vec<u8>,
+    /// Shared by the plan, the decode worker and the RIFF fallback.
+    pub bytes: Arc<Vec<u8>>,
 }
 
 /// Facts about the lookups, for the report.
@@ -539,7 +540,7 @@ impl Builder<'_> {
         let next = self.files.len() as u32;
         let id = *self.file_index.entry((layer, name.clone())).or_insert(next);
         if id == next {
-            self.files.push(PlanFile { layer, name, bytes });
+            self.files.push(PlanFile { layer, name, bytes: Arc::new(bytes) });
         }
         id
     }

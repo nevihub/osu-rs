@@ -18,7 +18,7 @@ pub struct DecodedSample {
     ready: (u32, Arc<SampleBuffer>),
 }
 
-fn decode_source(bytes: Vec<u8>, gapless: bool, concurrency: usize) -> Result<SampleSource, AudioError> {
+fn decode_source(bytes: impl Into<Arc<Vec<u8>>>, gapless: bool, concurrency: usize) -> Result<SampleSource, AudioError> {
     let decoded = decode_sample_bytes(bytes, gapless)?;
     Ok(SampleSource { samples: crate::decode::freeze_samples(decoded.samples), rate: decoded.sample_rate, concurrency: concurrency.clamp(1, MAX_VOICES) })
 }
@@ -31,20 +31,20 @@ impl AudioEngine {
     /// file that does not decode is an error.
     ///
     /// The sample sounds up to [`SAMPLE_CONCURRENCY`] times at once, as lazer sets it for every sample store it has.
-    pub fn load_sample(&self, bytes: Vec<u8>) -> Result<SampleId, AudioError> {
+    pub fn load_sample(&self, bytes: impl Into<Arc<Vec<u8>>>) -> Result<SampleId, AudioError> {
         self.load_sample_with_concurrency(bytes, SAMPLE_CONCURRENCY)
     }
 
     /// Like [`load_sample`](Self::load_sample) with the number of copies of the sample that sound at once
     /// (`Sample.PlaybackConcurrency`; [`DEFAULT_CONCURRENCY`] is the framework's own default, [`SAMPLE_CONCURRENCY`] lazer's). A play
     /// beyond it silences the copy that has played longest (BASS's `SampleOverrideLongestPlaying`). Clamped to `1..=MAX_VOICES`.
-    pub fn load_sample_with_concurrency(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleId, AudioError> {
+    pub fn load_sample_with_concurrency(&self, bytes: impl Into<Arc<Vec<u8>>>, concurrency: usize) -> Result<SampleId, AudioError> {
         self.load_source(decode_source(bytes, self.cfg.gapless, concurrency)?, None)
     }
 
     /// The decoding half of [`load_sample`](Self::load_sample), for another thread; [`load_decoded_sample`](Self::load_decoded_sample)
     /// is the rest.
-    pub fn sample_decoder(&self) -> impl Fn(Vec<u8>) -> Result<DecodedSample, AudioError> + Send + use<> {
+    pub fn sample_decoder<B: Into<Arc<Vec<u8>>>>(&self) -> impl Fn(B) -> Result<DecodedSample, AudioError> + Send + use<B> {
         let (gapless, device_rate) = (self.cfg.gapless, self.lock().info.sample_rate);
         move |bytes| {
             let source = decode_source(bytes, gapless, SAMPLE_CONCURRENCY)?;

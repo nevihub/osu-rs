@@ -106,6 +106,7 @@ pub(super) fn test_app_with_mods(osu_text: &[u8], mods: Mods) -> (App, Box<dyn s
             platform_ms: 0.0,
             changed_at: None,
             store: OffsetStore::default(),
+            siblings: Vec::new(),
         },
         key_overlay: crate::legacy::overlay::KeyOverlay::new(),
         board: Scoreboard {
@@ -2027,7 +2028,7 @@ fn a_loader_prepared_play_starts_at_its_negative_lead_in() {
     let lead_in = app.lead_in;
     assert_eq!(lead_in, -1167.0);
     let music = osu_audio::AudioEngine::decode_virtual_music(10_000.0, 0.0, None);
-    let pending = PendingMusic { music, audio_first: lead_in, rate: 1.0, mode: SpeedMode::PreservePitch, switch_exclusive: false };
+    let pending = PendingMusic { music, map_first: lead_in, rate: 1.0, mode: SpeedMode::PreservePitch, switch_exclusive: false };
     app.install_pending_music(pending).unwrap();
     let t = app.map_time();
     assert!((t - lead_in).abs() < 50.0, "the play must start at its lead-in {lead_in} ms, not at {t} ms");

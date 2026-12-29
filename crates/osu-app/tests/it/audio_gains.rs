@@ -45,7 +45,7 @@ fn nested_samples_keep_their_file_lengths_after_resampling_and_slot_reuse() {
     }).unwrap();
     for file in &mut plan.files {
         if file.name == repeat[0].name.as_str() {
-            file.bytes = osu_app::wav_bytes(1, 44_100, 16, &vec![0; 36_366 * 2]);
+            file.bytes = osu_app::wav_bytes(1, 44_100, 16, &vec![0; 36_366 * 2]).into();
         }
     }
     let (audio, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
@@ -59,6 +59,33 @@ fn nested_samples_keep_their_file_lengths_after_resampling_and_slot_reuse() {
     audio.clear_samples_from(0).unwrap();
     audio.load_sample(constant(LEVEL, 0.0)).unwrap();
     assert!(player.sample_lengths(&audio, &map).values().all(|&ms| ms == 0.0));
+}
+
+#[test]
+fn the_first_tick_with_a_cue_sets_the_shared_length_even_when_silent() {
+    let map = load_playable(b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nSliderMultiplier:1.4\nSliderTickRate:1\n\
+        [TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,192,1000,2,0,L|380:192,2,280,0|8|0\n", &Mods::none()).unwrap();
+    let osu_core::HitObjectKind::Slider(sl) = &map.objects[0].kind else { panic!("expected slider") };
+    let ticks: Vec<_> = sl.nested.iter().enumerate().filter(|(_, n)| n.kind == osu_core::NestedKind::Tick).map(|(k, _)| k).collect();
+    assert_eq!(ticks.len(), 2);
+    let sample = &sl.nested_samples(ticks[0])[0];
+    assert_eq!(sl.nested_samples(ticks[1]), std::slice::from_ref(sample));
+    for (empty, expected) in [(true, 1000.0 / 3.0), (false, 0.0)] {
+        let mut plan = plan::build(&map, &SplitChannels, PlanSettings {
+            hitsound: 1.0, effect: 1.0, positional: 0.0, always_play_first_combo_break: true,
+        }).unwrap();
+        let first = &mut plan.objects[0].parts[ticks[0]];
+        assert_eq!(first.len, 1);
+        if empty {
+            first.len = 0;
+        } else {
+            plan.cues[first.start as usize].file = None;
+        }
+        let (audio, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        let (player, _) = SoundPlayer::load(&audio, Arc::new(plan)).unwrap();
+        let ms = player.sample_lengths(&audio, &map)[sample];
+        assert!((ms - expected).abs() < 1e-6, "empty first span = {empty}, got {ms} ms");
+    }
 }
 
 fn check_live_volumes(loops: bool) {

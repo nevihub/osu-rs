@@ -808,12 +808,9 @@ impl App {
     /// Plus or Minus (Alt: finer): the beatmap's own offset moves by `delta` ms, shows for a moment and is saved by MD5 in
     /// our own file (lazer's data is never written).
     pub(super) fn nudge_beatmap_offset(&mut self, delta: f64) {
-        let ms = ((self.timing.offsets.beatmap_ms + delta) * 10.0).round() / 10.0;
         self.checks.valid = false;
-        self.timing.offsets.beatmap_ms = ms;
-        // The file is written once the value rests (or when the play ends), not on every key repeat.
-        self.timing.store.set_deferred(&self.map_info.md5, ms);
-        self.notify(format!("beatmap offset {ms:+.1} ms"));
+        self.set_beatmap_offset(self.timing.offsets.beatmap_ms + delta);
+        self.notify(format!("beatmap offset {:+.1} ms", self.timing.offsets.beatmap_ms));
     }
 
     pub(super) fn toggle_pause(&mut self) {

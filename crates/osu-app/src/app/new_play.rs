@@ -18,6 +18,7 @@ pub(crate) struct Ahead {
     map: Arc<PlayableBeatmap>,
     lead_in: f64,
     offset_store: OffsetStore,
+    offset_siblings: Vec<osu_core::Md5>,
     md5: String,
     replay: Option<Replay>,
     offsets: Offsets,
@@ -37,7 +38,7 @@ impl Ahead {
     // lazer: PlayerLoader.prepareNewPlayer (`LoadTask = LoadComponentAsync(CurrentPlayer, ...)`: Player.load runs on a load thread).
     pub(crate) fn read(args: Args, loaded: Loaded, from_menu: bool) -> Result<Ahead, String> {
         let started = Instant::now();
-        let Loaded { map, osu_bytes, title, audio, set_files, set_names, creator, difficulty, set_id, background } = loaded;
+        let Loaded { map, osu_bytes, title, audio, set_files, set_names, offset_siblings, creator, difficulty, set_id, background } = loaded;
         let loaded_audio = audio.ok_or("no audio loaded")?;
         // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
         let settings = {
@@ -115,7 +116,7 @@ impl Ahead {
         };
         let fail_sound = fail_sound.map(Arc::new);
         crate::diag::load_stage("read_ms", started.elapsed().as_secs_f64() * 1000.0);
-        Ok(Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, play_mode, section, map, lead_in, offset_store, md5, replay, offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, fail_sound, plan, built })
+        Ok(Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, play_mode, section, map, lead_in, offset_store, offset_siblings, md5, replay, offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, fail_sound, plan, built })
     }
 }
 
@@ -127,7 +128,7 @@ impl Ahead {
 /// lazer: PlayerLoader.cs prepareNewPlayer (loads the player beside the still-playing preview track), OnSuspending.
 pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool, kit: &mut Kit, defer_music: bool) -> Result<Box<App>, String> {
     let started = Instant::now();
-    let Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, mut play_mode, section, map, lead_in, offset_store, md5, mut replay, mut offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, fail_sound, plan, built: (built_skins, built_colours, built_hitsounds) } = ahead;
+    let Ahead { args, osu_bytes, title, difficulty, set_id, creator, background, settings, mut play_mode, section, map, lead_in, offset_store, offset_siblings, md5, mut replay, mut offsets, platform_offset_ms, first, audio_first, music, music_load_started, map_skin, fail_sound, plan, built: (built_skins, built_colours, built_hitsounds) } = ahead;
     // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
     // Behind the loader none of that may touch the engine yet (reset pauses it): it all happens at attach.
     let audio = kit.engine(&args)?;
@@ -154,7 +155,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
     let pending_music = if defer_music {
         // The first seek keeps a negative lead-in: the play starts before the song, like the path without the loader.
         // lazer: MasterGameplayClockContainer.findEarliestStartTime (the start is min(0, GameplayStartTime)).
-        Some(PendingMusic { music, audio_first, rate, mode: args.extras.speed_mode(rate), switch_exclusive })
+        Some(PendingMusic { music, map_first: first, rate, mode: args.extras.speed_mode(rate), switch_exclusive })
     } else {
         audio.install_music(music).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
         None
@@ -341,6 +342,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
             platform_ms: platform_offset_ms,
             changed_at: None,
             store: offset_store,
+            siblings: offset_siblings,
         },
         key_overlay: crate::legacy::overlay::KeyOverlay::new(),
         board: Scoreboard {
@@ -530,7 +532,7 @@ impl App {
 
     /// What a prepared play was made of, for comparing two ways of making it.
     pub(crate) fn prepared(&self) -> String {
-        let music = self.music.pending.as_ref().map(|m| (m.audio_first, m.rate, m.mode, m.music.is_complete()));
+        let music = self.music.pending.as_ref().map(|m| (m.map_first, m.rate, m.mode, m.music.is_complete()));
         format!(
             "{} [{}] {} {:?} {} objects {:?} rate {} offsets {:?} music {} {music:?} sounds {} replay {} scorable {} intro skip {} start {}",
             self.map_info.title, self.map_info.diff_name, self.map_info.md5, self.mods, self.pf.map.objects.len(), self.pf.map.difficulty, self.rate, self.timing.offsets, self.music.length_ms,

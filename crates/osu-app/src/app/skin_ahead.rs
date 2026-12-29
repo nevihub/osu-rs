@@ -209,7 +209,7 @@ impl App {
                 b.begin(r, background::blur_target(background::LOADER_BLUR, user, false), user, self.pf.cinema);
             }
         }
-        let Some(start) = self.music.pending.as_ref().map(|m| self.timing.offsets.map_time(m.audio_first, m.rate)) else { return };
+        let Some(start) = self.music.pending.as_ref().map(|m| m.map_first) else { return };
         let lazer = crate::settings::presentation() == crate::settings::Presentation::Lazer;
         if !lazer || self.built.warmed_for.is_some() || self.sound.ahead.is_some() || kit.skin_ahead.is_some() || kit.skin.is_none() || kit.text_upload.is_some() || !kit.uploaded() {
             return;

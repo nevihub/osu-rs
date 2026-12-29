@@ -4,7 +4,7 @@
 //! osu.Game/Skinning/SkinnableSound.cs, PoolableSkinnableSample.cs, osu.Framework/Audio/Sample/DrawableSample.cs. The chain per sample is
 //! `PoolableSkinnableSample > AudioContainer > Container > DrawableSample` (the two inner containers fill their parent).
 
-use osu_core::{HitObject, HitObjectKind, HitSample};
+use osu_core::{HitObject, HitObjectKind, HitSample, NestedKind};
 use super::skin::{ArgonSkin, SkinKind};
 use osu_ui::{Axes, Kind, NodeId, Tree};
 use std::cell::RefCell;
@@ -210,17 +210,18 @@ fn mode_of(skin: Option<&ArgonSkin>) -> Option<NameMode> {
 /// cached: its answer depends on the list, not on the sample alone.
 fn cached_name(mode: NameMode, s: &HitSample) -> Arc<str> {
     thread_local! {
-        static NAME_CACHE: RefCell<HashMap<(NameMode, HitSample), Arc<str>>> = RefCell::new(HashMap::new());
+        // Split by mode so hits borrow even samples with a long custom filename.
+        static NAME_CACHE: RefCell<[HashMap<HitSample, Arc<str>>; 3]> = RefCell::new(Default::default());
     }
     NAME_CACHE.with(|cache| {
-        if let Some(name) = cache.borrow().get(&(mode, s.clone())) {
+        if let Some(name) = cache.borrow()[mode as usize].get(s) {
             return Arc::clone(name);
         }
         let view = SkinView { kind: match mode { NameMode::Argon => SkinKind::Argon, NameMode::Triangles => SkinKind::Triangles, NameMode::Legacy => SkinKind::Legacy }, set: None };
         let mut buf = NameBuf::new();
         resolve_name(&view, s, &mut buf);
         let name: Arc<str> = Arc::from(buf.as_str());
-        cache.borrow_mut().insert((mode, s.clone()), Arc::clone(&name));
+        cache.borrow_mut()[mode as usize].insert(s.clone(), Arc::clone(&name));
         name
     })
 }
@@ -239,7 +240,13 @@ pub fn warm_sample_names(objects: &[HitObject]) {
                 for s in sl.tail_samples.iter().chain(&sl.sliding_samples) {
                     cached_name(NameMode::Argon, s);
                 }
-                for k in 0..sl.nested.len() {
+                // All ticks use the same sample. Heads and repeats have separate node samples.
+                let mut have_tick = false;
+                for (k, nested) in sl.nested.iter().enumerate() {
+                    if nested.kind == NestedKind::Tick {
+                        if have_tick { continue; }
+                        have_tick = true;
+                    }
                     for s in sl.nested_samples(k) {
                         cached_name(NameMode::Argon, s);
                     }
@@ -482,5 +489,15 @@ mod tests {
 
         let hit = make_hit(SampleName::HitNormal, Bank::Normal, Some(2));
         assert_eq!(sample_name_for(Some(&skin), &hit), "normal-hitnormal");
+    }
+
+    #[test]
+    fn a_cached_sample_is_shared_within_its_mode_only() {
+        let a = make_hit(SampleName::HitNormal, Bank::Normal, Some(2));
+        let first = cached_name(NameMode::Argon, &a);
+        let legacy = cached_name(NameMode::Legacy, &a);
+        assert!(!Arc::ptr_eq(&first, &legacy));
+        assert_ne!(&*first, &*legacy);
+        assert!(Arc::ptr_eq(&first, &cached_name(NameMode::Argon, &a.clone())));
     }
 }

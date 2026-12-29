@@ -84,11 +84,13 @@ impl App {
         Some((&self.map_info.md5, snapshot.hit_events.iter().map(Into::into).collect()))
     }
 
-    /// The beatmap offset the loader's slider chose (ms): applied to this play and kept for the map.
+    /// The loader slider and in-play keys set the same offset. Key repeats
+    /// are written once the value rests or the play ends.
+    // lazer: BeatmapOffsetControl.cs writeOffsetToBeatmap
     pub(crate) fn set_beatmap_offset(&mut self, ms: f64) {
         let ms = (ms * 10.0).round() / 10.0;
         self.timing.offsets.beatmap_ms = ms;
-        self.timing.store.set_deferred(&self.map_info.md5, ms);
+        self.timing.store.set_for_audio(&self.map_info.md5, &self.timing.siblings, ms);
     }
 
     /// How the play ended, once it has.

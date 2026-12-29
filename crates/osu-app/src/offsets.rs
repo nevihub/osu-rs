@@ -300,6 +300,16 @@ impl OffsetStore {
         self.dirty_since = Some(std::time::Instant::now());
     }
 
+    /// Apply a beatmap offset to the picked file and the other difficulties
+    /// in its set with the same audio. No files are read during a key repeat.
+    // lazer: BeatmapOffsetControl.cs writeOffsetToBeatmap
+    pub(crate) fn set_for_audio(&mut self, md5: &str, siblings: &[osu_core::Md5], ms: f64) {
+        self.set_deferred(md5, ms);
+        for other in siblings {
+            other.with_str(|m| self.set_deferred(m, ms));
+        }
+    }
+
     fn apply_bg_result(&mut self, batch: BTreeMap<String, f64>, res: Result<BTreeMap<String, f64>, String>) {
         match res {
             Ok(mut merged) => {

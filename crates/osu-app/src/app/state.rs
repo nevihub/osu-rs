@@ -114,6 +114,7 @@ pub(super) struct PlayOffsets {
     pub(super) platform_ms: f64,
     pub(super) changed_at: Option<Instant>,
     pub(super) store: OffsetStore,
+    pub(super) siblings: Vec<osu_core::Md5>,
 }
 
 /// The scoreboard of saved scores (Tab).
@@ -296,7 +297,8 @@ pub(super) struct Stats {
 /// and the loader suspends (`PlayerLoader.OnSuspending` stops the preview track).
 pub(super) struct PendingMusic {
     pub(super) music: osu_audio::DecodedMusic,
-    pub(super) audio_first: f64,
+    /// Requested map time. Offsets can still change on the loader before this is installed.
+    pub(super) map_first: f64,
     pub(super) rate: f64,
     pub(super) mode: SpeedMode,
     pub(super) switch_exclusive: bool,

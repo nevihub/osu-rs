@@ -228,6 +228,9 @@ mod pure_tests;
 mod input_timing_tests;
 #[cfg(test)]
 mod retry_sync_tests;
+#[cfg(test)]
+#[path = "../tests/it/offset_tests.rs"]
+mod offset_tests;
 mod stable_fail;
 mod new_play;
 mod skin_ahead;

@@ -77,6 +77,31 @@ pub struct BeatmapSet {
     pub(crate) osu_files: OsuFiles,
 }
 
+impl BeatmapSet {
+    /// The *other* difficulties that share this offset. The caller has the MD5
+    /// of the selected file itself, which may have changed since it was indexed.
+    // lazer: BeatmapOffsetControl.cs writeOffsetToBeatmap, BeatmapInfo.cs AudioEquals.
+    pub fn audio_siblings(&self, index: usize) -> Vec<osu_core::Md5> {
+        let Some(selected) = self.difficulties.get(index) else { return Vec::new() };
+        if self.difficulties.len() < 2 {
+            return Vec::new();
+        }
+        let key = |name: &str| match &self.files {
+            // Two names may point to the same file. AudioEquals also treats
+            // two absent hashes as equal (including virtual tracks).
+            SetFiles::Lazer(files) => files.hash_for(name),
+            // Folder sources have no hash index. Use the same name matching
+            // as open_file without reading entire tracks on the menu thread.
+            SetFiles::Dir(_) | SetFiles::Folder { .. } => Some(norm_name(name)),
+        };
+        let audio = key(&selected.audio_file);
+        self.difficulties.iter().enumerate()
+            .filter(|(i, d)| *i != index && (d.audio_file == selected.audio_file || key(&d.audio_file) == audio))
+            .filter_map(|(_, d)| d.md5.as_ref().filter(|m| !m.is_empty()).cloned())
+            .collect()
+    }
+}
+
 impl std::ops::Deref for BeatmapSet {
     type Target = SongSet;
     fn deref(&self) -> &SongSet {
@@ -180,6 +205,13 @@ impl LazerFiles {
 
     pub(crate) fn blob(&self) -> String {
         self.iter().flat_map(|(name, hash)| [name, "\0", &hash, "\0"].map(str::to_owned)).collect()
+    }
+
+    fn hash_for(&self, name: &str) -> Option<String> {
+        self.iter().find(|(k, _)| *k == name).or_else(|| {
+            let want = norm_name(name);
+            self.iter().find(|(k, _)| norm_name(k) == want)
+        }).map(|(_, hash)| hash)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, String)> {
@@ -619,20 +651,15 @@ impl Library {
     /// Like [`read_file`](Self::read_file), but only opens the file, read-only, and says where it is.
     pub fn open_file(&self, set: SetId, name: &str) -> Result<(std::fs::File, PathBuf), LibraryError> {
         let s = self.set_by_id(set).ok_or(LibraryError::BadId)?;
-        let want = norm_name(name);
         let missing = || LibraryError::FileNotFound { name: name.to_string() };
         match &s.files {
             SetFiles::Lazer(map) => {
-                let hash = map
-                    .iter()
-                    .find(|(k, _)| *k == name)
-                    .or_else(|| map.iter().find(|(k, _)| norm_name(k) == want))
-                    .map(|(_, v)| v)
-                    .ok_or_else(missing)?;
+                let hash = map.hash_for(name).ok_or_else(missing)?;
                 open_path(lazer::hash_path(self.lazer_root.as_ref().ok_or(LibraryError::BadId)?, &hash)?)
             }
             SetFiles::Folder { root, name: folder } => open_in_folder(&self.stable_dir(*root, folder)?, name),
             SetFiles::Dir(d) => {
+                let want = norm_name(name);
                 let rel = d.names.iter().find(|n| norm_name(n) == want).ok_or_else(missing)?;
                 open_path(d.dir.join(rel))
             }

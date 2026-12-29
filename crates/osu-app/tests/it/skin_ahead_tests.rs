@@ -34,7 +34,7 @@ fn app(skin: &str) -> App {
     let (mut app, _) = resume_tests::test_app_with_map(map_file());
     app.args.skin = Some(skin.to_string());
     app.from_menu = true;
-    app.music.pending = Some(PendingMusic { music: AudioEngine::decode_virtual_music(60_000.0, 0.0, None), audio_first: app.lead_in, rate: 1.0, mode: SpeedMode::PreservePitch, switch_exclusive: false });
+    app.music.pending = Some(PendingMusic { music: AudioEngine::decode_virtual_music(60_000.0, 0.0, None), map_first: app.lead_in, rate: 1.0, mode: SpeedMode::PreservePitch, switch_exclusive: false });
     app
 }
 

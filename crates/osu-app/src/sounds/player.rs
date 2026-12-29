@@ -64,14 +64,14 @@ fn load_order(plan: &SoundPlan) -> impl Iterator<Item = usize> + '_ {
 
 /// Decodes the `wanted` files of `plan` in the order they are loaded, until `room` of them did (a file that does not decode takes no
 /// place in the engine) or `cancel` is set.
-fn decode_files<T, E>(plan: &SoundPlan, wanted: &[bool], room: usize, cancel: &AtomicBool, decode: impl Fn(Vec<u8>) -> Result<T, E>) -> Vec<Option<Result<T, E>>> {
+fn decode_files<T, E>(plan: &SoundPlan, wanted: &[bool], room: usize, cancel: &AtomicBool, decode: impl Fn(Arc<Vec<u8>>) -> Result<T, E>) -> Vec<Option<Result<T, E>>> {
     let mut out: Vec<_> = plan.files.iter().map(|_| None).collect();
     let mut left = room;
     for i in load_order(plan).filter(|&i| wanted[i]) {
         if left == 0 || cancel.load(Ordering::Relaxed) {
             break;
         }
-        let decoded = decode(plan.files[i].bytes.clone());
+        let decoded = decode(Arc::clone(&plan.files[i].bytes));
         left -= usize::from(decoded.is_ok());
         out[i] = Some(decoded);
     }
@@ -115,7 +115,7 @@ impl SoundPlayer {
                 ids.push(None);
                 continue;
             }
-            match audio.load_sample_with_concurrency(f.bytes.clone(), osu_audio::SAMPLE_CONCURRENCY) {
+            match audio.load_sample_with_concurrency(Arc::clone(&f.bytes), osu_audio::SAMPLE_CONCURRENCY) {
                 Ok(id) => ids.push(Some(id)),
                 Err(osu_audio::AudioError::SampleBankFull) => {
                     full = true;
@@ -159,7 +159,7 @@ impl SoundPlayer {
                 continue;
             }
             let ahead = decoded.get_mut(i).and_then(Option::take);
-            match ahead.map_or_else(|| audio.load_sample(f.bytes.clone()), |d| audio.load_decoded_sample(d?)) {
+            match ahead.map_or_else(|| audio.load_sample(Arc::clone(&f.bytes)), |d| audio.load_decoded_sample(d?)) {
                 Ok(id) => {
                     ids[i] = Some(id);
                     if !of_map {
@@ -192,18 +192,25 @@ impl SoundPlayer {
         let mut lengths = osu_lazer::argon::SampleLengths::new();
         let mut record = |samples: &[osu_core::HitSample], span: super::plan::Span| {
             for (sample, cue) in samples.iter().zip(span.range()) {
-                lengths.entry(sample.clone()).or_insert_with(|| {
-                    self.sample(cue as u32).and_then(|id| audio.loaded_sample_duration_ms(id)).unwrap_or(0.0)
-                });
+                if !lengths.contains_key(sample) {
+                    let ms = self.sample(cue as u32).and_then(|id| audio.loaded_sample_duration_ms(id)).unwrap_or(0.0);
+                    lengths.insert(sample.clone(), ms);
+                }
             }
         };
         for (o, cues) in map.objects.iter().zip(&self.plan.objects) {
             match &o.kind {
                 HitObjectKind::Slider(sl) => {
+                    // Slider::nested_samples returns the same sample for every tick.
+                    // Keep the first cue for it, even when that cue is silent.
+                    let mut have_tick = false;
                     for (k, span) in cues.parts.iter().enumerate() {
-                        if matches!(sl.nested[k].kind, NestedKind::Repeat | NestedKind::Tick) {
-                            record(sl.nested_samples(k), *span);
+                        match sl.nested[k].kind {
+                            NestedKind::Tick if !have_tick && span.len > 0 => have_tick = true,
+                            NestedKind::Repeat => {}
+                            _ => continue,
                         }
+                        record(sl.nested_samples(k), *span);
                     }
                 }
                 HitObjectKind::Spinner(sp) => {
@@ -309,7 +316,7 @@ mod tests {
     #[test]
     fn a_full_sample_bank_leaves_the_extra_files_silent() {
         let (audio, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
-        let files: Vec<PlanFile> = (0..300).map(|i| PlanFile { layer: Layer::Beatmap, name: format!("s{i}.wav"), bytes: wav() }).collect();
+        let files: Vec<PlanFile> = (0..300).map(|i| PlanFile { layer: Layer::Beatmap, name: format!("s{i}.wav"), bytes: Arc::new(wav()) }).collect();
         let plan = Arc::new(SoundPlan {
             cues: Vec::new(),
             files,
@@ -334,7 +341,7 @@ mod tests {
     /// Only what fits beside the kept skin files is decoded ahead, in loading order, and the play loads the same as without it.
     #[test]
     fn decoding_ahead_stops_at_the_room_the_engine_has() {
-        let file = |layer, i: usize, bytes| PlanFile { layer, name: format!("s{i}.wav"), bytes };
+        let file = |layer, i: usize, bytes| PlanFile { layer, name: format!("s{i}.wav"), bytes: Arc::new(bytes) };
         // the map's files come first in the plan and load last; two of them do not decode and take no place
         let map = (0..300).map(|i| file(Layer::Beatmap, i, if i == 3 || i == 7 { b"not a sound".to_vec() } else { wav() }));
         let plan = plan_of(map.chain((0..20).map(|i| file(Layer::Skin, i, wav()))).collect());
@@ -363,7 +370,7 @@ mod tests {
     /// Leaving the loader drops the play and its [`SoundsAhead`]: the thread ends after the file it is at.
     #[test]
     fn dropping_the_sounds_ahead_stops_the_decoding() {
-        let plan = plan_of((0..100).map(|i| PlanFile { layer: Layer::Beatmap, name: format!("s{i}.wav"), bytes: Vec::new() }).collect());
+        let plan = plan_of((0..100).map(|i| PlanFile { layer: Layer::Beatmap, name: format!("s{i}.wav"), bytes: Arc::new(Vec::new()) }).collect());
         let cancel = Arc::new(AtomicBool::new(false));
         let (stop, files) = (Arc::clone(&cancel), Arc::clone(&plan));
         let (at_file, reached) = std::sync::mpsc::channel();
@@ -394,7 +401,7 @@ mod tests {
         let plan_with = |bytes: Vec<u8>| {
             Arc::new(SoundPlan {
                 cues: Vec::new(),
-                files: vec![PlanFile { layer: Layer::Skin, name: "hitnormal.wav".to_string(), bytes }],
+                files: vec![PlanFile { layer: Layer::Skin, name: "hitnormal.wav".to_string(), bytes: Arc::new(bytes) }],
                 objects: Vec::new(),
                 combo_break: None,
                 positional: 0.0,

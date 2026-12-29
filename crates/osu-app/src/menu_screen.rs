@@ -231,6 +231,7 @@ pub(crate) struct MenuApp<'r, 's> {
     offset_store: crate::offsets::OffsetStore,
     /// The md5 of the difficulty on the loader now (the key its offset is saved under); empty with no loader.
     loader_md5: String,
+    loader_siblings: Vec<osu_core::Md5>,
     /// The `.osu` bytes `build_loader` read for the loader's md5 and epilepsy line, for the difficulty it was
     /// built for: the play's load takes them instead of reading the file a second time. Cleared when a loader is
     /// built (fresh), taken by the load, and dropped when the loader ends (`loader_started` / `loader_cancelled`),
@@ -328,6 +329,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             pending_offset: None,
             offset_store: crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()),
             loader_md5: String::new(),
+            loader_siblings: Vec::new(),
             loader_osu: None,
             prepared_select: None,
             window_active: true,
@@ -591,6 +593,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.flow_engine = self.preview.engine.clone();
             self.pending_offset = None;
             self.loader_md5.clear();
+            self.loader_siblings.clear();
             return true;
         }
         if !self.lazer_on() {
@@ -602,7 +605,12 @@ impl<'r, 's> MenuApp<'r, 's> {
         let skip = !settings.show_loader;
         let osu = self.lib.read_osu(launch.difficulty).ok();
         let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
-        let md5 = diff.md5.as_ref().map(ToString::to_string).or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
+        // Lazer files are content addressed. For a folder source the .osu
+        // might have changed since the index was built, so use the bytes the play gets.
+        let indexed = || diff.md5.as_ref().map(ToString::to_string);
+        let md5 = indexed().filter(|_| set.source == osu_library::Source::Lazer)
+            .or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).or_else(indexed).unwrap_or_default();
+        let siblings = set.audio_siblings(launch.difficulty.index);
         let epilepsy = osu.as_deref().is_some_and(|b| String::from_utf8_lossy(&b[..b.len().min(16_384)]).lines().any(|l| l.trim() == "EpilepsyWarning: 1"));
         // The play's load reuses these bytes (see `take_loader_osu`) instead of reading the file again.
         self.loader_osu = osu.map(|b| (launch.difficulty, b));
@@ -701,6 +709,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.flow_engine = self.preview.engine.clone();
         self.pending_offset = None;
         self.loader_md5 = md5;
+        self.loader_siblings = siblings;
         true
     }
 
@@ -719,6 +728,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.stable_loader = None;
         self.loader = None;
         self.loader_md5.clear();
+        self.loader_siblings.clear();
         self.loader_osu = None;
         crate::settings::save_now();
         self.flow.take_loader()
@@ -732,6 +742,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.select_arrives(true);
         self.loader = None;
         self.loader_md5.clear();
+        self.loader_siblings.clear();
         self.loader_osu = None;
         crate::settings::save_now();
         // lazer: `PlayerLoader.OnExiting`/`ContentOut` — the track never stopped, only its filters reopen
@@ -1084,22 +1095,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         if self.loader_md5.is_empty() {
             return;
         }
-        let mut targets = vec![self.loader_md5.clone()];
-        if let Some(loading) = self.loader.as_ref()
-            && let Some((set, diff)) = self.lib.difficulty(loading.launch().difficulty)
-        {
-            for d in set.difficulties.iter() {
-                if d.audio_file == diff.audio_file
-                    && let Some(m) = d.md5.as_ref()
-                    && !targets.iter().any(|t| *m == *t.as_str())
-                {
-                    targets.push(m.to_string());
-                }
-            }
-        }
-        for md5 in targets {
-            self.offset_store.set_deferred(&md5, ms);
-        }
+        self.offset_store.set_for_audio(&self.loader_md5, &self.loader_siblings, ms);
         // Written now (one write for the whole set), not when the menu next idles: Back may come at once.
         self.offset_store.flush();
     }
