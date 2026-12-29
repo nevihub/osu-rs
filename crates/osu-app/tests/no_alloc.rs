@@ -820,6 +820,33 @@ fn pp_feed_never_allocates_in_steady_play() {
 /// feeds it (one event at a time): steady-state judging of moves and clicks touches no heap. Each shape
 /// plays the whole script once uncounted first (capacities, lazy statics), then counted after a reset.
 #[test]
+fn retry_and_seek_after_playing_circles_a_slider_and_a_spinner_never_allocate() {
+    use osu_app::input::{InputFrame, Judging};
+    use osu_app::play::PlayMode;
+    use std::fmt::Write;
+
+    let mut text = String::from(
+        "osu file format v14\n\n[Difficulty]\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n",
+    );
+    for i in 0..64 {
+        writeln!(text, "256,192,{},1,0", 1000 + i * 50).unwrap();
+    }
+    text.push_str("128,192,5000,2,0,L|268:192,1,140\n256,192,6000,8,0,7000\n");
+    let map = Arc::new(load_playable(text.as_bytes(), &Mods::none()).unwrap());
+    let mut play = PlayMode::new(map);
+    let input = InputFrame::default();
+    for retry in [true, false] {
+        for t in (0..=7500).step_by(4) {
+            play.frame(f64::from(t), &input);
+        }
+        assert_eq!(play.played_judgements().iter().filter(|j| j.nested_index.is_none()).count(), 66);
+        let (_, calls) = count(|| if retry { play.reset() } else { play.seek(0.0) });
+        assert_eq!(calls, 0, "retry={retry}");
+        assert!(play.played_judgements().is_empty());
+    }
+}
+
+#[test]
 fn input_flood_at_8_per_ms_never_allocates() {
     use osu_app::input::{InputFrame, Judging};
     use osu_app::play::PlayMode;

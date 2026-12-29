@@ -47,7 +47,18 @@ struct SpinnerState {
 
 impl SpinnerState {
     fn reset(&mut self) {
-        *self = Self::default();
+        // Every touched object has this state. Rebuilding the calculator would reserve
+        // 8192 rotation samples even for a circle or slider that never used it.
+        self.spm.reset();
+        self.completed_spins = 0;
+        self.bonus = None;
+        self.disc = 0.0;
+        self.progress = 0.0;
+        self.shown_disc = 0.0;
+        self.shown_progress = 0.0;
+        self.completed_at = None;
+        self.spin_fade = None;
+        self.flash = None;
     }
 }
 
@@ -1342,7 +1353,14 @@ mod tests {
             play.slider_results[0] = Some(r);
         }
         let st = &mut play.spinner_state[0];
+        st.spm.set_rotation(1.0, 0.0);
+        st.spm.set_rotation(101.0, 360.0);
+        assert!(st.spm.result() > 0.0);
         st.disc = 42.0;
+        st.progress = 0.5;
+        st.shown_disc = 40.0;
+        st.shown_progress = 0.4;
+        st.completed_at = Some(1.0);
         st.completed_spins = 7;
         st.bonus = Some(SpinnerBonus { time_ms: 1.0, score: 100, max: true });
         st.flash = Some(1.0);
@@ -1355,7 +1373,9 @@ mod tests {
         assert!(play.follow[0].is_empty(), "follow events forgotten");
         assert!(!play.tracked[0] && !play.seen_tracking[0] && play.spin[0] == 0.0, "tracking and spin forgotten");
         let st = &play.spinner_state[0];
-        assert_eq!(st.disc, 0.0);
+        assert_eq!(st.spm.result(), 0.0);
+        assert_eq!((st.disc, st.progress, st.shown_disc, st.shown_progress), (0.0, 0.0, 0.0, 0.0));
+        assert!(st.completed_at.is_none());
         assert_eq!(st.completed_spins, 0);
         assert!(st.bonus.is_none() && st.flash.is_none() && st.spin_fade.is_none(), "spinner state forgotten");
         assert!(play.result(0).is_none() && play.slider_result(0).is_none() && play.shake_start(0).is_none());

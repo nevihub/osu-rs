@@ -97,20 +97,30 @@ impl Texture {
 /// whole before resizing, which no skin image sensibly needs.
 /// shortcut: lazer resizes with ImageSharp's default bicubic; this uses Catmull-Rom (the same kernel), the pixels
 /// of such huge images may differ in the last digit; upgrade when a skin with a >8192 px image matters.
-pub(crate) fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    // Header first: the dimensions come from the header alone, so an image claiming more pixels than the cap is
-    // refused before any large allocation, whatever its (absent) data.
-    let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    let (w, h) = reader.into_dimensions().ok()?;
+pub(crate) fn decode(bytes: impl AsRef<[u8]>) -> Option<(u32, u32, Arc<[u8]>)> {
+    use image::ImageDecoder;
+
+    let mut reader = image::ImageReader::new(Cursor::new(bytes.as_ref())).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_DECODE_PIXELS {
         return None;
     }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
-    // An RGBA8 PNG already owns the pixels we need.
+    // Keep ImageReader::decode's allocation limit, including the output buffer.
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    if decoder.color_type() == image::ColorType::Rgba8 && w <= MAX_TEXTURE_SIZE && h <= MAX_TEXTURE_SIZE {
+        // A regular RGBA skin picture needs neither conversion nor resizing. Decode
+        // into the shared slice so a large banner never needs two full pixel buffers.
+        let mut rgba: Arc<[u8]> = std::iter::repeat_n(0, decoder.total_bytes() as usize).collect();
+        decoder.read_image(Arc::get_mut(&mut rgba)?).ok()?;
+        return Some((w, h, rgba));
+    }
+    let img = image::DynamicImage::from_decoder(decoder).ok()?;
+    drop(bytes);
     let mut rgba = img.into_rgba8();
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
@@ -120,7 +130,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         rgba = image::imageops::resize(&rgba, w.min(MAX_TEXTURE_SIZE), h.min(MAX_TEXTURE_SIZE), FilterType::CatmullRom);
     }
     let (w, h) = rgba.dimensions();
-    Some((w, h, rgba.into_raw()))
+    Some((w, h, rgba.into_raw().into()))
 }
 
 #[cfg(test)]
@@ -180,17 +190,47 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_rgba_image_never_returns_a_partially_filled_texture() {
+        let pic = image::RgbaImage::from_fn(23, 11, |x, y| image::Rgba([x as u8, 2, y as u8, 255]));
+        let mut bytes = Cursor::new(Vec::new());
+        pic.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let mut bytes = bytes.into_inner();
+        let idat = bytes.windows(4).position(|v| v == b"IDAT").unwrap();
+        bytes.truncate(idat + 6);
+        assert!(decode(bytes).is_none());
+    }
+
+    #[test]
+    fn grayscale_alpha_high_depth_and_jpeg_keep_the_decoder_conversion() {
+        let pic = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(13, 7, |x, y| {
+            image::Rgba([x as u8 * 15, 31, y as u8 * 24, (x + y) as u8 * 9])
+        }));
+        for (img, format) in [
+            (image::DynamicImage::ImageLumaA8(pic.to_luma_alpha8()), image::ImageFormat::Png),
+            (image::DynamicImage::ImageRgba16(pic.to_rgba16()), image::ImageFormat::Png),
+            (image::DynamicImage::ImageRgb8(pic.to_rgb8()), image::ImageFormat::Jpeg),
+        ] {
+            let mut bytes = Cursor::new(Vec::new());
+            img.write_to(&mut bytes, format).unwrap();
+            let expected = image::load_from_memory(bytes.get_ref()).unwrap().into_rgba8();
+            let (w, h, pixels) = decode(bytes.into_inner()).unwrap();
+            assert_eq!((w, h), expected.dimensions());
+            assert_eq!(&*pixels, expected.as_raw());
+        }
+    }
+
+    #[test]
     fn decoding_keeps_the_exact_pixels_of_rgba_and_rgb_pictures() {
-        // RGBA8 (the usual skin PNG): the consumed decode buffer is returned pixel for pixel, straight alpha.
+        // RGBA8 (the usual skin PNG): the shared decode buffer is returned pixel for pixel, straight alpha.
         let rgba_px: Vec<u8> = vec![255, 0, 0, 0, 0, 255, 0, 128, 0, 0, 255, 255, 9, 8, 7, 6];
         let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(2, 2, rgba_px.clone()).unwrap());
         let mut bytes = Vec::new();
         img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
-        assert_eq!(decode(&bytes), Some((2, 2, rgba_px)));
+        assert_eq!(decode(&bytes), Some((2, 2, rgba_px.into())));
         // RGB8: the same conversion `to_rgba8` made, alpha filled with 255.
         let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(2, 2, vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]).unwrap());
         let mut bytes = Vec::new();
         img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
-        assert_eq!(decode(&bytes), Some((2, 2, vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255])));
+        assert_eq!(decode(&bytes), Some((2, 2, vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255].into())));
     }
 }

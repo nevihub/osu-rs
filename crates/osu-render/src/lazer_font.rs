@@ -109,16 +109,35 @@ impl Pixels {
     }
 }
 
-/// Lossless storage: the alpha bytes alone when every pixel proves the white or transparent-black form, else the RGBA.
-fn compress(rgba: Vec<u8>, w: usize) -> Pixels {
-    let px = rgba.as_chunks::<4>().0;
-    if px.iter().all(|p| p[..3] == [255, 255, 255]) {
-        Pixels::WhiteAlpha(PackedAlpha::new(w, px.iter().map(|p| p[3])))
-    } else if px.iter().all(|p| if p[3] == 0 { p[..3] == [0, 0, 0] } else { p[..3] == [255, 255, 255] }) {
-        Pixels::AlphaTransparentBlack(PackedAlpha::new(w, px.iter().map(|p| p[3])))
+/// Both grayscale+alpha and RGBA pages store alpha last. Only omit the colour
+/// channels when every pixel can be reconstructed, even under zero alpha.
+fn pack_alpha<const N: usize>(px: &[[u8; N]], w: usize) -> Option<Pixels> {
+    let alpha = N - 1;
+    let packed = || PackedAlpha::new(w, px.iter().map(|p| p[alpha]));
+    if px.iter().all(|p| p[..alpha].iter().all(|&c| c == 255)) {
+        Some(Pixels::WhiteAlpha(packed()))
+    } else if px.iter().all(|p| {
+        let expected = if p[alpha] == 0 { 0 } else { 255 };
+        p[..alpha].iter().all(|&c| c == expected)
+    }) {
+        Some(Pixels::AlphaTransparentBlack(packed()))
     } else {
-        Pixels::Rgba(rgba)
+        None
     }
+}
+
+fn compress(rgba: Vec<u8>, w: usize) -> Pixels {
+    pack_alpha(rgba.as_chunks::<4>().0, w).unwrap_or(Pixels::Rgba(rgba))
+}
+
+fn compress_page(img: image::DynamicImage) -> Pixels {
+    let width = img.width() as usize;
+    if let Some(gray) = img.as_luma_alpha8() {
+        // Inter and Torus can go straight from two channels to packed alpha.
+        return pack_alpha(gray.as_raw().as_chunks::<2>().0, width)
+            .unwrap_or_else(|| Pixels::Rgba(img.into_rgba8().into_raw()));
+    }
+    compress(img.into_rgba8().into_raw(), width)
 }
 
 /// One BMFont page: its PNG bytes, decoded to RGBA the first time a glyph is cut from it. Pages with the same bytes are
@@ -193,14 +212,14 @@ impl SharedPage {
                 },
             };
             let img = match image::load_from_memory(png) {
-                Ok(img) => img.into_rgba8(),
+                Ok(img) => img,
                 Err(e) => {
                     eprintln!("font page PNG: {e}; its glyphs are left blank");
                     return PageImage { w: 0, h: 0, px: Pixels::blank() };
                 }
             };
-            let (w, h) = img.dimensions();
-            let px = compress(img.into_raw(), w as usize);
+            let (w, h) = (img.width(), img.height());
+            let px = compress_page(img);
             PageImage { w, h, px }
         };
         Arc::clone(self.image.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| Arc::new(decode())))
@@ -1087,6 +1106,23 @@ mod tests {
     }
 
     /// A shortened form is chosen only when every pixel proves it, and reconstructs the page exactly; anything else keeps its colours.
+    #[test]
+    fn gray_alpha_pages_keep_the_same_ink_and_transparent_pixels_as_rgba() {
+        for (kind, row) in [
+            ("white", [255, 0, 255, 17, 255, 255]),
+            ("black", [0, 0, 255, 128, 255, 255]),
+            ("mixed", [0, 0, 255, 0, 255, 255]),
+            ("ink", [31, 0, 102, 200, 255, 255]),
+        ] {
+            let img = image::DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_raw(3, 2, row.repeat(2)).unwrap());
+            let expected = img.to_rgba8().into_raw();
+            let px = compress_page(img);
+            assert_eq!(reconstructed(&px, 3, 2), expected, "{kind}");
+            assert_eq!(matches!(px, Pixels::WhiteAlpha(_)), kind == "white");
+            assert_eq!(matches!(px, Pixels::AlphaTransparentBlack(_)), kind == "black");
+        }
+    }
+
     #[test]
     fn alpha_only_storage_reconstructs_every_pixel_it_is_chosen_for() {
         let white = vec![255, 255, 255, 0, 255, 255, 255, 128, 255, 255, 255, 255];
