@@ -199,16 +199,24 @@ impl App {
         (self.feed.sens.raw_thread_active || self.feed.sens.os.relative_motion) && self.watch.replay.is_none() && crate::settings::raw_input()
     }
 
-    /// One winit `DeviceEvent::MouseMotion` report on Linux, in play or the resume overlay: the relative
-    /// delta accumulates through the shared [`crate::input_modes::SensitivityCursor`] at the retained
-    /// sensitivity, seeded and exit/re-entry-judged by the last absolute `CursorMoved` sample — the
-    /// same maths and the same confine semantics as a Windows raw report (`sens_move`). While the
-    /// `Never` exit is latched and no fresh absolute sample has arrived since (the OS cursor may still
-    /// be the locked one), the delta is dropped: outside deltas accumulate nothing, as on Windows.
-    /// Stamped when the window handles it, like every winit event (there is no input thread here);
-    /// the delta itself is the device's own count, never a difference of absolute samples.
+    /// One winit `DeviceEvent::MouseMotion` report off Windows (Linux and macOS), in play or the resume
+    /// overlay: the delta, multiplied by the window's scale factor (lazer's SDL3 window does `xrel * Scale`),
+    /// accumulates through the shared [`crate::input_modes::SensitivityCursor`] at the retained sensitivity,
+    /// seeded and exit/re-entry-judged by the last absolute `CursorMoved` sample — the same maths and the
+    /// same confine semantics as a Windows raw report (`sens_move`). While the `Never` exit is latched and no
+    /// fresh absolute sample has arrived since (the OS cursor may still be the locked one), the delta is
+    /// dropped: outside deltas accumulate nothing, as on Windows. Stamped when the window handles it, like
+    /// every winit event (there is no input thread here); the delta itself is the device's own count, never
+    /// a difference of absolute samples.
     #[cfg(not(windows))]
     pub(crate) fn winit_relative_motion(&mut self, delta: (f64, f64)) {
+        let scale = self.window.as_ref().map_or(1.0, |w| winit_relative_scale(w));
+        self.winit_relative_motion_scaled(delta, scale);
+    }
+
+    /// The winit relative-motion path with an explicit window scale (`1` when no window is attached in tests).
+    #[cfg(not(windows))]
+    pub(crate) fn winit_relative_motion_scaled(&mut self, delta: (f64, f64), scale: f32) {
         self.sync_raw_mode();
         if !self.feed.sens.relative || self.watch.replay.is_some() || !self.feed.sens.os.seen {
             return;
@@ -220,7 +228,7 @@ impl App {
             return;
         }
         let was_exited = self.feed.sens.cursor.exited_window();
-        let d = Some(crate::input_modes::winit_relative_delta(delta));
+        let d = Some(crate::input_modes::winit_relative_delta(delta, scale));
         let before = self.feed.sens.cursor.virtual_position();
         let shown = self.sens_move(self.feed.sens.os.position, d);
         if self.checks.mouse.active() {
@@ -547,10 +555,12 @@ impl App {
                     RawKind::Button { button, down, client } => {
                         let os = [client[0] as f32, client[1] as f32];
                         let is_mouse = matches!(button, Button::MouseLeft | Button::MouseRight);
+                        // Raw input carries physical buttons; Windows swaps only window messages for a left-handed
+                        // mouse, so map to the logical button on both mouse routes (high precision on and off).
+                        let button = if is_mouse { rawinput::logical_button(button) } else { button };
                         // With high precision off the mouse buttons are winit's (see above); judging a raw copy
                         // here would double every press. Keep raw keyboard timing in either mode.
                         if is_mouse && !self.feed.sens.relative {
-                            let button = rawinput::logical_button(button);
                             if self.window_click_expected(button, down, os) {
                                 self.feed.sens.clicks.waiting = Some((button, down, e.qpc));
                             }
@@ -796,6 +806,19 @@ impl App {
         if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.pause.flow.waiting() && !lazer_up {
             self.menu_click();
         }
+    }
+}
+
+/// The window scale factor osu-framework's SDL3 window applies to mouse deltas (`Scale = drawableW / w`).
+/// Wayland and macOS back the window in physical pixels while `window.scale_factor()` is the backing scale;
+/// the X11 backend of SDL3 sizes its window and drawable in the same X11 pixels, so its Scale stays 1 even
+/// when Xft.dpi gives winit a larger logical scale factor.
+#[cfg(not(windows))]
+fn winit_relative_scale(window: &winit::window::Window) -> f32 {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok().map(|h| h.as_raw()) {
+        Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => 1.0,
+        _ => window.scale_factor() as f32,
     }
 }
 

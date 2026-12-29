@@ -56,11 +56,17 @@ pub struct Cursor {
     /// the trail node (`ArgonCursorTrail`)
     pub trail_node: NodeId,
     show_trail: bool,
+    /// `OsuCursorContainer.LoadComplete` runs the trail's `showTrail.BindValueChanged(..., true)` at the first update:
+    /// a `set_show_trail` before the wrapper is loaded starts its 200 ms fade at that update instead of snapping the alpha.
+    pending_trail_show: bool,
     /// `OsuCursorContainer.fadeContainer`: the space the cursor's position is in
     fade: NodeId,
     trail: CursorTrail,
     /// the last mouse position the trail was given (a move event comes only when it changes)
     last_mouse: Option<(f32, f32)>,
+    /// `LegacyCursor.LoadComplete`: `ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)` is scheduled at the first update,
+    /// when lazer's `LoadComplete` runs, not while the playfield is constructed (a reused tree can still hold the old clock).
+    spin_pending: bool,
     expand: ExpandStyle,
     circulars: Vec<NodeId>,
     /// lazer: OsuCursorContainer.downCount
@@ -159,19 +165,15 @@ impl Cursor {
         // OsuCursor(): Size = SIZE (after the children, see `argon::pieces`)
         tree.set_size(cursor, v2(SIZE, SIZE));
         let trail_state = CursorTrail::new(tree, trail, legacy_trail_texture.unwrap_or(trail_texture), trail_params);
-        // LegacyCursor.LoadComplete: `if (spin) ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`
-        // `Spin` = `RotateTo(0).RotateTo(360, duration).Loop(0)`; osu-ui's sequence keeps the instant `RotateTo(0)` for `Loop` like the framework's.
-        if legacy_cursor.is_some_and(|l| l.cursor.rotate) {
-            let s = tree.apply_op(expand_target, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
-            tree.seq_append_op(s, Op::RotateTo { rotation: 360.0, duration: LEGACY_REVOLUTION_DURATION, easing: Easing::None });
-            tree.seq_loop(s, 0.0);
-        }
+        // LegacyCursor.LoadComplete: `if (spin) ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`; scheduled on the
+        // first update by `pre_update`, when lazer's LoadComplete runs on the play's clock.
+        let spin_pending = legacy_cursor.is_some_and(|l| l.cursor.rotate);
         let expand = match legacy_cursor {
             // LegacyCursor.Expand / Contract (`OsuCursor.cursorExpand`: `CursorExpand`)
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, show_trail: true, fade, trail: trail_state, last_mouse: None, expand, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
+        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, show_trail: true, pending_trail_show: false, fade, trail: trail_state, last_mouse: None, spin_pending, expand, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
     }
 
     pub(super) fn begin_input(&mut self, time: f64) {
@@ -249,6 +251,19 @@ impl Cursor {
         if let Some(p) = self.particles.as_mut() {
             p.update(tree, time);
         }
+        // `OsuCursorContainer.LoadComplete` (showTrail.BindValueChanged(..., true)): the initial hide fades from 1 over 200 ms.
+        if std::mem::take(&mut self.pending_trail_show) {
+            let wrapper = tree.node(self.trail_node).parent.expect("the trail's SkinnableDrawable");
+            let alpha = if self.show_trail { 1.0 } else { 0.0 };
+            tree.apply_op(wrapper, Op::FadeTo { alpha, duration: 200.0, easing: Easing::None });
+        }
+        // `LegacyCursor.LoadComplete`: `if (spin) ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`.
+        // `Spin` = `RotateTo(0).RotateTo(360, duration).Loop(0)`; osu-ui's sequence keeps the instant `RotateTo(0)` for `Loop` like the framework's.
+        if std::mem::take(&mut self.spin_pending) {
+            let s = tree.apply_op(self.expand_target, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+            tree.seq_append_op(s, Op::RotateTo { rotation: 360.0, duration: LEGACY_REVOLUTION_DURATION, easing: Easing::None });
+            tree.seq_loop(s, 0.0);
+        }
     }
 
     /// `CursorTrail`'s draw node: the quads of the parts that have not faded, into the trail node (after the frame's update).
@@ -307,11 +322,12 @@ impl Cursor {
         let wrapper = tree.node(self.trail_node).parent.expect("the trail's SkinnableDrawable");
         if self.show_trail != show {
             self.show_trail = show;
-            let alpha = if show { 1.0 } else { 0.0 };
             if tree.node(wrapper).loaded() {
+                let alpha = if show { 1.0 } else { 0.0 };
                 tree.apply_op(wrapper, Op::FadeTo { alpha, duration: 200.0, easing: Easing::None });
             } else {
-                tree.set_alpha(wrapper, alpha);
+                // `OsuCursorContainer.LoadComplete` applies the bound value with `FadeTo(..., 200)` at the first update.
+                self.pending_trail_show = true;
             }
         }
     }
@@ -497,5 +513,117 @@ impl ResumeCursor {
 
     pub fn update_circulars(&self, tree: &mut Tree) {
         update_circulars(tree, &self.circulars);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::legacy::skin::CirclePics;
+    use crate::legacy::{CursorPics, LegacyFieldConfig, LegacyFieldSkin};
+    use osu_ui::ClockId;
+
+    fn trail_texture() -> Texture {
+        Texture::from_rgba("cursortrail", "test", vec![255; 40], 10, 1, 1.0).unwrap()
+    }
+
+    fn legacy_skin(cursor: Texture, middle: Texture, trail: Texture, rotate: bool) -> LegacyFieldSkin {
+        let none = || CirclePics { circle: None, overlay: None };
+        LegacyFieldSkin {
+            particle_quads: false,
+            config: LegacyFieldConfig::default(),
+            store: "test".to_string(),
+            hit_circle: none(),
+            slider_start: none(),
+            slider_end: none(),
+            approach_circle: None,
+            has_hit_circle: false,
+            number_font: None,
+            lighting: None,
+            judgements: Vec::new(),
+            slider_point_30: None,
+            slider_point_10: None,
+            follow_circle: None,
+            slider_ball: None,
+            reverse_arrow: None,
+            slider_score_point: None,
+            follow_point: None,
+            spinner: None,
+            cursor: CursorPics {
+                cursor: Some(cursor),
+                middle: Some(middle),
+                trail: Some(trail),
+                particles: None,
+                ripple: None,
+                disjoint_trail: false,
+                rotate,
+                centre: true,
+                trail_rotate: true,
+                trail_centre: true,
+            },
+        }
+    }
+
+    /// lazer: `LegacyCursor.LoadComplete` schedules `ExpandTarget.Spin(10000, Clockwise)` on the first update, on the
+    /// play's clock. Building the playfield on a tree whose clock still holds a previous play's time (osu-rs reuses
+    /// one tree across retries and replays) or before the clock is moved from 0 to a negative lead-in must not move
+    /// the spin's start: it starts at the first update's clock time, as the oracle's `legacy-playfield/repeat.json`
+    /// shows for repeat_sliders (lead-in -1968 ms, rotation 74.515 degrees at gameplay 101.866 ms).
+    #[test]
+    fn legacy_cursor_spin_starts_at_load_complete_not_playfield_construction() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(512.0, 384.0));
+        // A stale clock left by an earlier play on the same tree.
+        tree.set_clock_time(ClockId(0), 50_000.0);
+
+        let cursor_tex = Texture::from_rgba("cursor", "test", vec![255; 16], 2, 2, 1.0).unwrap();
+        let middle_tex = cursor_tex.clone();
+        let trail_tex = trail_texture();
+        let skin = legacy_skin(cursor_tex, middle_tex, trail_tex.clone(), true);
+        let mut cursor = Cursor::add(&mut tree, root, false, trail_tex, Some(&skin));
+
+        // repeat_sliders' gameplay start is -1968 ms; the first pass runs there.
+        tree.set_clock_time(ClockId(0), -1968.0);
+        cursor.pre_update(&mut tree, 0.0, -1968.0);
+        tree.update();
+        assert_eq!(tree.node(cursor.expand_target).rotation, 0.0, "the spin starts at the first update");
+
+        let t = 101.866_065_983_073_63;
+        tree.set_clock_time(ClockId(0), t);
+        cursor.pre_update(&mut tree, 0.0, t);
+        tree.update();
+        let want = ((t + 1968.0) / 10_000.0 * 360.0) as f32;
+        assert!(
+            (tree.node(cursor.expand_target).rotation - want).abs() < 1e-3,
+            "rotation {} at {t} ms, lazer has {want}",
+            tree.node(cursor.expand_target).rotation
+        );
+    }
+
+    /// lazer: `OsuCursorContainer.LoadComplete` binds `ShowCursorTrail` with
+    /// `showTrail.BindValueChanged(v => cursorTrail.FadeTo(v.NewValue ? 1 : 0, 200), true)`, so a play that starts
+    /// with the trail off fades the trail out over 200 ms from the first update rather than hiding it at once.
+    #[test]
+    fn cursor_trail_turned_off_at_load_fades_from_the_first_update() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(512.0, 384.0));
+        let tex = trail_texture();
+        let mut cursor = Cursor::add(&mut tree, root, false, tex, None);
+        let wrapper = tree.node(cursor.trail_node).parent.unwrap();
+        cursor.set_show_trail(&mut tree, false);
+        assert_eq!(tree.node(wrapper).alpha, 1.0, "the fade starts when the container loads, not while it is built");
+
+        cursor.pre_update(&mut tree, 0.0, 0.0);
+        tree.update();
+        assert_eq!(tree.node(wrapper).alpha, 1.0, "at the load frame the fade is at its start");
+
+        for (t, alpha) in [(100.0, 0.5), (200.0, 0.0)] {
+            tree.set_clock_time(ClockId(0), t);
+            cursor.pre_update(&mut tree, t, t);
+            tree.update();
+            assert!((tree.node(wrapper).alpha - alpha).abs() < 1e-5, "alpha {} at {t} ms, lazer has {alpha}", tree.node(wrapper).alpha);
+        }
     }
 }

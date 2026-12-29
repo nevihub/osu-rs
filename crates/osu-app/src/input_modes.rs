@@ -132,14 +132,16 @@ pub fn scaled_delta(delta: [f32; 2], sensitivity: f64, relative_mode: bool) -> [
     [delta[0] * s, delta[1] * s]
 }
 
-/// A winit `DeviceEvent::MouseMotion` delta (`f64`, unspecified units) as the surface-pixel delta
-/// [`SensitivityCursor::apply`] accumulates. On Linux winit reports XI2 raw motion on X11 and
-/// `zwp_relative_pointer_v1` relative motion on Wayland, both in device counts like the Windows raw
-/// reports feed, so the conversion is the plain cast the raw thread's `i32` delta gets — the shared
-/// scaling above then applies lazer's sensitivity exactly as on Windows.
-// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.HandleMouseMoveRelative
-pub fn winit_relative_delta(delta: (f64, f64)) -> [f32; 2] {
-    [delta.0 as f32, delta.1 as f32]
+/// A winit `DeviceEvent::MouseMotion` delta (`f64`, in window points on macOS and surface units on
+/// Wayland/X11) as the physical-pixel delta [`SensitivityCursor::apply`] accumulates. Multiplied by
+/// `scale`, the window's `Scale` (`drawable width / window width`, 1 on Windows), as lazer's SDL3
+/// window does before `MouseHandler` applies its sensitivity.
+/// lazer: osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs SDL3Window.handleMouseMotionEvent
+/// (`new Vector2(evtMotion.xrel, evtMotion.yrel) * Scale`)
+/// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.HandleMouseMoveRelative
+/// (`Delta = delta * (float)Sensitivity.Value`)
+pub fn winit_relative_delta(delta: (f64, f64), scale: f32) -> [f32; 2] {
+    [(delta.0 as f32) * scale, (delta.1 as f32) * scale]
 }
 
 /// Clamps a cursor position to the window's client size `bounds` (`[width, height]` in pixels), to the last pixel

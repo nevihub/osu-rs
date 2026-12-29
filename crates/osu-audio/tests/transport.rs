@@ -164,6 +164,132 @@ fn a_speed_change_waits_for_the_buffered_music() {
     }
 }
 
+/// A ramp WAV at 44.1 kHz where each sample encodes its music time in ms:
+/// frame `i` is `i / 4e6`, and the mixer's 0.8 track volume recovers the position.
+fn ramp_wav(seconds: u32) -> Vec<u8> {
+    let sample_rate = 44_100u32;
+    let frames = sample_rate * seconds;
+    let data_size = frames * 8;
+    let mut wav = Vec::with_capacity(44 + data_size as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 8).to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(&32u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_size.to_le_bytes());
+    for i in 0..frames {
+        let v = (i as f32 / 4.0e6).to_le_bytes();
+        wav.extend_from_slice(&v);
+        wav.extend_from_slice(&v);
+    }
+    wav
+}
+
+fn ramp_ms(sample: f32) -> f64 {
+    // lazer's global_track_volume_adjust, applied to all music by the mixer.
+    const TRACK_GAIN: f32 = 0.8;
+    f64::from(sample / TRACK_GAIN) * 4.0e6 / 44.1
+}
+
+#[test]
+fn preserve_pitch_stretches_rates_outside_one_stretchers_range_like_the_clock() {
+    // Default (PreservePitch) used to keep only one WSOLA stretcher, which accepts
+    // 0.25..=3.0: rates outside that range played at the clamped rate while the
+    // clock advanced at the requested one (0.05x against 0.25x audio).
+    for (rate, run_ms) in [(0.05_f64, 3000_u32), (3.5, 1500)] {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                sample_rate: 48_000,
+                channels: 2,
+                buffer_frames: 480,
+                output_delay: Duration::from_millis(20),
+            },
+        );
+        let clock = engine.clock();
+        engine.load_music(ramp_wav(10)).unwrap();
+        engine.try_set_rate(rate).unwrap();
+        engine.try_seek_with_playback(0.0, Some(true)).unwrap();
+        let mut out_l = Vec::new();
+        for _ in 0..run_ms / 10 {
+            let buf = dev.step();
+            out_l.extend(buf.as_chunks::<2>().0.iter().map(|f| f[0]));
+        }
+        let expected = f64::from(run_ms) * rate;
+        let now = clock.now_ms();
+        assert!((now - expected).abs() < 1e-6, "rate {rate}: clock {now} instead of {expected}");
+        // The frame heard at run_ms was written 20 ms earlier; the 10 ms callback
+        // blocks are contiguous from t = 0, so it is frame (run_ms - 20) ms.
+        let heard = ramp_ms(out_l[((run_ms - 20) * 48) as usize]);
+        assert!((heard - expected).abs() < 2.5, "rate {rate}: music heard at {heard} instead of {expected}");
+        assert!((now - heard).abs() < 2.5, "rate {rate}: clock {now} against heard music {heard}");
+    }
+}
+
+#[test]
+fn a_rate_change_after_seek_or_resume_applies_from_its_issue_time_without_a_jump() {
+    let device = FakeDeviceConfig {
+        sample_rate: 48_000,
+        channels: 2,
+        buffer_frames: 480,
+        output_delay: Duration::from_millis(20),
+    };
+    // Seek while playing, then change rate in the same callback interval.
+    let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), device.clone());
+    engine.install_music(AudioEngine::decode_virtual_music(120_000.0, 0.0, None)).unwrap();
+    let clock = engine.clock();
+    dev.set_time_ns(0);
+    engine.try_seek_with_playback(1_000.0, Some(true)).unwrap();
+    for _ in 0..100 {
+        dev.step();
+    }
+    assert!((clock.now_ms() - 2_000.0).abs() < 1e-6);
+    dev.set_time_ns(1_005_000_000);
+    engine.try_seek_with_playback(5_000.0, Some(true)).unwrap();
+    assert!((clock.now_ms() - 5_000.0).abs() < 1e-6);
+    dev.set_time_ns(1_007_000_000);
+    engine.try_set_rate(1.5).unwrap();
+    assert!((clock.now_ms() - 5_002.0).abs() < 1e-6);
+    dev.set_time_ns(1_009_000_000);
+    assert!((clock.now_ms() - 5_005.0).abs() < 1e-6);
+    dev.set_time_ns(1_010_000_000);
+    let before = clock.now_ms();
+    assert!((before - 5_006.5).abs() < 1e-6);
+    let _ = dev.pull_frames(480);
+    assert!((clock.now_ms() - before).abs() < 1e-6, "callback moved the clock: {before} -> {}", clock.now_ms());
+
+    // Resume from pause, then change rate before the next callback.
+    let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), device);
+    engine.install_music(AudioEngine::decode_virtual_music(120_000.0, 0.0, None)).unwrap();
+    let clock = engine.clock();
+    dev.set_time_ns(0);
+    engine.try_seek_with_playback(1_000.0, Some(true)).unwrap();
+    for _ in 0..100 {
+        dev.step();
+    }
+    engine.try_pause().unwrap();
+    dev.set_time_ns(1_010_000_000);
+    let _ = dev.pull_frames(480);
+    assert!((clock.now_ms() - 2_000.0).abs() < 1e-6);
+    dev.set_time_ns(1_020_000_000);
+    engine.try_play().unwrap();
+    dev.set_time_ns(1_022_000_000);
+    engine.try_set_rate(1.5).unwrap();
+    dev.set_time_ns(1_027_000_000);
+    assert!((clock.now_ms() - 2_009.5).abs() < 1e-6);
+    dev.set_time_ns(1_030_000_000);
+    let before = clock.now_ms();
+    assert!((before - 2_014.0).abs() < 1e-6);
+    let _ = dev.pull_frames(480);
+    assert!((clock.now_ms() - before).abs() < 1e-6, "callback moved the clock: {before} -> {}", clock.now_ms());
+}
+
 #[test]
 fn successive_speed_changes_follow_the_music_already_queued() {
     let (audio, mut dev) = AudioEngine::new_fake(

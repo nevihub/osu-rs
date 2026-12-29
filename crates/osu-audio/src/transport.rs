@@ -36,6 +36,7 @@ impl AudioEngine {
 
         ctrl.epoch = epoch;
         ctrl.playing = true;
+        ctrl.control_noncontinuous = true;
         self.playing_flag.store(true, Ordering::Release);
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
@@ -87,6 +88,7 @@ impl AudioEngine {
 
         ctrl.epoch = epoch;
         ctrl.playing = false;
+        ctrl.control_noncontinuous = false;
         self.playing_flag.store(false, Ordering::Release);
         self.shared.clock.ctrl_slot.write(ClockSnapshot::paused_at(
             pos.get(),
@@ -154,6 +156,7 @@ impl AudioEngine {
 
         ctrl.epoch = epoch;
         ctrl.playing = playing;
+        ctrl.control_noncontinuous = playing;
         self.playing_flag.store(playing, Ordering::Release);
         ctrl.seek_epoch = seek_epoch;
         self.shared.clock.reset_floor_for_seek(seek_epoch);
@@ -196,6 +199,13 @@ impl AudioEngine {
             return Err(AudioError::CommandQueueFull);
         }
 
+        // A pending non-continuous transport (seek/play/restore) has a control
+        // line that the mixer applies from its issue time; clear a stale flag
+        // once the callback has applied the epoch it belonged to.
+        if self.shared.clock.audio_slot.read().epoch == ctrl.epoch {
+            ctrl.control_noncontinuous = false;
+        }
+        let noncontinuous = ctrl.control_noncontinuous;
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
         let epoch = next_epoch(ctrl.epoch);
         let audible = self.shared.clock.active_snapshot();
@@ -210,9 +220,23 @@ impl AudioEngine {
 
         ctrl.epoch = epoch;
         ctrl.rate = rate.get();
-        // A previous speed request can still be buffered. Keep the audible
-        // clock until the mixer publishes the timing of this change.
-        self.shared.clock.ctrl_slot.write(ClockSnapshot { epoch, ..audible });
+        if noncontinuous {
+            // The mixer's non-continuous branch extrapolates the new rate from
+            // this command's issue time, so the control line switches slope here.
+            self.shared.clock.ctrl_slot.write(ClockSnapshot {
+                epoch,
+                seek_epoch: ctrl.seek_epoch,
+                anchor_map_ms: pos.get(),
+                anchor_time_ns: now_ns,
+                effective_rate: rate.get(),
+                next_rate: None,
+                playing: true,
+            });
+        } else {
+            // A previous speed request can still be buffered. Keep the audible
+            // clock until the mixer publishes the timing of this change.
+            self.shared.clock.ctrl_slot.write(ClockSnapshot { epoch, ..audible });
+        }
         Ok(())
     }
 
@@ -253,6 +277,9 @@ impl AudioEngine {
         if !ctrl.has_room(1) {
             self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
             return Err(AudioError::CommandQueueFull);
+        }
+        if self.shared.clock.audio_slot.read().epoch == ctrl.epoch {
+            ctrl.control_noncontinuous = false;
         }
         let processor = make_speed_processor(mode, ctrl.info.sample_rate.max(1));
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();

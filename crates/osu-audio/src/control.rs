@@ -88,6 +88,11 @@ pub(crate) struct ControlState {
     pub(crate) seek_epoch: u64,
     pub(crate) playing: bool,
     pub(crate) rate: f64,
+    /// The control clock line was written by a transport command that the mixer
+    /// applies discontinuously from its issue time (seek, play, restore). A rate
+    /// change issued before that callback must switch the control line at its own
+    /// issue time too, matching the mixer's non-continuous branch.
+    pub(crate) control_noncontinuous: bool,
     pub(crate) sample_generation: u32,
     pub(crate) backend: OutputBackend,
     pub(crate) info: OpenedDeviceInfo,

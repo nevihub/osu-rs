@@ -112,6 +112,7 @@ impl AudioEngine {
         let epoch = next_epoch(ctrl.epoch);
         let was_playing = ctrl.playing;
         ctrl.epoch = epoch;
+        ctrl.control_noncontinuous = false;
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch: ctrl.seek_epoch,
@@ -173,6 +174,7 @@ impl AudioEngine {
         })?;
 
         ctrl.epoch = epoch;
+        ctrl.control_noncontinuous = was_playing;
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,

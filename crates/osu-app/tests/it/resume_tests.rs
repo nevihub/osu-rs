@@ -1029,6 +1029,36 @@ fn linux_relative_motion_from_winit_deltas_matches_the_raw_route() {
     crate::settings::update_live(|s| *s = saved);
 }
 
+/// Off Windows the window's scale factor multiplies the winit relative delta before the sensitivity, as
+/// lazer's SDL3Window.handleMouseMotionEvent does (`evtMotion.xrel * Scale`). A 2x Retina window or a
+/// 1.5x scaled Wayland window therefore moves the drawn cursor as far as lazer for the same device delta;
+/// without the factor the cursor moves 1/scale as far.
+#[cfg(not(windows))]
+#[test]
+fn winit_relative_motion_applies_the_window_scale_before_sensitivity() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.feed.sens.os.relative_motion = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 1.0;
+        s.confine_mouse = 0;
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    app.feed.sens.os.position = [100.0, 100.0];
+    app.feed.sens.os.seen = true;
+    app.winit_relative_motion_scaled((0.0, 0.0), 1.5);
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([100.0, 100.0]), "seeded from the absolute sample");
+    app.winit_relative_motion_scaled((5.0, -2.0), 1.5);
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([107.5, 97.0]), "(5, -2) points at scale 1.5 is (7.5, -3) pixels at 1.00x");
+    crate::settings::update_live(|s| s.sensitivity = 0.5);
+    app.winit_relative_motion_scaled((4.0, 0.0), 1.5);
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([110.5, 97.0]), "(4 points * 1.5) pixels * 0.5 sensitivity = 3 pixels");
+    crate::settings::update_live(|s| *s = saved);
+}
+
 /// Toggling high precision mouse off mid-play (the settings overlay over a paused play, synced at the next
 /// drain): the virtual cursor is handed off and forgotten, a button held across the toggle stays held, and
 /// its real release lands from winit — the new mouse owner — so nothing sticks. The handoff itself is owed
@@ -1184,6 +1214,39 @@ fn drain_keeps_a_pens_sub_pixel_position_for_the_tap_behind_it() {
     assert!(app.input.z);
     assert_eq!(app.input.cursor, want);
 }
+
+/// Raw mouse buttons are physical: Windows swaps window messages, not raw input, for a left-handed mouse
+/// (`SM_SWAPBUTTON`). Both the high-precision raw route and the high-precision-off waiting click use the
+/// logical button; the raw left press becomes logical right on both.
+#[test]
+fn swapped_mouse_buttons_are_logical_on_the_high_precision_and_window_routes() {
+    use crate::rawinput::{RawEvent, RawKind};
+    let saved = crate::settings::current();
+    struct ClearSwap;
+    impl Drop for ClearSwap {
+        fn drop(&mut self) {
+            crate::rawinput::set_swapped_buttons_for_test(None);
+        }
+    }
+    let _clear = ClearSwap;
+    crate::rawinput::set_swapped_buttons_for_test(Some(true));
+    for hp_on in [false, true] {
+        let (mut app, _dev) = pointer_app(hp_on, 1.0);
+        app.entry.practice.holding = false;
+        let qpc = crate::rawinput::qpc_now();
+        app.feed.raw = Some(crate::rawinput::RawInput::test_queue(vec![
+            RawEvent { qpc, kind: RawKind::Button { button: Button::MouseLeft, down: true, client: [400, 300] } },
+        ]));
+        app.user_event();
+        if !hp_on {
+            app.window_event(WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state: ElementState::Pressed, button: MouseButton::Right });
+        }
+        assert!(app.input.mouse_right, "hp_on={hp_on}: physical left is logical right");
+        assert!(!app.input.mouse_left, "hp_on={hp_on}: physical left must not press logical left");
+    }
+    crate::settings::update_live(|s| *s = saved);
+}
+
 /// Bug c: a click fed to the resume target while the Notifications panel is shown must not resume —
 /// the panel took it. Once the panel closes, the same click on the target resumes as before.
 #[test]
@@ -2394,6 +2457,47 @@ fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
     assert!((app.pf.map.difficulty.ar - ar - 0.1).abs() < 0.001);
     app.pause.flow = PauseFlow::Resuming;
     assert!(app.pause_controls().is_none());
+}
+
+/// lazer: Player.updatePauseOnFocusLostState -> Pause while IsResuming cancels the resume, and the framework's
+/// key release aborts HoldForMenuButton's resume-cancel hold (`HoldButton.OnReleased` -> `AbortConfirm`). A fresh
+/// resume overlay must not be cancelled by a hold left running across the focus loss.
+#[test]
+fn focus_loss_during_resume_overlay_aborts_the_held_pause_key_for_the_next_resume() {
+    let saved = crate::settings::current();
+    crate::settings::update_live(|s| {
+        s.presentation = crate::settings::Presentation::Lazer;
+        s.require_hold = true;
+        s.hold_delay = 0.0;
+    });
+    let (mut app, _dev) = test_app();
+    app.from_menu = true;
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
+    menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
+    let target = [640.0_f32, 360.0];
+    menus.show_resume(target, target, 1.0, [false; 4]);
+    app.overlays.menus = Some(menus);
+    app.pause.flow = PauseFlow::Paused;
+    app.screen = PlayPhase::Pause;
+    app.pause.flow = PauseFlow::Resuming;
+
+    // With hold-to-pause on, Escape starts the resume-cancel hold without confirming it yet.
+    app.key(KeyCode::Escape, true, false);
+    assert!(app.pause.flow.waiting(), "the pause key only starts its hold during the resume overlay");
+
+    // Focus loss cancels the resume and returns to the pause menu.
+    app.window_event(WindowEvent::Focused(false));
+    assert!(!app.pause.flow.waiting() && app.pause.flow.paused() && app.screen == PlayPhase::Pause, "focus loss cancels the resume to the pause menu");
+    app.window_event(WindowEvent::Focused(true));
+
+    // Continue again after returning: the old held pause key must not complete and cancel this resume overlay.
+    app.pause.flow = PauseFlow::Resuming;
+    app.overlays.menus.as_mut().unwrap().show_resume(target, target, 1.0, [false; 4]);
+    app.tick_lazer_overlays();
+    let waiting = app.pause.flow.waiting() && app.pause.flow.paused();
+    crate::settings::update_live(|s| *s = saved);
+    assert!(waiting, "a pause hold from before the focus loss must not cancel the new resume overlay");
 }
 
 #[path = "resume_rates.rs"]

@@ -212,3 +212,83 @@ fn scripted_device_batches_after_a_draw_stall() {
         }
     }
 }
+
+/// One circle at 10 s: the opening break keeps a focus-loss pause deferred, so live updates stay on.
+const INACTIVE_UPDATE_MAP: &[u8] = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0\n";
+
+/// Three circles on one path at 1 s, 1.5 s and 2 s for a delayed batch across hitches.
+const DELAYED_BATCH_MAP: &[u8] = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,2,0,100,1,0\n\n[HitObjects]\n100,100,1000,1,0\n256,192,1500,1,0\n400,300,2000,1,0\n";
+
+/// lazer: GameHost.cs IsActive.BindTo(Window.IsActive), RegisterThread binds each thread's IsActive, and
+/// GameThread.updateMaximumHz sets Clock.MaximumUpdateHz to InactiveHz (DEFAULT_INACTIVE_HZ = 60) while inactive,
+/// whatever the frame sync mode selected.
+#[test]
+fn inactive_window_uses_the_framework_inactive_update_rate() {
+    let _pure = crate::edition::TestPure::start();
+    let saved = crate::settings::current();
+    let monitor = crate::fps_view::monitor_hz();
+    crate::settings::update_live(|s| s.frame_limit = crate::settings::FrameLimit::Limit2x);
+    crate::fps_view::set_monitor_hz(60.0);
+    let (mut app, _device) = super::resume_tests::test_app_with_map(INACTIVE_UPDATE_MAP);
+    app.args.lazer_input_timing = true;
+    app.entry.practice.holding = false;
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
+    assert!(app.in_break());
+    assert_eq!(app.live_step(), Some(1000.0 / 240.0), "active window: 4 x 60 Hz update target");
+    app.window_event(WindowEvent::Focused(false));
+    assert!(app.pause.flow.focus_pending() && !app.pause.flow.paused());
+    assert_eq!(app.live_step(), Some(1000.0 / 60.0), "inactive window: the framework inactive update rate");
+    app.window_event(WindowEvent::Focused(true));
+    assert_eq!(app.live_step(), Some(1000.0 / 240.0), "active again after focus returns");
+    crate::fps_view::set_monitor_hz(monitor);
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// lazer: InputManager.Update collects keyboard reports before pointer reports and applies each in order at the
+/// previous completed gameplay time; a report on an update boundary belongs to the update before it.
+/// One delayed batch spans long hitches: coalesced ticks must not move presses, releases or aim, and two keys
+/// pressed at the same timestamp both count in that update (OsuInputManager LeftButton and RightButton).
+#[test]
+fn delayed_press_release_batch_stays_on_its_update_clock_and_keeps_simultaneous_keys_ordered() {
+    let _pure = crate::edition::TestPure::start();
+    let saved = crate::settings::current();
+    let monitor = crate::fps_view::monitor_hz();
+    crate::settings::update_live(|s| s.frame_limit = crate::settings::FrameLimit::Unlimited);
+    crate::fps_view::set_monitor_hz(60.0);
+    let (mut app, _device) = super::resume_tests::test_app_with_mods(DELAYED_BATCH_MAP, Mods::none());
+    app.args.lazer_input_timing = true;
+    app.entry.practice.holding = false;
+    app.input.seed_pointer([100.0, 100.0]);
+    app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
+    assert_eq!(app.live_step(), Some(1.0));
+    app.stats.trace = Some(super::input_trace::InputTrace::new(&app.audio, 0.0));
+    let ev = |time_ms, button, down| TimedInput { time_ms, kind: InputKind::Button { button, down }, stamp_qpc: 0 };
+    let mv = |time_ms, cursor| TimedInput { time_ms, kind: InputKind::Move { cursor }, stamp_qpc: 0 };
+    let events = [
+        ev(1000.0, Button::Z, true),
+        ev(1000.5, Button::Z, false),
+        mv(1490.5, [256.0, 192.0]),
+        ev(1499.5, Button::X, true),
+        ev(1500.5, Button::X, false),
+        mv(1990.5, [400.0, 300.0]),
+        ev(1999.5, Button::Z, true),
+        ev(1999.5, Button::X, true),
+        ev(2000.5, Button::Z, false),
+        ev(2000.5, Button::X, false),
+    ];
+    app.feed_events(&events);
+    app.flush_frame_mouse();
+    let trace = app.stats.trace.as_ref().unwrap().export(&app.audio, app.feed.qpc);
+    assert_eq!(trace["live_updates"], 215);
+    assert_eq!(trace["coalesced_ticks"], 1785);
+    for (index, time_ms) in [(0, 999.0), (1, 1499.0), (2, 1999.0)] {
+        let result = app.judge.result(index).unwrap_or_else(|| panic!("circle {index} has no result"));
+        assert_eq!(result.kind, crate::skin::Judgement::Great, "circle {index}: {result:?}");
+        assert!((result.time_ms - time_ms).abs() < 1e-9, "circle {index} hit at {} instead of {time_ms}", result.time_ms);
+    }
+    assert_eq!(app.judge.played_judgements().len(), 3, "the simultaneous second key adds no result on the judged circle");
+    assert!(app.judge.recorded_frames().unwrap().iter().any(|f| f.time == 1999.0 && f.left && f.right), "simultaneous keys land in one update frame");
+    assert!(!app.input.z && !app.input.x && !app.input.mouse_left && !app.input.mouse_right);
+    crate::fps_view::set_monitor_hz(monitor);
+    crate::settings::update_live(|s| *s = saved);
+}

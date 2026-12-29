@@ -153,12 +153,43 @@ impl Replay {
         (n > 0).then_some(n)
     }
 
+    /// The number of the replay's frames exactly at `t` (several frames can share one time).
+    fn frames_at(&self, t: f64) -> usize {
+        if !t.is_finite() {
+            return 0;
+        }
+        self.frame_times.partition_point(|&time| time <= t) - self.frame_times.partition_point(|&time| time < t)
+    }
+
+    /// Appends the precomputed passes at `t` that the live history has not applied yet. A host frame
+    /// whose reference time lands exactly on a replay frame consumes only the first of several frames
+    /// sharing that time, while the precomputed pass list holds all of them.
+    fn append_missing_same_time(&mut self, t: f64) {
+        if self.frames_at(t) == 0 {
+            return;
+        }
+        let from = self.inputs.partition_point(|f| f.time < t);
+        let to = self.inputs.partition_point(|f| f.time <= t);
+        if from == to {
+            return;
+        }
+        let have = self.history.iter().rev().take_while(|f| f.time == t).count();
+        if have < to - from {
+            let (history, inputs) = (&mut self.history, &self.inputs);
+            history.extend_from_slice(&inputs[from + have..to]);
+        }
+    }
+
     /// Moves the replay after a rebuilt state at `t`: passes at or before `t` were already applied.
     fn seek_after(&mut self, t: f64) {
         self.next = self.inputs.partition_point(|f| f.time <= t);
         self.stepper.seek(t);
-        // One ignored pass consumes frames exactly at `t`, so the next step goes past them.
-        self.stepper.step(t, |_| {});
+        // Each ignored pass consumes one frame exactly at `t`; every frame sharing the time must
+        // be consumed so the next step goes past all of them.
+        let at_t = self.frames_at(t).max(1);
+        for _ in 0..at_t {
+            self.stepper.step(t, |_| {});
+        }
     }
 
     /// Jump the replay and the judge together to map time `t`. The judge's state is rebuilt from
@@ -166,16 +197,19 @@ impl Replay {
     /// (unlike a practice seek), and the effects of the rebuilt history are not emitted again.
     pub fn seek_play(&mut self, t: f64, judge: &mut dyn Judging) {
         if let Some(n) = self.history_prefix(t) {
-            judge.rebuild_replay(&self.history[..n]);
             self.history.truncate(n);
+            self.append_missing_same_time(t);
+            judge.rebuild_replay(&self.history);
         } else if self.history_full && self.history.first().is_some_and(|f| f.time <= t) {
             // Forward seek past the live history: keep the actual passes played so far, then
             // append the precomputed passes after them up to the target.
             let after = self.history.last().map_or(f64::NEG_INFINITY, |f| f.time);
+            self.append_missing_same_time(after);
             let from = self.inputs.partition_point(|f| f.time <= after);
             let to = self.inputs.partition_point(|f| f.time <= t);
             if to > from {
-                self.history.extend_from_slice(&self.inputs[from..to]);
+                let (history, inputs) = (&mut self.history, &self.inputs);
+                history.extend_from_slice(&inputs[from..to]);
             }
             judge.rebuild_replay(&self.history);
         } else {
@@ -825,6 +859,37 @@ mod replay_seek_tests {
         replay.advance(154.0, |f| passes.push(*f));
         assert_eq!(passes.last().map(|f| f.time), Some(154.0));
         assert!(passes.iter().all(|f| f.time > 150.0), "advance starts after the target: {passes:?}");
+    }
+
+    #[test]
+    fn forward_seek_after_shared_frame_time_keeps_remaining_same_time_passes() {
+        let map = Arc::new(load_playable(CIRCLE_MAP.as_bytes(), &Mods::none()).unwrap());
+        // A cursor away from the circle keeps the play unfinished past 1000, so the precomputed
+        // pass list holds all three frames sharing that time.
+        let frames = vec![
+            ReplayFrame { time: -900.0, x: 1000.0, y: 1000.0, left: false, right: false },
+            ReplayFrame { time: 1000.0, x: 1000.0, y: 1000.0, left: false, right: false },
+            ReplayFrame { time: 1000.0, x: 1000.0, y: 1000.0, left: true, right: false },
+            ReplayFrame { time: 1000.0, x: 1000.0, y: 1000.0, left: false, right: false },
+            ReplayFrame { time: 1100.0, x: 1000.0, y: 1000.0, left: false, right: false },
+        ];
+        let mut replay = Replay::from_frames(&map, &frames);
+        let mut t = -1000.0;
+        while t <= 1000.0 + 1e-9 {
+            replay.advance(t, |_| {});
+            t += 16.0;
+        }
+        assert_eq!(replay.history.iter().rev().filter(|f| f.time == 1000.0).count(), 1, "a host frame at the shared time consumes only the first frame");
+        let at_time: Vec<ReplayFrame> = replay.inputs.iter().copied().filter(|f| f.time == 1000.0).collect();
+        assert_eq!(at_time.len(), 3, "the precomputed passes hold all three frames at the shared time");
+
+        let mut play = PlayMode::new(Arc::clone(&map));
+        replay.seek_play(1096.0, &mut play);
+        let rebuilt: Vec<ReplayFrame> = replay.history.iter().copied().filter(|f| f.time == 1000.0).collect();
+        assert_eq!(rebuilt, at_time, "a forward seek from the partial shared time keeps the remaining frames");
+        let mut passes = Vec::new();
+        replay.advance(1112.0, |f| passes.push(f.time));
+        assert!(passes.iter().all(|&time| time > 1096.0), "advance starts past the forward seek target: {passes:?}");
     }
 
     #[test]

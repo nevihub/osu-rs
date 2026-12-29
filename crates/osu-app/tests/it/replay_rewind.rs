@@ -18,6 +18,8 @@ use osu_ui::NodeId;
 const MAP: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n100,100,2000,2,0,L|380:100,2,280\n256,192,5000,8,0,9000\n256,192,10000,1,0\n";
 const HELD_SLIDER_MAP: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,2,0,L|380:100,1,280\n";
 
+const SHARED_TIME_MAP: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n260,192,1000,1,0\n";
+
 const REPEAT_AT: f64 = 2800.0;
 const SPINNER_AT: f64 = 6400.0;
 
@@ -565,5 +567,71 @@ fn generated_advance_rewinds_match_uninterrupted_playback() {
             cursor += STEP;
         }
         assert_eq!(state(&play, &map), want, "seed {seed:#x} targets {targets:?}: advance rewind ends in the straight play's state");
+    }
+}
+
+/// Three frames share timestamp 1000 (release, press, release). Straight playback applies each
+/// once, so only the first of two circles at that time is hit and the second misses. A live host
+/// frame at 1000 consumes only the first frame, while the precomputed pass list holds all three.
+/// Rewinding to 1000 after playing past it, twice, must apply the press once per rewind: no pass
+/// at the target is delivered again and no extra circle is hit, so the finished state matches
+/// straight playback.
+#[test]
+fn rewind_at_a_shared_frame_time_applies_the_same_time_frames_once_after_repeated_seeks() {
+    const STEP: f64 = 16.0;
+    const TARGET: f64 = 1000.0;
+    let map = Arc::new(load_playable(SHARED_TIME_MAP.as_bytes(), &Mods::none()).unwrap());
+    assert_eq!(map.objects.len(), 2);
+    assert_eq!((map.objects[0].start_time, map.objects[1].start_time), (TARGET, TARGET));
+    let frames = vec![
+        osu_judge::ReplayFrame { time: -900.0, x: 256.0, y: 192.0, left: false, right: false },
+        osu_judge::ReplayFrame { time: TARGET, x: 256.0, y: 192.0, left: false, right: false },
+        osu_judge::ReplayFrame { time: TARGET, x: 256.0, y: 192.0, left: true, right: false },
+        osu_judge::ReplayFrame { time: TARGET, x: 256.0, y: 192.0, left: false, right: false },
+        osu_judge::ReplayFrame { time: 1100.0, x: 256.0, y: 192.0, left: false, right: false },
+    ];
+    let lead_in = map.objects[0].start_time - 2000.0;
+    let end = 1300.0;
+
+    let mut straight = PlayMode::new(Arc::clone(&map));
+    straight.set_field_feed(true);
+    straight.set_hud_feed(true);
+    let mut straight_replay = Replay::from_frames(&map, &frames);
+    let mut t = lead_in;
+    while t <= end + 1e-9 {
+        straight_replay.advance(t, |f| straight.frame(f.time, &input_of(f)));
+        t += STEP;
+    }
+    let want = state(&straight, &map);
+    assert!(straight.judge().object_result(0).is_some_and(|(r, _)| r.is_hit()), "straight play hits the first circle");
+    assert!(straight.judge().object_result(1).is_some_and(|(r, _)| !r.is_hit()), "straight play leaves the second circle to miss");
+
+    let mut play = PlayMode::new(Arc::clone(&map));
+    play.set_field_feed(true);
+    play.set_hud_feed(true);
+    let mut replay = Replay::from_frames(&map, &frames);
+    let mut t = lead_in;
+    while t <= end + 1e-9 {
+        replay.advance(t, |f| play.frame(f.time, &input_of(f)));
+        t += STEP;
+    }
+    for round in 1..=2 {
+        replay.seek_play(TARGET, &mut play);
+        assert_generated_rewind_clean(&mut play, &format!("shared-time rewind {round} to {TARGET}"));
+        assert!(
+            !play.judge().object_result(1).is_some_and(|(r, _)| r.is_hit()),
+            "round {round}: rebuilding at the shared time does not hit the second circle"
+        );
+        let mut passes = Vec::new();
+        let mut t = TARGET + STEP;
+        while t <= end + 1e-9 {
+            replay.advance(t, |f| {
+                passes.push(f.time);
+                play.frame(f.time, &input_of(f));
+            });
+            t += STEP;
+        }
+        assert!(passes.iter().all(|&time| time > TARGET), "round {round}: no pass at or before the seek target is delivered again: {passes:?}");
+        assert_eq!(state(&play, &map), want, "round {round}: rewinding through the shared time ends in straight playback's state");
     }
 }

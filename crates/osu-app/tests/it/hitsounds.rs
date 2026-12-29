@@ -10,8 +10,8 @@
 
 use osu_app::input::{InputFrame, Judging};
 use osu_app::play::PlayMode;
-use osu_app::sounds::plan::{self, PlanSettings, SkinLayers};
-use osu_app::sounds::{CueKind, Outcome, SoundEvent, SoundPlan, TimedSound};
+use osu_app::sounds::plan::{self, Layer, Layers, PlanSettings, Resolved, SkinLayers};
+use osu_app::sounds::{CueKind, Outcome, SoundPlayer, SoundEvent, SoundPlan, TimedSound};
 use osu_core::{load_playable, HitObjectKind, Mods, PlayableBeatmap, Vec2};
 use osu_judge::golden::{parse_frames, parse_judge};
 use osu_judge::{replay_inputs_at, run_replay, HitResult, Judge, Judgement, NestedKind, ReplayFrame, SpinnerView};
@@ -782,4 +782,132 @@ fn spinner_loop_fades_after_retry() {
         _ => None,
     });
     assert_eq!(last, Some(0.0));
+}
+
+
+/// A deterministic silent-device check of the upstream lazer sample rules around a layered slider:
+/// `DrawableSlider.LoadSamples` builds two looping samples for a whistle-only slider (the layered normal
+/// becomes `sliderslide`, the whistle becomes `sliderwhistle`), pause stops every looping sample
+/// (`PausableSkinnableSound.SamplePlaybackDisabledChanged(true)`), resume restarts the requested loops,
+/// and lost tracking stops them again (`DrawableSlider.Update`). One-shots (head, tick, repeat) still
+/// play while the loops run. The fake device renders the real mixer, so a loop left running would be
+/// audible in the asserted silence.
+#[test]
+fn layered_slider_loops_and_one_shots_pause_resume_and_stop_on_lost_tracking_in_fake_audio() {
+    struct ToneLoops;
+    fn tone_wav() -> Vec<u8> {
+        let v = (0.25f32 * 32767.0) as i16;
+        let mut data = Vec::with_capacity(176 * 2); // 4 ms at 44.1 kHz: gone before a 10 ms fake buffer ends
+        for _ in 0..176 {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        osu_app::wav_bytes(1, 44_100, 16, &data)
+    }
+    impl Layers for ToneLoops {
+        fn hit(&self, sample: &osu_core::HitSample) -> Result<Resolved, String> {
+            self.plain(sample.name.as_str())
+        }
+        fn plain(&self, name: &str) -> Result<Resolved, String> {
+            Ok(Resolved { outcome: Outcome::Found(Layer::Skin), lookup: name.to_string(), file: Some((format!("{name}.wav"), tone_wav())) })
+        }
+    }
+    fn drain(play: &mut PlayMode, player: &mut SoundPlayer, audio: &osu_audio::AudioEngine, into: &mut Vec<TimedSound>) {
+        let mut events = Vec::new();
+        play.take_sounds(&mut events);
+        player.apply(audio, &events);
+        into.extend(events);
+    }
+
+    // Two spans (repeat at 3000 ms) with the whistle bit only: the normal is layered, the whistle is not.
+    const MAP: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,200,2000,2,2,L|380:200,2,280\n";
+    let map = Arc::new(load_playable(MAP.as_bytes(), &Mods::none()).unwrap());
+    let obj = &map.objects[0];
+    let HitObjectKind::Slider(slider) = &obj.kind else { panic!("expected a slider") };
+    assert!(slider.nested.iter().any(|n| n.kind == osu_core::NestedKind::Tick));
+    assert!(slider.nested.iter().any(|n| n.kind == osu_core::NestedKind::Repeat));
+    assert!((obj.end_time - 4000.0).abs() < 0.01, "two 1000 ms spans end at 4000, not {}", obj.end_time);
+    let plan = Arc::new(plan::build(&map, &ToneLoops, PlanSettings { hitsound: 1.0, effect: 1.0, positional: 0.2, always_play_first_combo_break: true }).unwrap());
+    assert_eq!(plan.objects[0].looping.len, 2, "sliderslide (layered normal) and sliderwhistle");
+    assert_eq!(plan.objects[0].parts[0].len, 2, "the head's normal and whistle layers");
+
+    let (audio, mut device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
+    audio.set_mix_volumes(1.0, 0.0, 1.0, 1.0);
+    let (mut player, report) = SoundPlayer::load(&audio, Arc::clone(&plan)).unwrap();
+    assert!(report.undecodable.is_empty(), "{:?}", report.undecodable);
+    let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+    let mut sounds = Vec::new();
+    let input_at = |t: f64, z: bool| {
+        let pos = obj.stacked_position();
+        let rel = slider.position_at_time(t);
+        InputFrame { cursor: [pos.x + rel.x, pos.y + rel.y], mouse_seen: true, z, ..InputFrame::default() }
+    };
+
+    let mut t = 1900.0;
+    while t <= 3048.0 {
+        play.frame(t, &input_at(t, t >= 2000.0));
+        drain(&mut play, &mut player, &audio, &mut sounds);
+        t += 4.0;
+    }
+    let shot_at = |around: f64, kind: CueKind| {
+        sounds.iter().any(|e| (e.time - around).abs() <= 4.0 && matches!(e.event, SoundEvent::Shot { cue } if plan.cues[cue as usize].kind == kind))
+    };
+    assert!(shot_at(2000.0, CueKind::Hit(osu_core::SampleName::HitNormal)), "head normal shot");
+    assert!(shot_at(2000.0, CueKind::Hit(osu_core::SampleName::HitWhistle)), "head whistle shot");
+    assert!(shot_at(2500.0, CueKind::Hit(osu_core::SampleName::SliderTick)), "tick shot");
+    assert!(shot_at(3000.0, CueKind::Hit(osu_core::SampleName::HitWhistle)), "repeat's layered whistle shot");
+    let starts: BTreeSet<u32> = sounds.iter().filter_map(|e| match e.event {
+        SoundEvent::LoopStart { key, .. } if key.object == 0 => Some(u32::from(key.part)),
+        _ => None,
+    }).collect();
+    assert_eq!(starts, BTreeSet::from([0u32, 1]), "both sliding samples start while the slider is tracked");
+    assert!(
+        !sounds.iter().any(|e| matches!(e.event, SoundEvent::LoopStop { key } if key.object == 0)),
+        "no loop stops while the slider stays tracked through head, tick and repeat: {sounds:?}"
+    );
+    let _ = device.step();
+    let running = device.step();
+    assert!(running.iter().any(|v| v.abs() > 1e-4), "the looping samples are audible in the fake mixer after the one-shots end");
+
+    let mark = sounds.len();
+    play.set_paused(true);
+    drain(&mut play, &mut player, &audio, &mut sounds);
+    let stopped: BTreeSet<u32> = sounds[mark..].iter().filter_map(|e| match e.event {
+        SoundEvent::LoopStop { key } if key.object == 0 => Some(u32::from(key.part)),
+        _ => None,
+    }).collect();
+    assert_eq!(stopped, BTreeSet::from([0u32, 1]), "pause stops every loop layer");
+    let _ = device.step(); // the mixer's 8 ms loop fade
+    let silent = device.step();
+    assert!(silent.iter().all(|&v| v == 0.0), "the fake mixer is silent after pause stopped the loops");
+
+    let mark = sounds.len();
+    play.set_paused(false);
+    play.frame(3052.0, &input_at(3052.0, true));
+    drain(&mut play, &mut player, &audio, &mut sounds);
+    let restarted: BTreeSet<u32> = sounds[mark..].iter().filter_map(|e| match e.event {
+        SoundEvent::LoopStart { key, .. } if key.object == 0 => Some(u32::from(key.part)),
+        _ => None,
+    }).collect();
+    assert_eq!(restarted, BTreeSet::from([0u32, 1]), "resume restarts both still-requested loops while tracked");
+    let _ = device.step();
+    let resumed = device.step();
+    assert!(resumed.iter().any(|v| v.abs() > 1e-4), "the restarted loops are audible in the fake mixer");
+
+    let mark = sounds.len();
+    play.frame(3056.0, &input_at(3056.0, false));
+    drain(&mut play, &mut player, &audio, &mut sounds);
+    assert!(
+        !sounds[mark..].iter().any(|e| matches!(e.event, SoundEvent::LoopStop { key } if key.object == 0)),
+        "DrawableSlider copies the previous manager tracking state, so the stop waits one update"
+    );
+    play.frame(3060.0, &InputFrame { cursor: [0.0, 0.0], mouse_seen: true, z: false, ..InputFrame::default() });
+    drain(&mut play, &mut player, &audio, &mut sounds);
+    let stopped: BTreeSet<u32> = sounds[mark..].iter().filter_map(|e| match e.event {
+        SoundEvent::LoopStop { key } if key.object == 0 => Some(u32::from(key.part)),
+        _ => None,
+    }).collect();
+    assert_eq!(stopped, BTreeSet::from([0u32, 1]), "lost tracking stops every loop layer");
+    let _ = device.step();
+    let silent = device.step();
+    assert!(silent.iter().all(|&v| v == 0.0), "the fake mixer is silent after lost tracking stopped the loops");
 }

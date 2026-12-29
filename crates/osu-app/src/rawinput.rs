@@ -715,21 +715,55 @@ mod imp {
     }
 }
 
-/// The logical button of a raw report's physical one: Windows swaps the window's messages for a left-handed mouse
-/// (`SM_SWAPBUTTON`) but not raw input.
-pub fn logical_button(button: Button) -> Button {
+/// The logical button of a raw report's physical one, given whether Windows has the primary and secondary
+/// mouse buttons swapped (`SM_SWAPBUTTON`). Windows swaps the window's messages for a left-handed mouse but
+/// not raw input.
+pub fn logical_button_for(button: Button, swapped: bool) -> Button {
+    match button {
+        Button::MouseLeft if swapped => Button::MouseRight,
+        Button::MouseRight if swapped => Button::MouseLeft,
+        _ => button,
+    }
+}
+
+/// Whether Windows has the primary and secondary mouse buttons swapped (`SM_SWAPBUTTON`). Tests can override
+/// the hardware answer on the current thread so both mouse routes can be exercised on any platform.
+pub fn mouse_buttons_swapped() -> bool {
+    #[cfg(test)]
+    if let Some(swapped) = swapped_buttons_for_test() {
+        return swapped;
+    }
     #[cfg(windows)]
     {
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
         // SAFETY: plain call, no arguments but the metric's index.
-        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
-        match button {
-            Button::MouseLeft if swapped => return Button::MouseRight,
-            Button::MouseRight if swapped => return Button::MouseLeft,
-            _ => {}
-        }
+        (unsafe { GetSystemMetrics(SM_SWAPBUTTON) }) != 0
     }
-    button
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// The logical button of a raw report's physical one.
+pub fn logical_button(button: Button) -> Button {
+    logical_button_for(button, mouse_buttons_swapped())
+}
+
+#[cfg(test)]
+thread_local! {
+    static SWAPPED_BUTTONS_FOR_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Overrides [`mouse_buttons_swapped`] on the calling thread for a test (`None` restores the platform answer).
+#[cfg(test)]
+pub(crate) fn set_swapped_buttons_for_test(swapped: Option<bool>) {
+    SWAPPED_BUTTONS_FOR_TEST.with(|cell| cell.set(swapped));
+}
+
+#[cfg(test)]
+fn swapped_buttons_for_test() -> Option<bool> {
+    SWAPPED_BUTTONS_FOR_TEST.with(std::cell::Cell::get)
 }
 
 /// The window handle of `window` as an integer, for [`RawInput::set_window`].
@@ -846,6 +880,19 @@ mod tests {
         let back = q - base.counter_frequency() / 200;
         let d = base.instant_of(q).duration_since(base.instant_of(back)).as_secs_f64() * 1000.0;
         assert!((d - 5.0).abs() < 0.01, "{d}");
+    }
+
+    /// A left-handed mouse (`SM_SWAPBUTTON`) swaps raw physical left/right to their logical buttons; the
+    /// keyboard hit buttons are unchanged.
+    #[test]
+    fn logical_button_maps_swapped_mouse_buttons() {
+        for swapped in [false, true] {
+            let (left, right) = if swapped { (Button::MouseRight, Button::MouseLeft) } else { (Button::MouseLeft, Button::MouseRight) };
+            assert_eq!(logical_button_for(Button::MouseLeft, swapped), left);
+            assert_eq!(logical_button_for(Button::MouseRight, swapped), right);
+            assert_eq!(logical_button_for(Button::Z, swapped), Button::Z);
+            assert_eq!(logical_button_for(Button::X, swapped), Button::X);
+        }
     }
 }
 

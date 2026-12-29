@@ -4,6 +4,11 @@
 use super::*;
 use crate::settings::FrameLimit;
 
+/// lazer: osu.Framework/Threading/GameThread.cs GameThread.DEFAULT_INACTIVE_HZ.
+/// A background window's threads, including the multi-threaded update thread, use this target
+/// whatever the frame sync mode (GameThread.updateMaximumHz: `IsActive ? activeHz : inactiveHz`).
+const INACTIVE_HZ: f64 = 60.0;
+
 // lazer: osu.Framework/Platform/GameHost.cs GameHost.updateFrameSyncMode (multi-threaded).
 pub(super) fn update_hz(limit: FrameLimit, hz: f64) -> f64 {
     let hz = if hz > 0.0 { hz } else { 60.0 };
@@ -44,7 +49,11 @@ impl App {
         {
             return None;
         }
-        let hz = update_hz(crate::settings::frame_limit(), crate::fps_view::monitor_hz());
+        let hz = if self.feed.sens.focused {
+            update_hz(crate::settings::frame_limit(), crate::fps_view::monitor_hz())
+        } else {
+            INACTIVE_HZ
+        };
         Some(1000.0 * self.rate / hz)
     }
 

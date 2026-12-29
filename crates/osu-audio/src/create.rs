@@ -206,6 +206,7 @@ impl AudioEngine {
                 seek_epoch: 0,
                 playing: false,
                 rate: 1.0,
+                control_noncontinuous: false,
                 sample_generation: 0,
                 backend,
                 info,

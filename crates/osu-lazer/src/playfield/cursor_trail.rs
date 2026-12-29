@@ -335,7 +335,8 @@ impl CursorTrail {
         let blend = if ci.blending.destination == BlendFactor::One { Blend::Additive } else { Blend::Alpha };
         let colours = [ci.colour.bl.0.to_array(), ci.colour.br.0.to_array(), ci.colour.tr.0.to_array(), ci.colour.tl.0.to_array()];
         // lazer: CursorTrail.cs TrailDrawNode.ApplyState `angle = AllowPartRotation ? float.DegreesToRadians(PartRotation) : 0`, Draw `MathF.Sin/Cos`
-        let angle = if self.params.allow_part_rotation { self.part_rotation * std::f32::consts::PI / 180.0 } else { 0.0 };
+        // .NET's float.DegreesToRadians multiplies by the precomputed (PI / 180) factor.
+        let angle = if self.params.allow_part_rotation { self.part_rotation * (std::f32::consts::PI / 180.0) } else { 0.0 };
         let (sin, cos) = (angle.sin(), angle.cos());
         let geom = SpriteGeom {
             texture: UiTexture::Image(self.texture.image()),
@@ -501,6 +502,49 @@ mod tests {
         // position comes out
         assert_eq!(r.add_position(v2(20.5, 0.0)), None);
         assert_eq!(r.add_position(v2(20.6, 0.0)), Some(v2(20.6, 0.0)));
+    }
+
+    /// lazer: `LegacyCursorTrail.Update` adds a part when `Time.Current - lastTrailTime >= 1000 / 60` (at most one per
+    /// update, at the last mouse position): a 250 Hz path stamps every fifth frame, a higher refresh does not add extra
+    /// stamps, and a long frame gap adds one stamp at the current position rather than a burst along it.
+    #[test]
+    fn disjoint_legacy_trail_stamps_once_per_separation_across_high_refresh_and_a_frame_gap() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let node = tree.add(root, osu_ui::Kind::Quads);
+        let texture = Texture::from_rgba("cursortrail", "test", vec![255; 40], 10, 1, 1.0).unwrap();
+        let mut trail = CursorTrail::new(&mut tree, node, texture, TrailParams::legacy(true, true, true));
+        trail.update(&tree, 0.0);
+        assert_eq!(trail.parts[0].invalidation_id, -1);
+
+        trail.on_mouse_move(&tree, v2(10.0, 20.0));
+        for t in [4.0, 8.0, 12.0, 16.0] {
+            trail.update(&tree, t);
+        }
+        assert_eq!(trail.added, 0, "nothing before 1000 / 60 ms");
+        trail.update(&tree, 20.0);
+        assert_eq!(trail.added, 1);
+
+        // LegacyCursorTrail.Update: 20 + 1000 / 60 falls between 36 and 37 ms.
+        for k in 21..=36 {
+            trail.update(&tree, k as f64);
+            assert_eq!(trail.added, 1);
+        }
+        trail.update(&tree, 37.0);
+        assert_eq!(trail.added, 2);
+        trail.update(&tree, 40.0);
+        assert_eq!(trail.added, 2);
+
+        // A 100 ms frame gap: one stamp at the latest position, no parts along the skipped path.
+        trail.on_mouse_move(&tree, v2(110.0, 20.0));
+        trail.update(&tree, 140.0);
+        assert_eq!(trail.added, 3);
+        let last = (trail.current_index + MAX_SPRITES - 1) % MAX_SPRITES;
+        assert_eq!(trail.parts[last].position, v2(110.0, 20.0));
+
+        trail.on_mouse_move(&tree, v2(210.0, 20.0));
+        trail.update(&tree, 141.0);
+        assert_eq!(trail.added, 3, "the timer restarted at the gap's stamp");
     }
 
     #[test]

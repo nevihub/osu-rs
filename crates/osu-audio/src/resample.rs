@@ -649,16 +649,18 @@ impl StretchSpeedProcessor {
             direct_frames: 0,
             exact_run: 0,
         }
+        // Rates outside one stretcher's 0.25..=3.0 range are split over extra stages.
+        .with_pitch(PitchFactor::UNCHANGED)
     }
 
     /// The pitch factor of the output (see [`SpeedMode::PitchShifted`]); set before the stream starts.
     fn with_pitch(mut self, pitch: PitchFactor) -> Self {
         self.pitch = pitch;
         let stages = max_stages_for_pitch(pitch);
-        if stages >= 2 {
+        if stages >= 2 && self.stretcher2.is_none() {
             self.stretcher2 = Some(Box::new(Stretcher::new(self.device_rate, 2)));
         }
-        if stages >= 3 {
+        if stages >= 3 && self.stretcher3.is_none() {
             self.stretcher3 = Some(Box::new(Stretcher::new(self.device_rate, 2)));
         }
         self

@@ -193,27 +193,32 @@ fn sensitivity_scales_raw_deltas_only_in_relative_mode() {
     assert_eq!(c.apply([7.0, 8.0], Some([1000.0, 0.0]), 2.0, true, None, never), [2007.0, 8.0]);
 }
 
-/// The Linux route feeds the same cursor through [`winit_relative_delta`] (winit's `MouseMotion`
-/// `f64` delta) that the Windows raw thread feeds through its `i32` delta: seeding, scaling at
-/// every sensitivity and the confined clamp agree step for step with
-/// `sensitivity_scales_raw_deltas_only_in_relative_mode`, whatever the OS sample parked at.
+/// The off-Windows route feeds the same cursor through [`winit_relative_delta`] (winit's `MouseMotion`
+/// `f64` delta times the window's scale factor, as lazer's SDL3 window does) that the Windows raw
+/// thread feeds through its `i32` delta: seeding, scaling at every sensitivity and the confined clamp
+/// agree step for step with `sensitivity_scales_raw_deltas_only_in_relative_mode`, whatever the OS
+/// sample parked at. A scale factor other than 1 scales the delta before sensitivity.
 #[test]
 fn winit_relative_deltas_drive_the_shared_cursor_like_windows_raw_deltas() {
-    assert_eq!(winit_relative_delta((5.0, -2.0)), [5.0, -2.0]);
-    assert_eq!(winit_relative_delta((0.5, -0.25)), [0.5, -0.25]);
+    assert_eq!(winit_relative_delta((5.0, -2.0), 1.0), [5.0, -2.0]);
+    assert_eq!(winit_relative_delta((0.5, -0.25), 1.0), [0.5, -0.25]);
+    // lazer: SDL3Window.handleMouseMotionEvent scales evtMotion.xrel by the window Scale (drawableW / w).
+    assert_eq!(winit_relative_delta((5.0, -2.0), 1.5), [7.5, -3.0]);
+    assert_eq!(winit_relative_delta((5.0, -2.0), 2.0), [10.0, -4.0]);
+    assert_eq!(winit_relative_delta((0.5, -0.25), 1.25), [0.625, -0.3125]);
     let bounds = Some([800.0, 600.0]);
     let mut c = SensitivityCursor::default();
     // Seed report (delta already in the OS position), then scaled accumulation at 2x.
-    assert_eq!(c.apply([100.0, 100.0], Some(winit_relative_delta((0.0, 0.0))), 2.0, true, bounds, true), [100.0, 100.0]);
-    assert_eq!(c.apply([999.0, 999.0], Some(winit_relative_delta((5.0, -2.0))), 2.0, true, bounds, true), [110.0, 96.0]);
+    assert_eq!(c.apply([100.0, 100.0], Some(winit_relative_delta((0.0, 0.0), 1.0)), 2.0, true, bounds, true), [100.0, 100.0]);
+    assert_eq!(c.apply([999.0, 999.0], Some(winit_relative_delta((5.0, -2.0), 1.0)), 2.0, true, bounds, true), [110.0, 96.0]);
     assert_eq!(c.current_or([999.0, 999.0], true, bounds), [110.0, 96.0], "a button judges at the virtual position");
     // Confined overshoot clamps and is forgotten, as on the Windows route.
-    assert_eq!(c.apply([999.0, 999.0], Some(winit_relative_delta((1000.0, -1000.0))), 2.0, true, bounds, true), [799.0, 0.0]);
+    assert_eq!(c.apply([999.0, 999.0], Some(winit_relative_delta((1000.0, -1000.0), 1.0)), 2.0, true, bounds, true), [799.0, 0.0]);
     // At 0.5x repeated fractional deltas step 0.5px and are never stranded at an edge pixel.
     c.reset();
-    assert_eq!(c.apply([798.0, 300.0], Some(winit_relative_delta((0.0, 0.0))), 0.5, true, bounds, false), [798.0, 300.0]);
+    assert_eq!(c.apply([798.0, 300.0], Some(winit_relative_delta((0.0, 0.0), 1.0)), 0.5, true, bounds, false), [798.0, 300.0]);
     for want in [798.5, 799.0, 799.5, 800.0] {
-        assert_eq!(c.apply([0.0, 0.0], Some(winit_relative_delta((1.0, 0.0))), 0.5, true, bounds, false), [want, 300.0]);
+        assert_eq!(c.apply([0.0, 0.0], Some(winit_relative_delta((1.0, 0.0), 1.0)), 0.5, true, bounds, false), [want, 300.0]);
     }
     assert!(c.exited_window(), "the candidate that left under Confine Never ends relative tracking, as on Windows");
 }

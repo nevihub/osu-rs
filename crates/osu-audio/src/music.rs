@@ -162,6 +162,7 @@ impl AudioEngine {
         ctrl.epoch = epoch;
         ctrl.seek_epoch = seek_epoch;
         ctrl.playing = false;
+        ctrl.control_noncontinuous = false;
         self.playing_flag.store(false, Ordering::Release);
 
         self.shared.clock.reset_floor_for_seek(seek_epoch);
@@ -201,6 +202,7 @@ impl AudioEngine {
         ctrl.epoch = epoch;
         ctrl.seek_epoch = seek_epoch;
         ctrl.playing = false;
+        ctrl.control_noncontinuous = false;
         self.playing_flag.store(false, Ordering::Release);
         self.shared.clock.reset_floor_for_seek(seek_epoch);
         self.shared.clock.ctrl_slot.write(ClockSnapshot::paused_at(0.0, now_ns, epoch, seek_epoch));

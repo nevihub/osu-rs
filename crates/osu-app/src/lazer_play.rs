@@ -503,6 +503,9 @@ impl PlayMenus {
         self.tree.set_clock_time(ClockId(0), t);
         self.input.cancel_all_mouse_buttons(&mut self.tree, t);
         self.resume.set_local_cursor_input(&mut self.tree, self.pointer, false, false);
+        // lazer: HoldForMenuButton.HoldButton.OnReleased (Back / PauseGameplay) -> AbortConfirm. A focus loss releases
+        // the key holding cancel-resume too, so its stale hold must not complete on a later resume overlay.
+        self.resume_cancel_hold.release_with(t, crate::settings::hold_delay());
     }
 
     /// Everything goes: the play restarted, or ended.
