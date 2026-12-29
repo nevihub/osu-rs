@@ -88,6 +88,7 @@ pub mod notice;
 pub mod skin_browser;
 pub mod startup_tips;
 pub mod offsets;
+mod object_window;
 pub mod offscreen;
 pub mod offscreen_screens;
 pub mod options;

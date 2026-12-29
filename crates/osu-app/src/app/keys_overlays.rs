@@ -268,6 +268,11 @@ impl App {
         self.input.x = false;
         self.input.mouse_left = false;
         self.input.mouse_right = false;
+        // lazer: PassThroughInputManager.syncReleasedInputs. During a break or the pause
+        // cooldown, focus can return without a resume step to release the live HUD keys.
+        if self.play && !self.pause.flow.paused() && self.watch.replay.is_none() {
+            self.key_overlay.observe_counting(&self.input, self.map_time(), false);
+        }
         self.modifiers.alt = false;
         self.modifiers.ctrl = false;
         self.modifiers.shift = false;

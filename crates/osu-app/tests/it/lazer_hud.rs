@@ -757,6 +757,48 @@ fn live_pp_seek_clears_stale_value_and_reuses_cache() {
     assert_eq!(hud.performance_points(), None, "seek must clear stale pp when judge has no post-seek judgements");
 }
 
+/// lazer: PerformancePointsCounter.onJudgementChanged reads the updated score
+/// and the end time of the last result popped by Playfield.Update.
+#[test]
+fn live_pp_replay_seek_backward_uses_earliest_reverted_end_time() {
+    let bytes = b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\n\
+        [TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n80,100,1000,1,0\n400,150,1250,1,0\n70,260,1500,1,0\n430,120,1750,1,0\n260,220,2000,1,0\n120,140,2250,1,0\n";
+    let mods = Mods::none();
+    let map = Arc::new(load_playable(bytes, &mods).unwrap());
+    let pf = Playfield::new(Arc::clone(&map));
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let input = InputFrame::default();
+    let view = |t| PlayView { pf: &pf, t, input: &input, keys: &keys, window: [1280.0, 720.0], mods: &mods, rate: mods.rate, auto: true, hold: Default::default() };
+    let mut hud = LazerHud::load(&assets()).unwrap();
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+    hud.update(&mut play, &view(900.0));
+    let mut replay = osu_app::autoplay::replay(&map);
+    replay.advance(2100.0, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
+    hud.update(&mut play, &view(2100.0));
+    assert_eq!(play.played_judgements().len(), 5);
+
+    let mut calculator = osu_pp::LivePp::new(bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let judged = osu_pp::Judged { max_combo: 3, n300: 3, accuracy: Some(1.0), ..Default::default() };
+    let remaining = calculator.at(2, judged).unwrap();
+    let reverted = calculator.at(3, judged).unwrap();
+    assert!((reverted - remaining).abs() > 1e-3);
+    for t in [1600.0, 1550.0, 1650.0] {
+        replay.seek_play(t, &mut play);
+        hud.update(&mut play, &view(t));
+        assert_eq!(play.played_judgements().len(), 3);
+        assert_eq!(hud.performance_points(), Some(reverted), "at {t}");
+    }
+    replay.seek_play(1780.0, &mut play);
+    hud.update(&mut play, &view(1780.0));
+    assert_eq!(play.played_judgements().len(), 4);
+    let four = osu_pp::Judged { max_combo: 4, n300: 4, accuracy: Some(1.0), ..Default::default() };
+    assert_eq!(hud.performance_points(), calculator.at(3, four));
+    assert_eq!(hud.pp_worker_spawns(), 1);
+}
+
 /// The timeline marks setting applies to the HUD on screen at once: handing the marks over
 /// after the HUD is built puts them on its bar, handing `None` (the setting off) takes them
 /// off again, and handing them back restores them — no HUD rebuild in between.

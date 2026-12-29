@@ -784,6 +784,32 @@ fn spinner_loop_fades_after_retry() {
     assert_eq!(last, Some(0.0));
 }
 
+struct ToneLoops;
+fn tone_wav() -> Vec<u8> {
+    let v = (0.25f32 * 32767.0) as i16;
+    let mut data = Vec::with_capacity(176 * 2); // 4 ms at 44.1 kHz: gone before a 10 ms fake buffer ends
+    for _ in 0..176 {
+        data.extend_from_slice(&v.to_le_bytes());
+    }
+    osu_app::wav_bytes(1, 44_100, 16, &data)
+}
+impl Layers for ToneLoops {
+    fn hit(&self, sample: &osu_core::HitSample) -> Result<Resolved, String> {
+        self.plain(sample.name.as_str())
+    }
+    fn plain(&self, name: &str) -> Result<Resolved, String> {
+        Ok(Resolved { outcome: Outcome::Found(Layer::Skin), lookup: name.to_string(), file: Some((format!("{name}.wav"), tone_wav())) })
+    }
+}
+fn drain(play: &mut PlayMode, player: &mut SoundPlayer, audio: &osu_audio::AudioEngine, into: &mut Vec<TimedSound>) {
+    let mut events = Vec::new();
+    play.take_sounds(&mut events);
+    player.apply(audio, &events);
+    into.extend(events);
+}
+
+// Two spans (repeat at 3000 ms) with the whistle bit only: the normal is layered, the whistle is not.
+const LAYERED_SLIDER: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,200,2000,2,2,L|380:200,2,280\n";
 
 /// A deterministic silent-device check of the upstream lazer sample rules around a layered slider:
 /// `DrawableSlider.LoadSamples` builds two looping samples for a whistle-only slider (the layered normal
@@ -794,33 +820,7 @@ fn spinner_loop_fades_after_retry() {
 /// audible in the asserted silence.
 #[test]
 fn layered_slider_loops_and_one_shots_pause_resume_and_stop_on_lost_tracking_in_fake_audio() {
-    struct ToneLoops;
-    fn tone_wav() -> Vec<u8> {
-        let v = (0.25f32 * 32767.0) as i16;
-        let mut data = Vec::with_capacity(176 * 2); // 4 ms at 44.1 kHz: gone before a 10 ms fake buffer ends
-        for _ in 0..176 {
-            data.extend_from_slice(&v.to_le_bytes());
-        }
-        osu_app::wav_bytes(1, 44_100, 16, &data)
-    }
-    impl Layers for ToneLoops {
-        fn hit(&self, sample: &osu_core::HitSample) -> Result<Resolved, String> {
-            self.plain(sample.name.as_str())
-        }
-        fn plain(&self, name: &str) -> Result<Resolved, String> {
-            Ok(Resolved { outcome: Outcome::Found(Layer::Skin), lookup: name.to_string(), file: Some((format!("{name}.wav"), tone_wav())) })
-        }
-    }
-    fn drain(play: &mut PlayMode, player: &mut SoundPlayer, audio: &osu_audio::AudioEngine, into: &mut Vec<TimedSound>) {
-        let mut events = Vec::new();
-        play.take_sounds(&mut events);
-        player.apply(audio, &events);
-        into.extend(events);
-    }
-
-    // Two spans (repeat at 3000 ms) with the whistle bit only: the normal is layered, the whistle is not.
-    const MAP: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,200,2000,2,2,L|380:200,2,280\n";
-    let map = Arc::new(load_playable(MAP.as_bytes(), &Mods::none()).unwrap());
+    let map = Arc::new(load_playable(LAYERED_SLIDER.as_bytes(), &Mods::none()).unwrap());
     let obj = &map.objects[0];
     let HitObjectKind::Slider(slider) = &obj.kind else { panic!("expected a slider") };
     assert!(slider.nested.iter().any(|n| n.kind == osu_core::NestedKind::Tick));
@@ -910,4 +910,117 @@ fn layered_slider_loops_and_one_shots_pause_resume_and_stop_on_lost_tracking_in_
     let _ = device.step();
     let silent = device.step();
     assert!(silent.iter().all(|&v| v == 0.0), "the fake mixer is silent after lost tracking stopped the loops");
+}
+
+/// Two layers must resume even when the callback takes a few frames to free
+/// their voices. A second tracking loss must cancel the pending starts.
+#[test]
+fn slider_loop_refused_on_a_rapid_regain_starts_when_a_slot_frees() {
+    let map = Arc::new(load_playable(LAYERED_SLIDER.as_bytes(), &Mods::none()).unwrap());
+    let obj = &map.objects[0];
+    let HitObjectKind::Slider(slider) = &obj.kind else { panic!("expected a slider") };
+    // Positional 0 keeps the balance at 0 the whole time: no LoopSet can drive the recovery below.
+    let plan = Arc::new(plan::build(&map, &ToneLoops, PlanSettings { hitsound: 1.0, effect: 1.0, positional: 0.0, always_play_first_combo_break: true }).unwrap());
+    assert_eq!(plan.objects[0].looping.len, 2, "sliderslide and sliderwhistle");
+
+    let (audio, mut device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
+    audio.set_mix_volumes(1.0, 0.0, 1.0, 1.0);
+    let (mut player, report) = SoundPlayer::load(&audio, Arc::clone(&plan)).unwrap();
+    assert!(report.undecodable.is_empty(), "{:?}", report.undecodable);
+    let filler = audio.load_sample(tone_wav()).unwrap();
+    let mut held = Vec::new();
+    for _ in 0..osu_audio::MAX_LOOPS - 2 {
+        held.push(audio.start_loop(filler, 0.0, 0.0, 1.0).unwrap());
+    }
+
+    let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+    let input_at = |t: f64, z: bool| {
+        let pos = obj.stacked_position();
+        let rel = slider.position_at_time(t);
+        InputFrame { cursor: [pos.x + rel.x, pos.y + rel.y], mouse_seen: true, z, ..InputFrame::default() }
+    };
+    let away = InputFrame { cursor: [0.0, 0.0], mouse_seen: true, z: false, ..InputFrame::default() };
+
+    let mut frame = |t: u32, down: bool| {
+        let t = t as f64;
+        let input = if down { input_at(t, true) } else { away };
+        play.frame(t, &input);
+        let mut events = Vec::new();
+        play.take_sounds(&mut events);
+        assert!(!events.iter().any(|e| matches!(e.event, SoundEvent::LoopSet { .. })));
+        player.apply(&audio, &events);
+        (player.stats.loops_started, player.stats.loops_refused)
+    };
+
+    for t in (1900..2100).step_by(4) {
+        frame(t, t >= 2000);
+    }
+    assert_eq!(frame(2100, true), (2, 0));
+    let _ = device.step();
+    assert!(device.step().iter().any(|v| v.abs() > 1e-4));
+    for t in [2104, 2108] {
+        frame(t, false);
+    }
+    frame(2112, true);
+    assert_eq!(frame(2116, true), (2, 2), "no callback since losing tracking");
+    let _ = device.step();
+    let _ = device.step();
+    assert_eq!(frame(2120, true), (4, 2), "both layers restarted without a LoopSet");
+    let _ = device.step();
+    assert!(device.step().iter().any(|v| v.abs() > 1e-4));
+
+    frame(2144, false);
+    frame(2148, false);
+    frame(2152, true);
+    assert_eq!(frame(2156, true), (4, 4));
+    frame(2160, false);
+    frame(2164, false);
+    let _ = device.step();
+    let _ = device.step();
+    assert_eq!(frame(2168, false), (4, 4), "lost tracking cancels pending layers");
+    let _ = device.step();
+    assert!(device.step().iter().all(|&v| v == 0.0));
+    frame(2188, true);
+    assert_eq!(frame(2192, true), (6, 4));
+    player.stop_all(&audio);
+    let _ = device.step();
+    assert!(device.step().iter().all(|&v| v == 0.0));
+    for h in held {
+        audio.stop_loop(h);
+    }
+}
+
+/// A deferred layer should start at the slider's current position. Leaving
+/// play before the first free slot must also cancel the deferred start.
+#[test]
+fn a_pending_slider_layer_uses_the_latest_pan_and_is_cancelled_by_stop_all() {
+    let map = load_playable(LAYERED_SLIDER.as_bytes(), &Mods::none()).unwrap();
+    let plan = Arc::new(plan::build(&map, &ToneLoops, PlanSettings { hitsound: 1.0, effect: 1.0, positional: 1.0, always_play_first_combo_break: true }).unwrap());
+    let key = osu_app::sounds::LoopKey { object: 0, part: 0 };
+    let cue = plan.objects[0].looping.start;
+    let start = TimedSound { time: 2000.0, event: SoundEvent::LoopStart { key, cue, volume: 0.0, balance: -1.0, ratio: 1.0 } };
+    let moved = TimedSound { time: 2004.0, event: SoundEvent::LoopSet { key, volume: 1.0, balance: 1.0, ratio: 1.25 } };
+    for leave in [false, true] {
+        let (audio, mut device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
+        audio.set_mix_volumes(1.0, 0.0, 1.0, 1.0);
+        let (mut player, _) = SoundPlayer::load(&audio, Arc::clone(&plan)).unwrap();
+        let filler = audio.load_sample(tone_wav()).unwrap();
+        let held: Vec<_> = (0..osu_audio::MAX_LOOPS).map(|_| audio.start_loop(filler, 0.0, 0.0, 1.0).unwrap()).collect();
+        player.apply(&audio, &[start, moved]);
+        assert_eq!((player.stats.loops_started, player.stats.loops_refused), (0, 1));
+        if leave {
+            player.stop_all(&audio);
+        }
+        for h in held {
+            audio.stop_loop(h);
+        }
+        let _ = device.step();
+        let _ = device.step();
+        player.apply(&audio, &[]);
+        let _ = device.step();
+        let samples = device.step();
+        assert!(samples.iter().step_by(2).all(|&v| v == 0.0), "old left pan replayed");
+        assert_eq!(samples.iter().skip(1).step_by(2).any(|v| v.abs() > 1e-4), !leave);
+        assert_eq!(player.stats.loops_started, if leave { 0 } else { 1 });
+    }
 }

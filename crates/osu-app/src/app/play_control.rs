@@ -1003,6 +1003,9 @@ impl App {
         self.lead_in = self.pf.lead_in_ms();
         self.mod_list = hud_mod_list(self.args.auto, &mods, &self.args.extras);
         self.mods = mods;
+        if let Some(hud) = self.lazer_hud.as_mut() {
+            hud.invalidate_pp();
+        }
         // A rebuilt map (and, for autoplay, its regenerated replay) gets its own one analysis.
         if let Some(r) = self.watch.replay.as_ref() {
             self.watch.stats = crate::replay_stats::ReplayStatsHolder::for_player(r, &self.pf.map, &self.args.extras);

@@ -803,6 +803,15 @@ impl InputManager {
         !self.state.keys.is_empty()
     }
 
+    /// Drop held keys, including keyboard repeat, without running a repeat tick during the releases.
+    // lazer: PassThroughInputManager.cs syncReleasedInputs
+    pub fn release_all_keys(&mut self, tree: &mut Tree, time: f64) {
+        self.time = time;
+        while let Some(&key) = self.state.keys.last() {
+            self.apply(tree, Input::Key(key, false));
+        }
+    }
+
     /// Releases any mouse buttons currently tracked as pressed without firing click events (e.g. on focus loss).
     pub fn cancel_all_mouse_buttons(&mut self, tree: &mut Tree, time: f64) {
         self.release_mouse_buttons(tree, time, false);

@@ -383,7 +383,7 @@ pub trait Judging {
     /// Appends the judgements raised since the last call, in order, each stamped with the map time of the update that applied it.
     fn take_hud_judgements(&mut self, _out: &mut Vec<osu_lazer::hud::HudJudgement>) {}
 
-    /// `(object_end_time, score)` of the last applied judgement, for initializing `PerformancePointsCounter` when attaching late or changing rate.
+    /// Last new or reverted judgement's end time and current score for `PerformancePointsCounter`.
     fn last_hud_judgement_pp(&self) -> Option<(f64, osu_judge::JudgementScore)> {
         None
     }

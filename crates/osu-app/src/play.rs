@@ -81,7 +81,7 @@ pub struct PlayMode {
     touched: Vec<u32>,
     touch_flags: Vec<bool>,
     /// Slider and spinner indices, ascending by start time.
-    sliders: Vec<u32>,
+    sliders: crate::object_window::ObjectWindow,
     spinners: Vec<u32>,
     longest_slider: f64,
     /// The longest `time_preempt` of a slider: a slider's drawable is alive (and tracked) from `start - time_preempt`.
@@ -120,8 +120,8 @@ pub struct PlayMode {
     /// Judgements raised since lazer's HUD last took them (only kept while `hud_feed` is on).
     hud_pending: Vec<osu_lazer::hud::HudJudgement>,
     hud_feed: bool,
-    /// `end_time` of the last judgement applied in this attempt (even before `hud_feed` is enabled).
-    last_judgement_end_time: Option<f64>,
+    /// End time used by the last new or reverted judgement in PerformancePointsCounter.
+    last_pp_end_time: Option<f64>,
     /// Judgements raised since lazer's playfield last took them (only kept while `field_feed` is on).
     field_pending: Vec<Judgement>,
     /// Nested judgements of objects still live at the target of a rebuilt replay: a fresh playfield applies
@@ -267,6 +267,7 @@ impl PlayMode {
         Self {
             judge: new_judge(&map),
             blinds: osu_lazer::playfield::blinds::Blinds::for_map(&map),
+            sliders: crate::object_window::ObjectWindow::new(&map, sliders),
             map,
             raised: Vec::with_capacity(64),
             heads: vec![None; n],
@@ -280,7 +281,6 @@ impl PlayMode {
             spinner_state: vec![SpinnerState::default(); n],
             touched: Vec::with_capacity(n),
             touch_flags: vec![false; n],
-            sliders,
             spinners,
             longest_slider,
             longest_preempt,
@@ -308,7 +308,7 @@ impl PlayMode {
             tail_misses: 0,
             hud_pending: Vec::with_capacity(64),
             hud_feed: false,
-            last_judgement_end_time: None,
+            last_pp_end_time: None,
             field_pending: Vec::with_capacity(64),
             field_restore: Vec::with_capacity(64),
             field_restore_tracking: Vec::with_capacity(16),
@@ -375,7 +375,7 @@ impl PlayMode {
         self.sec = SectionAcc::default();
         self.tail_misses = 0;
         self.hud_pending.clear();
-        self.last_judgement_end_time = None;
+        self.last_pp_end_time = None;
         self.field_pending.clear();
         self.field_restore.clear();
         self.field_restore_tracking.clear();
@@ -452,7 +452,7 @@ impl PlayMode {
         }
         self.played.extend_from_slice(&raised);
         for j in &raised {
-            self.last_judgement_end_time = Some(j.end_time);
+            self.last_pp_end_time = Some(j.end_time);
             if self.hud_feed {
                 // lazer: the HUD sees a judgement in the frame the playfield applied it in.
                 self.hud_pending.push(osu_lazer::hud::HudJudgement::from_judge(j, time, &self.map.objects));
@@ -639,9 +639,8 @@ impl PlayMode {
         let objs = &self.map.objects;
         // lazer: a slider's drawable is alive from `StartTime - TimePreempt`, and its `SliderInputManager` tracks from then on, so a
         // key held with the cursor on the slider's start before the slider starts turns the follow circle on at the start.
-        let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time + self.longest_preempt);
-        let lo = self.sliders.partition_point(|&i| objs[i as usize].start_time < time - self.longest_slider - 100.0);
-        for &i in &self.sliders[lo..hi.max(lo)] {
+        let sliders = self.sliders.range(&self.map, time - self.longest_slider - 100.0, time + self.longest_preempt);
+        for &i in &self.sliders.ids()[sliders] {
             let i = i as usize;
             if objs[i].start_time - objs[i].time_preempt > time {
                 continue;
@@ -670,11 +669,11 @@ impl PlayMode {
         }
 
         let dt = if self.last_time.is_finite() { (time - self.last_time).clamp(0.0, 200.0) } else { 0.0 };
-        let k = (1.0 - SPINNER_DAMP.powf(dt)) as f32;
         // lazer: a spinner is updated from `LifetimeStart = StartTime - TimePreempt` (its rate sampler records the rest of the
         // window the rate reading looks back over).
         let hi = self.spinners.partition_point(|&i| objs[i as usize].start_time - objs[i as usize].time_preempt <= time);
         let lo = self.spinners.partition_point(|&i| objs[i as usize].start_time < time - self.longest_spinner - 500.0);
+        let k = if lo < hi { (1.0 - SPINNER_DAMP.powf(dt)) as f32 } else { 0.0 };
         for &i in &self.spinners[lo..hi.max(lo)] {
             let i = i as usize;
             mark_touched(&mut self.touched, &mut self.touch_flags, i);
@@ -779,6 +778,19 @@ impl Judging for PlayMode {
 
     fn rebuild_replay(&mut self, passes: &[osu_judge::ReplayFrame]) -> usize {
         use crate::sounds::SoundEvent;
+        // lazer: Playfield.Update pops results with RawTime > Current, newest first.
+        // PerformancePointsCounter.onJudgementChanged uses the last popped object's
+        // end time with the remaining score. A clamped TimeOffset is not the raw clock.
+        let target = passes.last().map_or(f64::NEG_INFINITY, |f| f.time);
+        let kept = self.played.partition_point(|j| {
+            let result = match j.nested_index {
+                Some(k) => self.judge.slider_nested_result(j.index, k).or_else(|| self.judge.spinner_tick_result(j.index, k)),
+                None => self.judge.object_result(j.index),
+            };
+            result.is_some_and(|(_, raw)| raw <= target)
+        });
+        let pp_end = self.played.get(kept).map(|j| j.end_time).or(self.last_pp_end_time);
+
         // Replay the recorded passes into a fresh judge, then drop the effects of that history:
         // only the state at the target stays, and later passes make only new effects.
         let paused = self.paused;
@@ -821,7 +833,7 @@ impl Judging for PlayMode {
         // Keep the follow-circle tracking transitions of live sliders at the pass times straight
         // playback saw, for the rebuilt playfield to restore their animation progress.
         self.field_restore_tracking.clear();
-        for &i in &self.sliders {
+        for &i in self.sliders.ids() {
             let i = i as usize;
             if self.judge.object_result(i).is_some() || self.judge.is_skipped(i) {
                 continue;
@@ -833,6 +845,10 @@ impl Judging for PlayMode {
                     _ => {}
                 }
             }
+        }
+        // With no new result, another seek within this gap keeps the same counter.
+        if self.played.len() == kept {
+            self.last_pp_end_time = pp_end;
         }
         self.hud_pending.clear();
         self.blocked_out.clear();
@@ -932,7 +948,6 @@ impl Judging for PlayMode {
         self.hud_feed = on;
         if !on {
             self.hud_pending.clear();
-            self.last_judgement_end_time = None;
         }
     }
 
@@ -972,7 +987,7 @@ impl Judging for PlayMode {
     }
 
     fn last_hud_judgement_pp(&self) -> Option<(f64, osu_judge::JudgementScore)> {
-        self.played.last().map(|j| (j.end_time, j.score))
+        self.last_pp_end_time.map(|time| (time, self.judge.score().snapshot()))
     }
 
     fn hud_state(&self, time_ms: f64) -> osu_lazer::hud::HudState {

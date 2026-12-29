@@ -90,6 +90,15 @@ pub struct LoadReport {
     pub left_out: usize,
 }
 
+/// A tracked layer can restart before the mixer has finished fading its previous voice.
+struct PendingLoop {
+    key: LoopKey,
+    id: SampleId,
+    volume: f32,
+    balance: f32,
+    ratio: f32,
+}
+
 /// lazer lets each sample sound up to 6 times at once and silences the longest-playing one beyond that
 /// (`OsuGameBase.SAMPLE_CONCURRENCY`, BASS `SampleOverrideLongestPlaying`): every sample here is loaded with
 /// `osu_audio::SAMPLE_CONCURRENCY`.
@@ -97,6 +106,7 @@ pub struct SoundPlayer {
     plan: Arc<SoundPlan>,
     ids: Vec<Option<SampleId>>,
     loops: Vec<(LoopKey, LoopHandle)>,
+    pending: Vec<PendingLoop>,
     pub stats: PlayStats,
 }
 
@@ -129,7 +139,7 @@ impl SoundPlayer {
             }
         }
         report.ms = started.elapsed().as_secs_f64() * 1000.0;
-        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), stats: PlayStats::default() }, report))
+        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), pending: Vec::with_capacity(MAX_LOOPS), stats: PlayStats::default() }, report))
     }
 
     /// Like [`load`](Self::load) for an engine that lives for the whole run: the files of the user's skin stay loaded
@@ -170,7 +180,7 @@ impl SoundPlayer {
             }
         }
         report.ms = started.elapsed().as_secs_f64() * 1000.0;
-        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), stats: PlayStats::default() }, report, reused))
+        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), pending: Vec::with_capacity(MAX_LOOPS), stats: PlayStats::default() }, report, reused))
     }
 
     /// Decodes on a thread the files of `plan` that `cache` lacks and the engine has room for, for [`load_cached`](Self::load_cached).
@@ -263,7 +273,12 @@ impl SoundPlayer {
                                 self.stats.loops_started += 1;
                                 self.loops.push((key, h));
                             }
-                            None => self.stats.loops_refused += 1,
+                            None => {
+                                self.stats.loops_refused += 1;
+                                if self.pending.len() < MAX_LOOPS {
+                                    self.pending.push(PendingLoop { key, id, volume, balance, ratio });
+                                }
+                            }
                         }
                     }
                 }
@@ -272,20 +287,34 @@ impl SoundPlayer {
                         audio.set_loop_volume(*h, volume);
                         audio.set_loop_balance(*h, balance);
                         audio.set_loop_ratio(*h, ratio);
+                    } else if let Some(p) = self.pending.iter_mut().find(|p| p.key == key) {
+                        (p.volume, p.balance, p.ratio) = (volume, balance, ratio);
                     }
                 }
                 SoundEvent::LoopStop { key } => {
                     if let Some(at) = self.loops.iter().position(|(k, _)| *k == key) {
                         let (_, h) = self.loops.swap_remove(at);
                         audio.stop_loop(h);
+                    } else {
+                        self.pending.retain(|p| p.key != key);
                     }
                 }
             }
         }
+
+        // The director sends no new event for a loop whose parameters stay constant.
+        // Retry even on an empty frame, but only after applying stops and parameter changes.
+        self.pending.retain(|p| {
+            let Some(h) = audio.start_hit_loop(p.id, p.volume, p.balance, p.ratio) else { return true };
+            self.stats.loops_started += 1;
+            self.loops.push((p.key, h));
+            false
+        });
     }
 
     /// Stops every loop (the window closes, or play ends).
     pub fn stop_all(&mut self, audio: &AudioEngine) {
+        self.pending.clear();
         for (_, h) in self.loops.drain(..) {
             audio.stop_loop(h);
         }

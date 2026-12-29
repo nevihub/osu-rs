@@ -142,8 +142,8 @@ impl Spin {
 pub struct Director {
     plan: Arc<SoundPlan>,
     map: Arc<PlayableBeatmap>,
-    sliders: Vec<u32>,
-    spinners: Vec<u32>,
+    sliders: crate::object_window::ObjectWindow,
+    spinners: crate::object_window::ObjectWindow,
     longest_slider: f64,
     longest_spinner: f64,
     slides: Vec<Slide>,
@@ -205,9 +205,9 @@ impl Director {
         let longest_preempt = map.objects.iter().map(|o| o.time_preempt).fold(0.0, f64::max);
         Self {
             plan,
+            sliders: crate::object_window::ObjectWindow::new(&map, sliders),
+            spinners: crate::object_window::ObjectWindow::new(&map, spinners),
             map,
-            sliders,
-            spinners,
             longest_slider,
             longest_spinner,
             slides: vec![Slide::default(); n],
@@ -359,25 +359,22 @@ impl Director {
     }
 
     pub(crate) fn update_sliders(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
-        let map = Arc::clone(&self.map);
-        let plan = Arc::clone(&self.plan);
-        let objs = &map.objects;
         // A slide loop whose slider ended stops, even when the update that notices is far later (a stall): the window
         // below only looks at sliders that started lately, so a long gap would leave this one looping.
         let mut k = 0;
         while k < self.running.len() {
             let i = self.running[k] as usize;
-            if self.slides[i].running && time > objs[i].end_time + 1000.0 {
+            if self.slides[i].running && time > self.map.objects[i].end_time + 1000.0 {
                 self.stop_loops(i, time, out);
             } else {
                 k += 1;
             }
         }
         // A slider holds a pooled drawable from the moment it is alive (before its start) until it is dead.
-        let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time + self.longest_preempt);
-        let lo = self.sliders.partition_point(|&i| objs[i as usize].start_time < time - self.longest_slider - 1000.0);
-        for n in lo..hi.max(lo) {
-            let i = self.sliders[n] as usize;
+        for n in self.sliders.range(&self.map, time - self.longest_slider - 1000.0, time + self.longest_preempt) {
+            let i = self.sliders.ids()[n] as usize;
+            let objs = &self.map.objects;
+            let plan = &self.plan;
             mark_touched(&mut self.touched, &mut self.touch_flags, i);
             let (HitObjectKind::Slider(s), looping) = (&objs[i].kind, plan.objects[i].looping) else { continue };
             let alive = judge.holds_drawable(i);
@@ -434,13 +431,10 @@ impl Director {
     }
 
     fn update_spinners(&mut self, time: f64, dt: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
-        let map = Arc::clone(&self.map);
-        let plan = Arc::clone(&self.plan);
-        let objs = &map.objects;
-        let hi = self.spinners.partition_point(|&i| objs[i as usize].start_time <= time);
-        let lo = self.spinners.partition_point(|&i| objs[i as usize].start_time < time - self.longest_spinner - 2000.0);
-        for n in lo..hi.max(lo) {
-            let i = self.spinners[n] as usize;
+        for n in self.spinners.range(&self.map, time - self.longest_spinner - 2000.0, time) {
+            let i = self.spinners.ids()[n] as usize;
+            let objs = &self.map.objects;
+            let plan = &self.plan;
             mark_touched(&mut self.touched, &mut self.touch_flags, i);
             if self.spins[i].done || judge.is_skipped(i) {
                 continue;

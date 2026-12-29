@@ -1053,9 +1053,15 @@ impl LazerHud {
         self.timeline = None;
         self.timeline_applied_on = None;
         self.hit_error_readout = None;
+        self.invalidate_pp();
+        self.end_hud();
+    }
+
+    /// A new difficulty needs new timed attributes. The next HUD build will
+    /// start one worker with the final overrides, even after several nudges.
+    pub(crate) fn invalidate_pp(&mut self) {
         self.pp = None;
         self.last_pp_input = None;
-        self.end_hud();
     }
 
     /// Whether a HUD is built (after the first `update` of a play).

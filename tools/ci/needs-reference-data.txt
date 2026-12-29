@@ -35,9 +35,11 @@ osu-app app::resume_tests::high_precision_accumulates_through_the_play_and_a_res
 osu-app app::resume_tests::hp_off_key_press_judges_at_the_last_window_routed_cursor
 osu-app app::resume_tests::linux_relative_motion_from_winit_deltas_matches_the_raw_route # cfg(not(windows))
 osu-app app::resume_tests::live_audio_offset_changes_match_the_lazer_clock_at_every_rate
+osu-app app::resume_tests::live_pp_restarts_with_the_nudged_difficulty
 osu-app app::resume_tests::only_timed_muted_autoplay_ignores_focus_pause
 osu-app app::resume_tests::opening_settings_over_the_resume_target_brings_the_pause_menu_back
 osu-app app::resume_tests::outside_raw_presses_are_refused_on_the_relative_route_but_releases_and_zx_pass
+osu-app app::resume_tests::pause_menu_releases_held_and_queued_keys_on_focus_loss_and_restart
 osu-app app::resume_tests::pause_uses_exactly_one_pointer_even_during_a_screenshot
 osu-app app::resume_tests::quick_retry_reaches_the_hold_during_the_fail_sweep_through_the_lazer_overlay
 osu-app app::resume_tests::refused_transport_keeps_the_attempt_and_speed_in_sync
@@ -241,6 +243,7 @@ osu-app::it lazer_hud::live_pp_full_ring_keeps_the_last_judgement
 osu-app::it lazer_hud::live_pp_handles_two_objects_judged_in_one_frame
 osu-app::it lazer_hud::live_pp_matches_lazer_per_judgement_around_slider_head_tick_tail
 osu-app::it lazer_hud::live_pp_rate_change_during_break_publishes_at_once
+osu-app::it lazer_hud::live_pp_replay_seek_backward_uses_earliest_reverted_end_time
 osu-app::it lazer_hud::live_pp_seek_clears_stale_value_and_reuses_cache
 osu-app::it lazer_hud::live_pp_startup_backlog_evaluates_only_latest
 osu-app::it lazer_hud::the_play_keeps_judgements_for_the_hud_with_their_update_times

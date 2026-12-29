@@ -601,6 +601,32 @@ fn finding_1_hud_key_counter_syncs_released_key_on_resume() {
 }
 
 #[test]
+fn pause_menu_releases_held_and_queued_keys_on_focus_loss_and_restart() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    app.overlays.menus = Some(crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None));
+    app.pause.flow = PauseFlow::Paused;
+    app.screen = PlayPhase::Pause;
+    app.overlays.menus.as_mut().unwrap().show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
+    for restarting in [false, true] {
+        app.key(KeyCode::ArrowDown, true, false);
+        let m = app.overlays.menus.as_mut().unwrap();
+        let _ = m.frame(&app.audio);
+        assert!(m.has_any_key_down());
+        m.key(KeyCode::ArrowUp, true);
+        if restarting {
+            m.hide_all();
+        } else {
+            app.window_event(WindowEvent::Focused(false));
+            app.window_event(WindowEvent::Focused(true));
+        }
+        let m = app.overlays.menus.as_mut().unwrap();
+        assert!(m.frame(&app.audio).is_empty());
+        assert!(!m.has_any_key_down(), "a menu key can still repeat after restart={restarting}");
+    }
+}
+
+#[test]
 fn finding_2_alt_tab_drops_queued_mouse_down_over_retry() {
     let (mut app, _dev) = test_app();
     let retry_pos = open_pause_and_find_retry(&mut app);
@@ -810,6 +836,26 @@ fn focus_loss_during_a_break_does_not_pause() {
     app.window_event(WindowEvent::Focused(false));
     assert!(!app.pause.flow.paused(), "focus loss during a break must not pause");
     assert_eq!(app.screen, PlayPhase::Play);
+}
+
+#[test]
+fn cancelled_focus_pause_releases_the_hud_keys_without_changing_the_counts() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.entry.practice.holding = false;
+    app.feed.mouse_buttons = true;
+    let press = |button| TimedInput { time_ms: 100.0, kind: InputKind::Button { button, down: true }, stamp_qpc: 0 };
+    app.feed_events(&[press(Button::Z), press(Button::MouseRight)]);
+    app.flush_frame_mouse();
+    assert_eq!(app.key_overlay.down, [true, false, false, true]);
+    let counts = app.key_overlay.count;
+    app.window_event(WindowEvent::Focused(false));
+    assert!(app.pause.flow.focus_pending());
+    app.window_event(WindowEvent::Focused(true));
+    assert!(!app.pause.flow.paused());
+    assert_eq!(app.key_overlay.down, [false; 4]);
+    assert_eq!(app.key_overlay.count, counts);
+    app.feed_events(&[press(Button::Z)]);
+    assert!(app.key_overlay.down[0]);
 }
 
 #[test]
@@ -2382,6 +2428,60 @@ fn replay_marks_clear_from_the_lazer_hud_on_f6() {
     assert!(app.watch.replay.is_none());
     assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_applied_on(), Some(false));
     assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_gen(), 0);
+}
+
+#[test]
+fn live_pp_restarts_with_the_nudged_difficulty() {
+    fn frame(app: &mut App, t: f64) -> (u32, Option<f64>) {
+        let view = crate::lazer_hud::PlayView {
+            pf: &app.pf,
+            t,
+            input: &app.input,
+            keys: &app.key_overlay,
+            window: [1280.0, 720.0],
+            mods: &app.mods,
+            rate: app.rate,
+            auto: false,
+            hold: Default::default(),
+        };
+        let hud = app.lazer_hud.as_mut().unwrap();
+        hud.update(app.judge.as_mut(), &view);
+        (hud.pp_worker_spawns(), hud.performance_points())
+    }
+
+    let bytes = b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:8\n\
+        [TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n80,100,1000,1,0\n400,150,1250,1,0\n70,260,1500,1,0\n430,120,1750,1,0\n260,220,2000,1,0\n";
+    let (mut app, _dev) = test_app_with_map(bytes);
+    let mut hud = crate::lazer_hud::LazerHud::load(&crate::skin::asset_dir().unwrap()).unwrap();
+    hud.begin_play(osu_lazer::hud::HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+    app.lazer_hud = Some(hud);
+    assert_eq!(frame(&mut app, 900.0), (1, None));
+    let mut replay = crate::autoplay::replay(&app.pf.map);
+    replay.advance(1270.0, |f| app.judge.frame(f.time, &Replay::input_of(f)));
+    assert!(frame(&mut app, 1270.0).1.is_some_and(|pp| pp > 0.0));
+
+    assert!(app.seek_to(1270.0));
+    assert_eq!(frame(&mut app, 1270.0), (1, None), "a seek keeps the calculator");
+    app.nudge_difficulty(crate::practice::Knob::Ar, 1.0);
+    app.nudge_difficulty(crate::practice::Knob::Cs, -1.0);
+    assert_eq!(frame(&mut app, 1270.0), (2, None), "one restart for the rebuilt map");
+
+    let mut replay = crate::autoplay::replay(&app.pf.map);
+    replay.advance(1770.0, |f| {
+        if f.time >= 1270.0 {
+            app.judge.frame(f.time, &Replay::input_of(f));
+        }
+    });
+    let (spawns, got) = frame(&mut app, 1770.0);
+    assert_eq!(spawns, 2);
+    let judged = osu_pp::Judged { max_combo: 2, n300: 2, accuracy: Some(1.0), ..Default::default() };
+    let mods = crate::lazer_hud::pp_mods(&app.mods, &app.args.extras, app.rate);
+    let want = osu_pp::LivePp::new(bytes, &mods).unwrap().at(3, judged).unwrap();
+    let stale = osu_pp::LivePp::new(bytes, &osu_pp::Mods::NOMOD).unwrap().at(3, judged).unwrap();
+    assert!((want - stale).abs() > 1e-3);
+    assert_eq!(got, Some(want));
 }
 
 fn fill_audio_queue(app: &App) {

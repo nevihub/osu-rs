@@ -489,7 +489,7 @@ impl PlayMenus {
         confirmed
     }
 
-    /// Releases all held hit keys and mouse buttons in the overlay (e.g. on focus loss).
+    /// Releases held gameplay buttons and menu inputs in the overlay (e.g. on focus loss).
     pub fn release_held_inputs(&mut self) {
         self.menu_cursor.release(&mut self.tree);
         self.key_z = false;
@@ -501,6 +501,7 @@ impl PlayMenus {
         });
         let t = self.now();
         self.tree.set_clock_time(ClockId(0), t);
+        self.input.release_all_keys(&mut self.tree, t);
         self.input.cancel_all_mouse_buttons(&mut self.tree, t);
         self.resume.set_local_cursor_input(&mut self.tree, self.pointer, false, false);
         // lazer: HoldForMenuButton.HoldButton.OnReleased (Back / PauseGameplay) -> AbortConfirm. A focus loss releases
@@ -510,16 +511,13 @@ impl PlayMenus {
 
     /// Everything goes: the play restarted, or ended.
     pub fn hide_all(&mut self) {
-        self.menu_cursor.release(&mut self.tree);
-        let t = self.now();
-        self.tree.set_clock_time(ClockId(0), t);
+        self.release_held_inputs();
         let mut p = Pending::default();
         self.pause.hide(&mut self.tree, &mut p);
         self.fail.hide(&mut self.tree, &mut p);
         self.resume.hide(&mut self.tree);
         self.delayed_resume.hide(&mut self.tree);
         self.resume_cancel_hold = crate::play_keys::RetryHold::default();
-        self.input.cancel_all_mouse_buttons(&mut self.tree, t);
         self.events.borrow_mut().clear();
     }
 
