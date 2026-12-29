@@ -2044,6 +2044,7 @@
                         let expect = match mode {
                             SpeedMode::PreservePitch => 440.0,
                             SpeedMode::Resample => 440.0 * seg.rate,
+                            SpeedMode::PitchShiftedMicros(p) => 440.0 * f64::from(p) / 1_000_000.0,
                             SpeedMode::PitchShifted(p) => 440.0 * f64::from(p) / 1000.0,
                         };
                         if expect > 0.0 {

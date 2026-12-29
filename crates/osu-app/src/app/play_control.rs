@@ -496,7 +496,7 @@ impl App {
             if practice {
                 r.seek_practice(t, self.judge.as_mut());
             } else {
-                r.seek_play(t, self.judge.as_mut());
+                let (at, countable) = r.seek_play(t, self.judge.as_mut());
                 // The audio seek removed gameplay voices, including the player's old handles.
                 if let Some(player) = self.sound.player.as_mut() {
                     player.stop_all(&self.audio);
@@ -504,10 +504,14 @@ impl App {
                 self.input = InputFrame::default();
                 self.key_overlay.reset(&self.input);
                 let mouse = r.drives_mouse();
-                for f in r.rebuilt_passes() {
+                for (i, f) in r.rebuilt_passes().iter().enumerate() {
                     self.input = Replay::input_as(f, mouse);
-                    self.key_overlay.observe_counting(&self.input, f.time, self.pf.keys_counting(f.time, false));
+                    self.key_overlay.observe_counting(&self.input, f.time, self.pf.keys_counting(f.time, i >= countable));
                 }
+                // The passes can stop short of the target, and while paused no frame follows to move the cursor there.
+                // lazer: FrameStabilityContainer.updateClock (a paused replay still updates up to the reference time)
+                self.input = Replay::input_as(&at, mouse);
+                self.key_overlay.observe_counting(&self.input, t, self.pf.keys_counting(t, self.judge.score_completed()));
             }
         } else {
             let (left, right) = held_buttons(&self.input);
@@ -518,6 +522,10 @@ impl App {
         self.score.scorable = false;
         self.resume.hud_button = None;
         self.feed.feeder.reset();
+        if !practice && self.watch.replay.is_some() && self.pause.flow.paused() {
+            // The replay owns these holds. Resume must not mask them as fresh live presses.
+            self.feed.feeder.pause(&self.input);
+        }
         self.play_sounds();
         self.trail.clear();
         self.results.shown = false;

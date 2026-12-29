@@ -1059,6 +1059,82 @@ fn winit_relative_motion_applies_the_window_scale_before_sensitivity() {
     crate::settings::update_live(|s| *s = saved);
 }
 
+/// Puts lazer's screen scaling rectangle in force for one test, and takes it off again however the test ends.
+pub(super) struct ScaledView;
+
+impl ScaledView {
+    pub(super) fn set(view: [f32; 4]) -> ScaledView {
+        osu_render::set_view_state(osu_render::ViewState { view: Some(view), ..Default::default() });
+        ScaledView
+    }
+}
+
+impl Drop for ScaledView {
+    fn drop(&mut self) {
+        osu_render::set_view_state(osu_render::ViewState::default());
+    }
+}
+
+/// A `CursorMoved` at surface pixel `at`, through the same remap as the window owner's (`Game::window_event`).
+pub(super) fn window_move(app: &mut App, at: [f64; 2]) {
+    let position = winit::dpi::PhysicalPosition::new(at[0], at[1]);
+    app.window_event(crate::scaling::remap(WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position }));
+}
+
+/// The window's moves reach the play relative to the scaled frame, but the relative route seeds and judges its exit in
+/// surface pixels: a scaled frame must neither shift the cursor at the seed nor misjudge where the window ends.
+// lazer: MouseHandler.HandleMouseMove (window pixels), ScalingContainer (scales the content, not the mouse)
+#[cfg(not(windows))]
+#[test]
+fn winit_relative_motion_seeds_and_reenters_in_surface_pixels_under_screen_scaling() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = pointer_app(true, 1.0);
+    app.feed.sens.raw_thread_active = false;
+    app.feed.sens.os.relative_motion = true;
+    let _view = ScaledView::set([102.4, 76.8, 595.2, 446.4]);
+    window_move(&mut app, [300.0, 200.0]);
+    app.winit_relative_motion_scaled((0.0, 0.0), 1.0);
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([300.0, 200.0]), "seeded where the OS cursor is");
+    assert_eq!(app.pointer, osu_render::window_to_view([300.0, 200.0]));
+    app.winit_relative_motion_scaled((2000.0, 0.0), 1.0);
+    assert!(app.feed.sens.cursor.exited_window());
+    // 850 is past the 800 px surface, though 747.6 in the frame's own pixels would not be.
+    window_move(&mut app, [850.0, 300.0]);
+    assert!(app.feed.sens.cursor.exited_window(), "still outside the window");
+    window_move(&mut app, [700.0, 300.0]);
+    assert_eq!(app.feed.sens.cursor.virtual_position(), Some([700.0, 300.0]), "re-entered where the OS cursor is");
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Off Windows no raw thread reports the buttons, so with high precision on (the default) the window's clicks are the only
+/// ones: they must reach the judge, once, at the drawn cursor.
+// lazer: MouseHandler binds MouseDown/MouseUp whatever UseRelativeMode is.
+#[cfg(not(windows))]
+#[test]
+fn window_clicks_count_under_winit_relative_motion() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = pointer_app(true, 1.0);
+    app.entry.practice.holding = false;
+    app.feed.sens.raw_thread_active = false;
+    app.feed.sens.os.relative_motion = true;
+    window_move(&mut app, [300.0, 200.0]);
+    app.winit_relative_motion_scaled((0.0, 0.0), 1.0);
+    app.winit_relative_motion_scaled((20.0, 10.0), 1.0);
+    assert!(app.feed.sens.relative);
+    let aim = app.input.cursor;
+    let click = |app: &mut App, button, state| app.window_event(WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button });
+    for button in [MouseButton::Left, MouseButton::Right] {
+        click(&mut app, button, ElementState::Pressed);
+        assert_eq!((app.input.mouse_left, app.input.mouse_right), (button == MouseButton::Left, button == MouseButton::Right));
+        click(&mut app, button, ElementState::Released);
+        assert!(!app.input.mouse_left && !app.input.mouse_right);
+    }
+    assert_eq!(app.input.cursor, aim, "a click moves nothing");
+    let presses = app.judge.recorded_frames().unwrap().windows(2).filter(|w| (w[1].left && !w[0].left) || (w[1].right && !w[0].right)).count();
+    assert_eq!(presses, 2, "each click is recorded once");
+    crate::settings::update_live(|s| *s = saved);
+}
+
 /// Toggling high precision mouse off mid-play (the settings overlay over a paused play, synced at the next
 /// drain): the virtual cursor is handed off and forgotten, a button held across the toggle stays held, and
 /// its real release lands from winit — the new mouse owner — so nothing sticks. The handoff itself is owed
@@ -2147,6 +2223,72 @@ fn seeking_a_replay_preserves_the_held_key_and_only_counts_the_recorded_tap() {
         replay.advance(10075.0, |f| app.judge.replay_frame(f.time, &Replay::input_of(f), 10075.0));
         assert_eq!(app.judge.result(0).unwrap().time_ms, 10066.0);
     }
+}
+
+#[test]
+fn paused_seek_keeps_the_replay_press_down_on_resume() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.entry.practice.holding = false;
+    let frame = |time, right| osu_judge::ReplayFrame { time, x: 0.0, y: 192.0, left: false, right };
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[frame(9200.0, false), frame(9900.0, true), frame(10000.0, true), frame(10022.0, false)]));
+    app.toggle_pause();
+    assert!(app.seek_to(10000.0));
+    let held = app.key_overlay.down;
+    assert!(held.iter().any(|&d| d));
+    assert_eq!(app.key_overlay.count.iter().sum::<u32>(), 1);
+    app.toggle_pause();
+    assert!(!app.pause.flow.paused());
+    assert_eq!(app.key_overlay.down, held, "resuming must not release replay input");
+    app.watch.replay.as_mut().unwrap().advance(10015.0, |f| {
+        let input = Replay::input_of(f);
+        app.key_overlay.observe_counting(&input, f.time, app.pf.keys_counting(f.time, app.judge.score_completed()));
+        app.judge.replay_frame(f.time, &input, 10015.0);
+    });
+    assert_eq!(app.key_overlay.count.iter().sum::<u32>(), 1);
+    assert!(app.judge.result(0).is_none());
+}
+
+#[test]
+fn replay_seek_counts_the_final_hit_but_not_later_presses_in_lazer() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    let frame = |time, right| osu_judge::ReplayFrame { time, x: 256.0, y: 192.0, left: false, right };
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[frame(9800.0, false), frame(9900.0, true), frame(9950.0, false), frame(9975.0, true)]));
+    // Precomputed passes stop at completion. Rewind through real playback history, which includes later taps.
+    let replay = app.watch.replay.as_mut().unwrap();
+    replay.advance(9800.0, |_| {});
+    replay.advance(10000.0, |_| {});
+    for (mode, expected) in [(crate::settings::Presentation::Lazer, 1), (crate::settings::Presentation::Stable, 2)] {
+        crate::settings::update_live(|s| s.presentation = mode);
+        assert!(app.seek_to(10000.0));
+        assert_eq!(app.judge.result(0).unwrap().time_ms, 9900.0);
+        assert!(app.judge.score_completed());
+        assert_eq!(app.key_overlay.count.iter().sum::<u32>(), expected);
+        assert!(app.key_overlay.down.iter().any(|&d| d));
+    }
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Paused, no later frame moves the cursor: the seek itself must show the replay's input at its target, not at the last
+/// update pass before it, also past the end of the judged play.
+// lazer: FrameStabilityContainer.updateClock runs on while paused with a replay attached, up to the reference time.
+#[test]
+fn a_paused_replay_seek_shows_the_cursor_at_the_target() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.entry.practice.holding = false;
+    let frame = |time, x, right| osu_judge::ReplayFrame { time, x, y: 192.0, left: false, right };
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[frame(9000.0, 0.0, false), frame(9400.0, 400.0, false), frame(10000.0, 256.0, true), frame(12000.0, 456.0, false)]));
+    app.toggle_pause();
+    assert!(app.pause.flow.paused());
+    for (t, x) in [(9203.0, 203.0), (9101.0, 101.0), (9307.0, 307.0), (9400.0, 400.0)] {
+        assert!(app.seek_to(t));
+        assert!((app.input.cursor[0] - x).abs() < 1e-3, "at {t}: {:?}", app.input.cursor);
+        assert!(!app.input.x);
+    }
+    let target = app.pf.end_ms();
+    assert!(app.seek_to(target));
+    let x = 256.0 + (target - 10000.0) as f32 / 10.0;
+    assert!((app.input.cursor[0] - x).abs() < 1e-3 && app.input.x, "at {target}: {:?}", app.input);
 }
 
 #[test]

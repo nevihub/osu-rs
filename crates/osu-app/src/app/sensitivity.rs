@@ -727,7 +727,7 @@ impl App {
         // pointer, which relative mode has locked away from the drawn cursor — so its copy of a click
         // over the overlay can still arrive here. Consume it at the drawn cursor instead: a click the
         // overlay took never reaches Skip, the pause menus or the results back button below.
-        if down && raw_mouse_active && crate::lazer_volume::press_over_present(self.overlay_point(self.pointer)) {
+        if down && (raw_mouse_active || self.feed.sens.relative) && crate::lazer_volume::press_over_present(self.overlay_point(self.pointer)) {
             return;
         }
         if which == Button::MouseLeft && down {

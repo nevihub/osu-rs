@@ -181,25 +181,29 @@ impl Replay {
     }
 
     /// Moves the replay after a rebuilt state at `t`: passes at or before `t` were already applied.
-    fn seek_after(&mut self, t: f64) {
+    /// Returns the replay's input at `t`, which the last of those passes can come before.
+    fn seek_after(&mut self, t: f64) -> ReplayFrame {
         self.next = self.inputs.partition_point(|f| f.time <= t);
         self.stepper.seek(t);
         // Each ignored pass consumes one frame exactly at `t`; every frame sharing the time must
         // be consumed so the next step goes past all of them.
         let at_t = self.frames_at(t).max(1);
+        let mut at = ReplayFrame { time: t, x: 0.0, y: 0.0, left: false, right: false };
         for _ in 0..at_t {
-            self.stepper.step(t, |_| {});
+            self.stepper.step(t, |f| at = *f);
         }
+        at
     }
 
     /// Jump the replay and the judge together to map time `t`. The judge's state is rebuilt from
     /// the recorded input, so verdicts already made and sliders or spinners alive at `t` are kept
     /// (unlike a practice seek), and the effects of the rebuilt history are not emitted again.
-    pub fn seek_play(&mut self, t: f64, judge: &mut dyn Judging) {
+    /// Returns the replay's input at `t` itself, for the cursor a paused play shows; it is not judged.
+    /// The second value is the length of the pass prefix through score completion.
+    pub fn seek_play(&mut self, t: f64, judge: &mut dyn Judging) -> (ReplayFrame, usize) {
         if let Some(n) = self.history_prefix(t) {
             self.history.truncate(n);
             self.append_missing_same_time(t);
-            judge.rebuild_replay(&self.history);
         } else if self.history_full && self.history.first().is_some_and(|f| f.time <= t) {
             // Forward seek past the live history: keep the actual passes played so far, then
             // append the precomputed passes after them up to the target.
@@ -211,14 +215,13 @@ impl Replay {
                 let (history, inputs) = (&mut self.history, &self.inputs);
                 history.extend_from_slice(&inputs[from..to]);
             }
-            judge.rebuild_replay(&self.history);
         } else {
             let n = self.inputs.partition_point(|f| f.time <= t);
-            judge.rebuild_replay(&self.inputs[..n]);
             self.history = self.inputs[..n].to_vec();
             self.history_full = true;
         }
-        self.seek_after(t);
+        let countable = judge.rebuild_replay(&self.history);
+        (self.seek_after(t), countable)
     }
 
     /// Full replay passes through the last reconstructed seek target.

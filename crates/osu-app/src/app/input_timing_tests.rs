@@ -320,6 +320,34 @@ mod window_mouse {
         assert!(app.judge.result(0).is_none());
     }
 
+    /// The raw queue holds surface pixels and the scaled screens' moves do not: the coalesced position must still be found
+    /// in the queue, or the key in front of it is judged at an aim it never had.
+    #[test]
+    fn a_coalesced_window_move_is_matched_in_surface_pixels_under_screen_scaling() {
+        let _pure = crate::edition::TestPure::start();
+        let (mut app, _device) = live(true);
+        app.renderer = Some(pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap());
+        let _view = super::super::resume_tests::ScaledView::set([102.4, 76.8, 595.2, 446.4]);
+        app.input.cursor = [12.0, 12.0];
+        let motion = ago(22.0);
+        let step = before_wait(&mut app, motion, 1038.0);
+        let at = |ms| motion + (ms * qpc_ticks_per_ms()) as i64;
+        let circle = app.renderer.as_ref().unwrap().playfield_to_screen([256.0, 192.0]);
+        let circle = [(circle[0] + 102.4).round(), (circle[1] + 76.8).round()];
+        queue(&mut app, vec![
+            RawEvent { qpc: motion, kind: RawKind::Move { client: [130.0, 100.0], delta: Some([1, 1]) } },
+            raw(Button::Z, true, at(9.0)),
+            RawEvent { qpc: at(14.0), kind: RawKind::Move { client: circle, delta: Some([2, 3]) } },
+        ]);
+        app.user_event();
+        super::super::resume_tests::window_move(&mut app, circle.map(f64::from));
+        app.drain_input();
+        app.advance_live(1080.0, step, true);
+        assert!(app.input.z);
+        assert!((app.input.cursor[0] - 256.0).abs() < 1.0 && (app.input.cursor[1] - 192.0).abs() < 1.0, "{:?}", app.input.cursor);
+        assert!(app.judge.result(0).is_none(), "the key came before the cursor reached the circle");
+    }
+
     #[test]
     fn delayed_window_clicks_in_one_live_update_still_follow_the_keyboard() {
         let _pure = crate::edition::TestPure::start();

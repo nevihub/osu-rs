@@ -777,7 +777,7 @@ impl Judging for PlayMode {
         }
     }
 
-    fn rebuild_replay(&mut self, passes: &[osu_judge::ReplayFrame]) {
+    fn rebuild_replay(&mut self, passes: &[osu_judge::ReplayFrame]) -> usize {
         use crate::sounds::SoundEvent;
         // Replay the recorded passes into a fresh judge, then drop the effects of that history:
         // only the state at the target stays, and later passes make only new effects.
@@ -793,7 +793,11 @@ impl Judging for PlayMode {
         // out of a rebuilt playfield and the rest must not be emitted as new effects.
         let field_feed = self.field_feed;
         self.field_feed = true;
+        // lazer: BreakTracker.updateBreakTime. The completing press still counts, even when
+        // later passes share its timestamp. Keep processing those passes for held state and audio.
+        let mut countable = 0;
         for f in passes {
+            countable += usize::from(!self.completed);
             self.frame(f.time, &crate::offscreen::Replay::input_of(f));
             for sound in self.sound_out.drain(..) {
                 match sound.event {
@@ -841,6 +845,7 @@ impl Judging for PlayMode {
             self.sound_out.extend(active.into_iter().map(|event| TimedSound { time: self.last_time, event }));
         }
         self.paused = paused;
+        countable
     }
 
     fn recorded_frames(&self) -> Option<Vec<osu_judge::ReplayFrame>> {

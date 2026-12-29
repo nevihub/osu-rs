@@ -150,7 +150,9 @@ impl App {
                 self.sens_rebase_for_resize(bounds);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.feed.sens.os.note([position.x as f32, position.y as f32]);
+                // The raw queue, the relative route's seed and the window's edges are all in surface pixels.
+                let os = crate::scaling::surface_position(position);
+                self.feed.sens.os.note(os);
                 // While relative mode owns the play (or the resume overlay), the raw drain sets `pointer` to
                 // the virtual cursor, so window-space hit-tests judge where the cursor is drawn; winit's OS
                 // position would only diverge from it. Everywhere else — high precision off, the menus, the
@@ -170,7 +172,7 @@ impl App {
                     }
                     return;
                 }
-                self.os_cursor_after_exit([position.x as f32, position.y as f32]);
+                self.os_cursor_after_exit(os);
                 // Winit owns the mouse moves while high precision mouse is off (whether or not the raw thread
                 // runs for the keyboard stamps), and when there is no raw thread at all.
                 if !self.feed.sens.relative
@@ -212,10 +214,11 @@ impl App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 // The raw thread owns the mouse buttons only while high precision mouse is in force; with it
-                // off (or no raw thread) winit's buttons judge, at the raw thread's stamp when it has one.
+                // off, or with no raw thread (off Windows, where only the motion is relative), winit's buttons
+                // judge, at the raw thread's stamp when it has one.
                 let down = state == ElementState::Pressed;
                 self.feed.sens.clicks.arrived = self.take_window_click(button, down);
-                self.handle_winit_mouse_input(button, down, self.feed.sens.relative);
+                self.handle_winit_mouse_input(button, down, self.feed.sens.relative && self.feed.sens.raw_thread_active);
                 self.feed.sens.clicks.arrived = None;
                 self.drain_input(); // the keys that waited behind this click
             }

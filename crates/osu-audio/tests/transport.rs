@@ -202,7 +202,7 @@ fn preserve_pitch_stretches_rates_outside_one_stretchers_range_like_the_clock() 
     // Default (PreservePitch) used to keep only one WSOLA stretcher, which accepts
     // 0.25..=3.0: rates outside that range played at the clamped rate while the
     // clock advanced at the requested one (0.05x against 0.25x audio).
-    for (rate, run_ms) in [(0.05_f64, 3000_u32), (3.5, 1500)] {
+    for (rate, run_ms) in [(0.05_f64, 3000_u32), (3.5, 1500), (osu_audio::MIN_RATE, 10000)] {
         let (engine, mut dev) = AudioEngine::new_fake(
             AudioConfig::default(),
             FakeDeviceConfig {

@@ -307,11 +307,16 @@ pub trait Judging {
     /// Rebuilds a replay's judge state from the passes before a seek target: forgets everything,
     /// then replays `passes` in order without skipping earlier objects. Judges that raise effects
     /// discard those from the replayed history instead of emitting them again.
-    fn rebuild_replay(&mut self, passes: &[osu_judge::ReplayFrame]) {
+    /// Returns the number of passes up to and including the one that completed the score,
+    /// or the full length if play is still in progress.
+    fn rebuild_replay(&mut self, passes: &[osu_judge::ReplayFrame]) -> usize {
         self.reset();
+        let mut countable = 0;
         for f in passes {
+            countable += usize::from(!self.score_completed());
             self.frame(f.time, &InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false });
         }
+        countable
     }
 
     /// While paused no input is judged.

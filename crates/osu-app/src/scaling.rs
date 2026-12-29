@@ -52,6 +52,13 @@ fn remap_with(event: WindowEvent, view: Option<[f32; 4]>) -> WindowEvent {
     }
 }
 
+/// The surface pixel of a pointer position [`remap`] gave the screens. Added back in `f64`, so a whole pixel comes back
+/// exactly and still equals the raw input thread's.
+pub(crate) fn surface_position(position: PhysicalPosition<f64>) -> [f32; 2] {
+    let [x, y] = osu_render::view_state().view.map_or([0.0; 2], |v| [f64::from(v[0]), f64::from(v[1])]);
+    [(position.x + x) as f32, (position.y + y) as f32]
+}
+
 /// The area the lazer playfield fills and where its corner is: the `Gameplay` rectangle while one is set (the HUD stays on the whole window),
 /// else the window of the screens (`window`).
 pub fn field_area(window: [f32; 2]) -> ([f32; 2], [f32; 2]) {
