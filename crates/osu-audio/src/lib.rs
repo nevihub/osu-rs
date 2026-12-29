@@ -84,10 +84,12 @@ use crate::control::{ControlState, SampleSource, Shared, Streams, exclusive_refu
 /// Smallest wait between two automatic re-open attempts of [`AudioEngine::recover`].
 const RECOVER_BACKOFF: Duration = Duration::from_millis(1000);
 
-/// Minimum allowed playback rate.
-pub const MIN_RATE: f64 = 0.25;
-/// Maximum allowed playback rate.
-pub const MAX_RATE: f64 = 3.0;
+/// Minimum allowed playback rate: the slowest mod speed a play may use (0.25x) times the replay
+/// player's slowest user playback rate (0.05x, lazer's `MasterGameplayClockContainer.UserPlaybackRate`).
+pub const MIN_RATE: f64 = 0.0125;
+/// Maximum allowed playback rate: the fastest mod speed a play may use (3x) times the replay
+/// player's fastest user playback rate (2x, lazer's `MasterGameplayClockContainer.UserPlaybackRate`).
+pub const MAX_RATE: f64 = 6.0;
 
 /// How much music [`AudioEngine::load_music_streaming`] decodes before it returns, from the start position.
 pub const STREAM_HEAD_MS: f64 = 4000.0;

@@ -96,16 +96,18 @@ impl Ahead {
             if music.is_complete() { "" } else { "about " },
             music.duration_ms() / 1000.0
         );
-        let map_skin = set_files.as_deref().and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &osu_bytes, &set_names, read)).map(Arc::new);
+        let map_skin_choice = set_files.as_deref().map(|read| crate::legacy::beatmap::for_play_all(args.skin.as_deref(), &osu_bytes, &set_names, read));
+        let classic_fallback = map_skin_choice.as_ref().is_some_and(|m| m.classic_fallback);
+        let map_skin = map_skin_choice.and_then(|m| m.skin).map(Arc::new);
         if let Some(m) = &map_skin {
             crate::say!("map skin: {} pictures of the map's own (skins {}, colours {})", m.pictures(), if m.skins { "on" } else { "off" }, if m.colours { "on" } else { "off" });
         }
-        let classic = map_skin.as_deref().is_some_and(|m| m.classic);
         let (plan, fail_sound) = if args.no_hitsounds {
+            let classic = crate::sounds::classic_fallback_for_samples(classic_fallback, &settings);
             (None, crate::sounds::fail_sound(args.skin.as_deref(), set_files.as_deref().filter(|_| settings.beatmap_hitsounds), classic))
         } else {
             let started = Instant::now();
-            let (plan, fail_sound) = crate::sounds::make_plan_and_fail_sound(&map, args.skin.as_deref(), &settings.unscaled_samples(), &osu_bytes, set_files.as_deref(), classic)?;
+            let (plan, fail_sound) = crate::sounds::make_plan_and_fail_sound(&map, args.skin.as_deref(), &settings.unscaled_samples(), &osu_bytes, set_files.as_deref(), classic_fallback)?;
             let plan = Arc::new(plan);
             crate::say!("hit sounds: looked up in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
             play_mode = play_mode.with_sounds(Arc::clone(&plan));
@@ -227,7 +229,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         audio.seek(offsets.audio_time(first, rate));
     }
     match (replay.as_mut(), first > lead_in) {
-        (Some(r), true) => r.seek_play(first, judge.as_mut()),
+        (Some(r), true) => r.seek_practice(first, judge.as_mut()),
         (None, true) => judge.seek(first),
         (Some(r), false) => r.seek_to(first),
         (None, false) => {}
@@ -322,6 +324,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, ahead: Ahead, from_menu: bool,
         },
         watch: ReplayWatch {
             replay,
+            user_rate: 1.0,
             before_fast_forward: None,
             passes: Vec::with_capacity(64),
             menus: None,

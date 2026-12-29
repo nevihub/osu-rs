@@ -89,6 +89,7 @@ pub(super) fn test_app_with_mods(osu_text: &[u8], mods: Mods) -> (App, Box<dyn s
         },
         watch: ReplayWatch {
             replay: None,
+            user_rate: 1.0,
             before_fast_forward: None,
             passes: Vec::new(),
             menus: None,
@@ -626,7 +627,21 @@ fn finding_2_alt_tab_drops_queued_mouse_down_over_retry() {
 
 #[test]
 fn finding_3_confirming_click_then_immediate_escape_swallows_delayed_winit_down() {
-    let (mut app, _dev) = test_app();
+    check_delayed_resume_click(|app| app.open_pause());
+}
+#[test]
+fn resume_click_survives_focus_loss_without_triggering_retry() {
+    check_delayed_resume_click(|app| {
+        app.pause.last_at = None;
+        app.window_event(WindowEvent::Focused(false));
+    });
+}
+fn check_delayed_resume_click(reopen: impl FnOnce(&mut App)) {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.entry.practice.holding = false;
+    app.from_menu = true;
+    app.seek_to(9500.0);
+    assert!(!app.in_break());
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let retry_pos = find_retry_pos(&app.audio, &assets);
 
@@ -645,8 +660,8 @@ fn finding_3_confirming_click_then_immediate_escape_swallows_delayed_winit_down(
     assert!(!app.resume.waiting);
     assert_eq!(app.screen, PlayPhase::Play);
 
-    // 2. Escape immediately reopens pause before winit delivers the down/up for that click.
-    app.open_pause();
+    // Reopen pause before the window delivers its copy of the confirming click.
+    reopen(&mut app);
     assert_eq!(app.screen, PlayPhase::Pause);
     let m = app.overlays.menus.as_mut().unwrap();
     m.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
@@ -2048,8 +2063,10 @@ fn watch_missed_circle() -> (App, Box<dyn std::any::Any>) {
 fn seeking_a_replay_preserves_the_held_key_and_only_counts_the_recorded_tap() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     let frame = |time, left, right| osu_judge::ReplayFrame { time, x: 256.0, y: 192.0, left, right };
+    // Press off the circle, then move onto it while holding X. Even a press outside
+    // the OD5 Meh window could otherwise judge a Miss within the 400 ms window.
     app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[
-        frame(9900.0, false, true),
+        osu_judge::ReplayFrame { x: 0.0, ..frame(9900.0, false, true) },
         frame(10000.0, false, true),
         frame(10022.0, false, false),
         frame(10066.0, true, false),
@@ -2072,6 +2089,21 @@ fn seeking_a_replay_preserves_the_held_key_and_only_counts_the_recorded_tap() {
 }
 
 #[test]
+fn seeking_a_replay_keeps_an_earlier_on_circle_press() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    let frame = |time| osu_judge::ReplayFrame { time, x: 256.0, y: 192.0, left: false, right: true };
+    app.watch.replay = Some(Replay::from_frames(&app.pf.map, &[frame(9900.0), frame(10000.0)]));
+    assert!(app.seek_to(10000.0));
+    assert_eq!(app.judge.result(0).unwrap().time_ms, 9900.0);
+    let counts = app.key_overlay.count;
+    assert_eq!(counts.iter().sum::<u32>(), 1);
+    assert!(app.seek_to(9700.0));
+    assert_eq!(app.key_overlay.count, [0; 4]);
+    assert!(app.seek_to(10000.0));
+    assert_eq!(app.key_overlay.count, counts);
+}
+
+#[test]
 fn replay_speed_returns_after_shift_release_when_audio_is_busy() {
     let (mut app, dev) = watch_missed_circle();
     let mut dev = dev.downcast::<osu_audio::FakeAudioDevice>().unwrap();
@@ -2082,22 +2114,6 @@ fn replay_speed_returns_after_shift_release_when_audio_is_busy() {
     dev.step();
     app.frame();
     assert_eq!(app.rate, 1.0, "release must survive a full audio queue");
-    assert!(app.watch.before_fast_forward.is_none());
-}
-
-#[test]
-fn f6_during_fast_forward_restores_the_exact_recorded_speed() {
-    let (mut app, _dev) = watch_missed_circle();
-    waited_analysis(&mut app);
-    // Valid rates passed through --rate and saved scores need not be multiples of 0.01.
-    app.rate = 1.125;
-    app.judge.set_rate(app.rate);
-    app.audio.try_set_rate(app.rate).unwrap();
-    app.key(KeyCode::ShiftLeft, true, false);
-    assert_eq!(app.rate, 2.25);
-    app.key(KeyCode::F6, true, false);
-    assert_eq!(app.rate, 1.125);
-    assert!(app.watch.replay.is_none() && app.section.range().is_some());
     assert!(app.watch.before_fast_forward.is_none());
 }
 
@@ -2381,3 +2397,9 @@ fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
     app.resume.waiting = true;
     assert!(app.pause_controls().is_none());
 }
+
+#[path = "resume_rates.rs"]
+mod resume_rates;
+
+#[path = "resume_focus.rs"]
+mod resume_focus;

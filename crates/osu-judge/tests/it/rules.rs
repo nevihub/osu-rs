@@ -189,6 +189,58 @@ fn note_lock_blocks_a_later_circle_until_the_earlier_one_can_no_longer_be_hit() 
     assert_eq!(j.score().combo, 1);
 }
 
+type ClickOutcome = (Vec<Judgement>, Vec<(usize, bool)>, Option<(HitResult, f64)>);
+
+/// Clicks a circle at 1000 ms `offset` ms after its start (negative: early) with the given mod codes.
+/// A warm-up pass lets Autopilot place its cursor on the circle before the click.
+fn click_with_mods(codes: &str, offset: f64) -> ClickOutcome {
+    let mods = Mods::from_codes(codes).expect("mods parse");
+    let map = Arc::new(load_playable(map_text("256,192,1000,1,0").as_bytes(), &mods).expect("test map loads"));
+    let autopilot = map.mods.assist.autopilot;
+    let mut j = Judge::new(map);
+    let c = Vec2::new(256.0, 192.0);
+    if autopilot {
+        j.set_autopilot_frames(vec![(0.0, c)]);
+    }
+
+    assert!(step(&mut j, 500.0, c, false).is_empty());
+    let out = step(&mut j, 1000.0 + offset, c, true);
+    (out, j.shakes().to_vec(), j.object_result(0))
+}
+
+#[test]
+fn classic_note_lock_with_autopilot_uses_a_200_ms_hittable_range() {
+    // 250 ms early is inside Classic's 400 ms range but outside Autopilot's 200 ms one: the click only shakes.
+    let (out, shakes, result) = click_with_mods("CL+AP", -250.0);
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(shakes, vec![(0, false)]);
+    assert_eq!(result, None);
+
+    // Exact boundary: LegacyHitPolicy checks `< hittableRange`, so 200 ms early is not hittable.
+    let (out, shakes, result) = click_with_mods("CL+AP", -200.0);
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(shakes, vec![(0, false)]);
+    assert_eq!(result, None);
+
+    // Just inside the reduced range is judged (a Miss, because 199.75 ms is outside OD 5's 149.5 ms meh window).
+    let (out, shakes, result) = click_with_mods("CL+AP", -199.75);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0].result, HitResult::Miss);
+    assert!(shakes.is_empty());
+    assert_eq!(result.map(|r| r.0), Some(HitResult::Miss));
+}
+
+#[test]
+fn classic_note_lock_without_autopilot_keeps_the_full_miss_window() {
+    // Plain Classic keeps the 400 ms hittable range: a click 250 ms early is judged (Miss), not shaken.
+    let (out, shakes, result) = click_with_mods("CL", -250.0);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0].result, HitResult::Miss);
+    assert!((out[0].time_offset + 250.0).abs() < 1e-9);
+    assert!(shakes.is_empty());
+    assert_eq!(result.map(|r| r.0), Some(HitResult::Miss));
+}
+
 #[test]
 fn a_click_goes_to_the_earliest_circle_under_the_cursor() {
     // Two circles on the same spot, 200 ms apart: the first press hits the earlier one, not the later one.

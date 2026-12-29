@@ -406,7 +406,8 @@ pub(crate) struct HealthState {
     /// lazer: `ModEasyWithExtraLives.Retries` as set at the start of the play (`ApplyToPlayer`), and what is left of it.
     start_lives: u32,
     lives: u32,
-    /// lazer: `ModNoFail.PerformFail` (always false), the first of the fail overrides checked in [`HealthState::apply`].
+    /// lazer: `ModNoFail.PerformFail` (always false). `OsuRuleset.GetModsFor(DifficultyReduction)` lists Easy before
+    /// No Fail, and `All(...)` short-circuits, so Easy's `PerformFail` runs first when both mods are on.
     no_fail: bool,
     /// lazer: `HasFailed` (only when a caller enforces failing).
     failed: bool,
@@ -654,19 +655,22 @@ impl HealthState {
         // lazer: the default fail condition, except for bonus results and IgnoreHit.
         let meets = (!(max_result.is_bonus() || result == HitResult::IgnoreHit) && 0.0 > self.value - DOUBLE_EPSILON) || self.conditions.met_by_class(result, max_result, class == HealthClass::SliderTail);
 
-        if meets && self.no_fail {
-            // lazer: Player.CheckModsAllowFailure runs IApplicableFailOverride.PerformFail in mod order with All(), and
-            // ModNoFail.PerformFail is false: with No Fail it comes first, so Easy's PerformFail never runs - no life is
-            // spent and health is not refilled. The health processor still triggers the fail moment though (lazer's
-            // No Fail golden files record `would_fail`), so it is kept here; the play itself never fails.
+        if meets && self.lives > 0 {
+            // lazer: Player.CheckModsAllowFailure runs IApplicableFailOverride.PerformFail in mod order with All().
+            // SelectedMods keeps OsuRuleset.GetModsFor(DifficultyReduction) order (Easy before No Fail);
+            // LegacyScoreDecoder.ConvertFromLegacyMods yields Easy before No Fail too.
+            // ModEasyWithExtraLives.PerformFail refills health to its maximum, spends a retry and returns false,
+            // short-circuiting All() before ModNoFail.PerformFail (false) is called. `HasFailed` stays false and this
+            // is no fail moment.
+            self.lives -= 1;
+            self.value = 1.0;
+        } else if meets && self.no_fail {
+            // lazer: once Easy has no retries left its PerformFail returns true, then ModNoFail.PerformFail returns
+            // false, so Player.onFail returns false and the play still does not fail. The health fail condition was
+            // met though, so record the moment like No Fail's golden files do; the play itself never fails.
             if self.would_fail.is_none() {
                 self.would_fail = Some(FailInfo { judgement: position, time });
             }
-        } else if meets && self.lives > 0 {
-            // lazer: ModEasyWithExtraLives.PerformFail (IApplicableFailOverride): with retries left the play goes on, health is
-            // set to the maximum and a retry is spent. `HasFailed` stays false and this is no fail moment.
-            self.lives -= 1;
-            self.value = 1.0;
         } else if meets {
             if self.would_fail.is_none() {
                 self.would_fail = Some(FailInfo { judgement: position, time });

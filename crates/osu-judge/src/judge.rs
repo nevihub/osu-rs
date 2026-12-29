@@ -495,9 +495,10 @@ impl Judge {
         self.st.health.setup()
     }
 
-    /// The first moment health reached lazer's fail condition (checked at every result except bonus results and
-    /// `IgnoreHit`), if it has: the judgement that did it and the time of its pass. Failing is not enforced unless
-    /// [`Judge::set_enforce_fail`] says so; the play goes on and this keeps the first moment.
+    /// The first moment health reached lazer's fail condition without an Easy extra life refilling it (checked at
+    /// every result except bonus results and `IgnoreHit`), if it has: the judgement that did it and the time of its
+    /// pass. Failing is not enforced unless [`Judge::set_enforce_fail`] says so; the play goes on and this keeps the
+    /// first moment.
     pub fn would_have_failed(&self) -> Option<FailInfo> {
         self.st.health.would_fail()
     }
@@ -509,7 +510,8 @@ impl Judge {
 
     /// With `true`, reaching the fail condition freezes score and health: later results are still raised but change
     /// neither (lazer: `HasFailed`, `FailedAtJudgement`). Off by default. Survives `reset` and `seek`.
-    /// With the Easy mod, the extra lives (see [`Judge::set_extra_lives`]) are spent first: those moments are no fail.
+    /// With the Easy mod, the extra lives (see [`Judge::set_extra_lives`]) are spent first, even with No Fail: those
+    /// moments are no fail; once they are gone No Fail still keeps the play from failing.
     pub fn set_enforce_fail(&mut self, enforce: bool) {
         self.st.health.set_enforce_fail(enforce);
     }
@@ -1314,7 +1316,8 @@ impl State {
         })
     }
 
-    /// lazer: LegacyHitPolicy.CheckHittable (the Classic mod's note lock), with `hittableRange` = `OsuHitWindows.MISS_WINDOW`.
+    /// lazer: LegacyHitPolicy.CheckHittable (the Classic mod's note lock), with `hittableRange` from
+    /// `OsuModClassic.ApplyToDrawableRuleset`: `OsuHitWindows.MISS_WINDOW` minus 200 ms with Autopilot.
     fn check_hittable_legacy(&self, m: &PlayableBeatmap, index: usize, is_head: bool, target_start: f64, time: f64, result: Option<HitResult>) -> ClickAction {
         // A slider head is not in the container's list (only its slider is), so `IndexOf` finds nothing for it.
         if !is_head
@@ -1346,7 +1349,9 @@ impl State {
             }
         }
 
-        if (target_start - time).abs() < MISS_WINDOW {
+        // lazer: OsuModClassic.ApplyToDrawableRuleset: hittableRange = MISS_WINDOW - (Autopilot ? 200 : 0).
+        let hittable_range = MISS_WINDOW - if m.mods.assist.autopilot { 200.0 } else { 0.0 };
+        if (target_start - time).abs() < hittable_range {
             ClickAction::Hit
         } else {
             ClickAction::Shake

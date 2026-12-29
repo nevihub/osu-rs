@@ -174,7 +174,7 @@ impl AudioEngine {
         let _ = self.try_seek(map_ms);
     }
 
-    /// Sets playback speed (`0.25..=3.0`, clamped to range).
+    /// Sets playback speed (`MIN_RATE..=MAX_RATE`, clamped to range).
     ///
     /// Returns [`AudioError::CommandQueueFull`] without modifying playback state if
     /// the audio command queue is full.
@@ -225,7 +225,7 @@ impl AudioEngine {
         }
     }
 
-    /// Sets playback speed (`0.25..=3.0`, clamped to range).
+    /// Sets playback speed (`MIN_RATE..=MAX_RATE`, clamped to range).
     ///
     /// If the command queue is full, state is left unchanged and
     /// [`dropped_commands`](Self::dropped_commands) is incremented.

@@ -10,7 +10,7 @@
 
 use crate::args::Args;
 use osu_library::{DifficultyRef, Library, SetId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -211,10 +211,10 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
 /// is returned for [`crate::scores::record`]. A file that is not a readable replay is refused here, before
 /// anything is copied.
 ///
-/// shortcut: the tick counts are not in an `.osr` (kept 0; upgrade by judging the replay frames against its map).
-/// A stable-written replay's total is converted to lazer's standardised score from its map (see
-/// [`record_of_replay`]), and refused when that fails or the map is not in the library; a lazer-written one keeps
-/// the score the file holds. The title, difficulty and set id are not in the file either:
+/// A lazer-written replay's tick, tail and maximum counts come from its `LegacyReplaySoloScoreInfo` (see
+/// [`record_of_replay`]); a stable-written `.osr` carries none (kept 0). A stable-written replay's total is converted
+/// to lazer's standardised score from its map, and refused when that fails or the map is not in the library; a
+/// lazer-written one keeps the score the file holds. The title, difficulty and set id are not in the file either:
 /// [`import_osr_with_library`] fills them from the open library by MD5 when the map is there, and they stay empty
 /// when it is not. A batch import runs the sets first ([`import_all_in`]), so a set dropped with its replay is found.
 pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord, String> {
@@ -340,11 +340,80 @@ fn converted_score(osr: &osu_replay::Osr, converter: Option<&mut osu_pp::LegacyS
         .map_err(|e| format!("cannot convert this stable replay's score to lazer's: {e}"))
 }
 
+/// The `HitResult` a `LegacyReplaySoloScoreInfo` statistics key names (lazer's `HitResult` `[EnumMember]` value).
+fn hit_result_of_key(key: &str) -> Option<osu_judge::HitResult> {
+    use osu_judge::HitResult as R;
+    Some(match key {
+        "miss" => R::Miss,
+        "meh" => R::Meh,
+        "ok" => R::Ok,
+        "good" => R::Good,
+        "great" => R::Great,
+        "perfect" => R::Perfect,
+        "small_tick_miss" => R::SmallTickMiss,
+        "small_tick_hit" => R::SmallTickHit,
+        "large_tick_miss" => R::LargeTickMiss,
+        "large_tick_hit" => R::LargeTickHit,
+        "small_bonus" => R::SmallBonus,
+        "large_bonus" => R::LargeBonus,
+        "ignore_miss" => R::IgnoreMiss,
+        "ignore_hit" => R::IgnoreHit,
+        "combo_break" => R::ComboBreak,
+        "slider_tail_hit" => R::SliderTailHit,
+        _ => return None,
+    })
+}
+
+fn replay_stat(map: &BTreeMap<String, i32>, key: &str) -> u32 {
+    map.get(key).copied().unwrap_or(0).clamp(0, i32::MAX) as u32
+}
+
+/// lazer: `StandardisedScoreMigrationTools.ComputeAccuracy`: the accuracy-affecting results' base scores over the
+/// maximum statistics' base scores (1 while nothing counts).
+fn replay_accuracy(statistics: &BTreeMap<String, i32>, maximum_statistics: &BTreeMap<String, i32>) -> f64 {
+    let base_score = |map: &BTreeMap<String, i32>| -> i64 {
+        map.iter()
+            .filter_map(|(key, &count)| {
+                let result = hit_result_of_key(key)?;
+                result.affects_accuracy().then(|| result.base_score() * i64::from(count.max(0)))
+            })
+            .sum()
+    };
+    let base = base_score(statistics);
+    let max = base_score(maximum_statistics);
+    if max == 0 { 1.0 } else { base as f64 / max as f64 }
+}
+
+/// lazer: `LegacyScoreDecoder.PopulateMaximumStatistics` for a lazer (non-legacy) score whose file has no maximum
+/// statistics: basic results and unrecognised results fold into Great (the ruleset's maximum basic result), large and
+/// small ticks into their hit result, and ignored and bonus results are skipped. (`LegacyComboIncrease` is only for
+/// legacy scores and does not affect accuracy.)
+fn populate_maximum_statistics(statistics: &BTreeMap<String, i32>) -> BTreeMap<String, i32> {
+    let mut maximum = BTreeMap::new();
+    for (key, &count) in statistics {
+        let target = match key.as_str() {
+            "large_tick_hit" | "large_tick_miss" => Some("large_tick_hit"),
+            "small_tick_hit" | "small_tick_miss" => Some("small_tick_hit"),
+            "ignore_hit" | "ignore_miss" | "small_bonus" | "large_bonus" => None,
+            _ => Some("great"),
+        };
+        if let Some(target) = target {
+            let v = maximum.entry(target.to_string()).or_insert(0i32);
+            *v = v.saturating_add(count.max(0));
+        }
+    }
+    maximum
+}
+
 /// The score a replay file holds, with the names `title`/`difficulty`/`set_id` for its map (empty when the caller has none).
 /// A replay whose mods this game cannot set up at all is refused (Fun mods are dropped inside `setup_of`, with a line), and so is
 /// one whose beatmap hash is not an MD5. A stable-written replay's score is converted as [`converted_score`] says;
 /// a conversion that fails (or has no map) refuses it as [`RecordError::Conversion`] - lazers import refuses it too
 /// (`StandardisedScoreMigrationTools.UpdateFromLegacy` throws, `ScoreImporter.CreateModel` catches it).
+/// For a lazer-written replay (version at or above `FIRST_LAZER_VERSION`), the tick, tail and maximum counts come from
+/// `LegacyReplaySoloScoreInfo` and accuracy is lazer's `StandardisedScoreMigrationTools.ComputeAccuracy` over its
+/// statistics and maximum statistics (filling the maximum statistics from the statistics as `LegacyScoreDecoder` does
+/// when they are absent); a stable-written one keeps the legacy basic-only accuracy and zero tick/tail/maximum counts.
 /// Shared by the dropped-replay import above and stable's `Data\r` listing
 /// (`crate::stable_scores`), which keeps the file where it is instead of copying it.
 pub(crate) fn record_of_replay(
@@ -363,11 +432,86 @@ pub(crate) fn record_of_replay(
     let score = converted_score(osr, converter).map_err(RecordError::Conversion)?;
     let date_ms = osr.date_ms();
     let codes: Vec<String> = osr.mod_codes().split('+').filter(|c| !c.is_empty()).map(str::to_string).collect();
-    let judged = f64::from(osr.n300) + f64::from(osr.n100) + f64::from(osr.n50) + f64::from(osr.miss);
-    let accuracy = if judged > 0.0 {
-        (300.0 * f64::from(osr.n300) + 100.0 * f64::from(osr.n100) + 50.0 * f64::from(osr.n50)) / (300.0 * judged)
+    let (great, ok, meh, miss, tick_hit, tick_miss, tail_hit, tail_miss, max_basic, max_tick, max_tail, spinner, accuracy) = if osr.version >= osu_replay::FIRST_LAZER_VERSION {
+        // lazer: LegacyScoreDecoder.Parse reads Statistics and MaximumStatistics from LegacyReplaySoloScoreInfo when the
+        // file carries one; a modern file with no statistics keeps the header's basic counts (an older osu-rs/synthetic file).
+        let statistics: BTreeMap<String, i32> = osr
+            .info
+            .as_ref()
+            .map(|i| i.statistics.clone())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| {
+                let mut m = BTreeMap::new();
+                for (key, value) in [("great", osr.n300), ("ok", osr.n100), ("meh", osr.n50), ("miss", osr.miss)] {
+                    if value != 0 {
+                        m.insert(key.to_string(), i32::from(value));
+                    }
+                }
+                m
+            });
+        // lazer: LegacyScoreDecoder.PopulateMaximumStatistics (the non-legacy branch: no LegacyComboIncrease padding).
+        let maximum_statistics = osr
+            .info
+            .as_ref()
+            .map(|i| i.maximum_statistics.clone())
+            .filter(|m| m.values().map(|&v| i64::from(v)).sum::<i64>() > 0)
+            .unwrap_or_else(|| populate_maximum_statistics(&statistics));
+        let max_basic = maximum_statistics.iter().fold(0u32, |sum, (key, &value)| {
+            if hit_result_of_key(key).is_some_and(|r| r.is_basic()) {
+                sum.saturating_add(value.max(0) as u32)
+            } else {
+                sum
+            }
+        });
+        // A Classic play's slider tails are SmallTickHit/SmallTickMiss (SliderTailCircle.LegacyTailJudgement), a plain
+        // play's SliderTailHit, missed as IgnoreMiss. An osu-rs-written replay keeps its judged tail misses in the
+        // statistics; a lazer file's plain tails have no miss count of their own (IgnoreMiss also covers other ignored
+        // misses), so they come from the maximum minus the hits, as in lazer_scores::record_of; a complete play's
+        // counts are the same either way.
+        let tail_hit = replay_stat(&statistics, "slider_tail_hit").saturating_add(replay_stat(&statistics, "small_tick_hit"));
+        let max_tail = replay_stat(&maximum_statistics, "slider_tail_hit").saturating_add(replay_stat(&maximum_statistics, "small_tick_hit"));
+        let max_tick = replay_stat(&maximum_statistics, "large_tick_hit");
+        let classic_tails = setup.mods.classic.is_some_and(|c| c.no_slider_head_accuracy);
+        let ours = osr.info.as_ref().is_some_and(|i| i.client_version == "osu-rs");
+        let tail_miss = if ours {
+            replay_stat(&statistics, if classic_tails { "small_tick_miss" } else { "ignore_miss" })
+        } else if classic_tails && statistics.contains_key("small_tick_miss") {
+            replay_stat(&statistics, "small_tick_miss")
+        } else {
+            max_tail.saturating_sub(tail_hit)
+        };
+        let spinner = crate::scores::SpinnerCounts {
+            small_hit: replay_stat(&statistics, "small_bonus"),
+            small_max: replay_stat(&maximum_statistics, "small_bonus"),
+            large_hit: replay_stat(&statistics, "large_bonus"),
+            large_max: replay_stat(&maximum_statistics, "large_bonus"),
+        };
+        (
+            replay_stat(&statistics, "great"),
+            replay_stat(&statistics, "ok"),
+            replay_stat(&statistics, "meh"),
+            replay_stat(&statistics, "miss"),
+            replay_stat(&statistics, "large_tick_hit"),
+            replay_stat(&statistics, "large_tick_miss"),
+            tail_hit,
+            tail_miss,
+            max_basic,
+            max_tick,
+            max_tail,
+            spinner,
+            replay_accuracy(&statistics, &maximum_statistics),
+        )
     } else {
-        0.0
+        // A stable-written replay stores only large/ok/meh/miss: no tick, tail or maximum counts, and its legacy
+        // accuracy is the basic 300/100/50 formula (lazer: ComputeAccuracy over the decoder's stats and derived
+        // maximum statistics, which come to the same thing).
+        let judged = u32::from(osr.n300) + u32::from(osr.n100) + u32::from(osr.n50) + u32::from(osr.miss);
+        let accuracy = if judged > 0 {
+            (300.0 * f64::from(osr.n300) + 100.0 * f64::from(osr.n100) + 50.0 * f64::from(osr.n50)) / (300.0 * f64::from(judged))
+        } else {
+            0.0
+        };
+        (u32::from(osr.n300), u32::from(osr.n100), u32::from(osr.n50), u32::from(osr.miss), 0, 0, 0, 0, 0, 0, 0, Default::default(), accuracy)
     };
     // Passed is not in the file either: the health graph's last value decides, as a fail leaves it at 0. With no
     // health graph at all there is no fail evidence: lazer's decoder discards the file's perfect boolean
@@ -381,7 +525,7 @@ pub(crate) fn record_of_replay(
     // A lazer or osu-rs replay names its rank itself (`SoloScoreInfo.rank`): that decides, and only "F" is a fail.
     let named = osr.info.as_ref().and_then(|i| i.rank.clone()).filter(|r| !r.is_empty());
     let passed = named.as_ref().map_or(passed, |r| r != "F");
-    let rank = named.unwrap_or_else(|| crate::scores::grade(accuracy, u32::from(osr.miss), crate::scores::silver_mods(&codes), !passed).to_string());
+    let rank = named.unwrap_or_else(|| crate::scores::grade(accuracy, miss, crate::scores::silver_mods(&codes), !passed).to_string());
     Ok(crate::scores::ScoreRecord {
         md5,
         set_id,
@@ -391,17 +535,19 @@ pub(crate) fn record_of_replay(
         score,
         accuracy,
         max_combo: u32::from(osr.max_combo),
-        great: u32::from(osr.n300),
-        ok: u32::from(osr.n100),
-        meh: u32::from(osr.n50),
-        miss: u32::from(osr.miss),
-        tick_hit: 0,
-        tick_miss: 0,
-        tail_hit: 0,
-        tail_miss: 0,
-        max_basic: 0,
+        great,
+        ok,
+        meh,
+        miss,
+        tick_hit,
+        tick_miss,
+        tail_hit,
+        tail_miss,
+        max_basic,
+        max_tick,
+        max_tail,
         mods: codes,
-        mod_specs: crate::scores::mod_specs_of(&setup.mods, setup.extras.only_fade_approach_circles),
+        mod_specs: crate::scores::mod_specs_of(&setup.mods, setup.extras.only_fade_approach_circles, setup.extras.adjust_pitch),
         rate: setup.mods.rate,
         offset_fixed_ms: 0.0,
         offset_beatmap_ms: 0.0,
@@ -411,7 +557,7 @@ pub(crate) fn record_of_replay(
         unstable_rate: None,
         hit_errors: Vec::new(),
         hit_results: Vec::new(),
-        spinner: Default::default(),
+        spinner,
     })
 }
 

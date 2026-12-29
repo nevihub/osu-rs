@@ -13,9 +13,26 @@
 
 pub(crate) use crate::stream::MusicBuffer;
 
-use osu_stretch::Stretcher;
+use osu_stretch::{MAX_RATE as STRETCH_MAX_RATE, MIN_RATE as STRETCH_MIN_RATE, Stretcher};
 
-/// Strategy for changing music playback speed (`0.25..=3.0`).
+fn max_stages_for_pitch(pitch: f64) -> u8 {
+    if !pitch.is_finite() || pitch <= 0.0 {
+        return 1;
+    }
+    let lo = crate::MIN_RATE / pitch;
+    let hi = crate::MAX_RATE / pitch;
+    for n in 1..=3u8 {
+        let root = 1.0 / f64::from(n);
+        if (STRETCH_MIN_RATE..=STRETCH_MAX_RATE).contains(&lo.powf(root))
+            && (STRETCH_MIN_RATE..=STRETCH_MAX_RATE).contains(&hi.powf(root))
+        {
+            return n;
+        }
+    }
+    3
+}
+
+/// Strategy for changing music playback speed (`MIN_RATE..=MAX_RATE`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpeedMode {
     /// Resample in the audio callback (pitch rises and falls with speed).
@@ -29,9 +46,9 @@ pub enum SpeedMode {
 }
 
 impl SpeedMode {
-    /// [`SpeedMode::PitchShifted`] for a pitch factor (`0.25..=4.0`, rounded to 0.001).
+    /// [`SpeedMode::PitchShifted`] for a pitch factor (`MIN_RATE..=MAX_RATE`, rounded to 0.001).
     pub fn pitch_shifted(pitch: f64) -> SpeedMode {
-        SpeedMode::PitchShifted((pitch.clamp(0.25, 4.0) * 1000.0).round() as u16)
+        SpeedMode::PitchShifted((pitch.clamp(crate::MIN_RATE, crate::MAX_RATE) * 1000.0).round() as u16)
     }
 }
 
@@ -336,6 +353,12 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
 /// `leave_direct`).
 pub(crate) struct StretchSpeedProcessor {
     stretcher: Stretcher,
+    stretcher2: Option<Box<Stretcher>>,
+    stretcher3: Option<Box<Stretcher>>,
+    device_rate: u32,
+    active_stages: u8,
+    /// Next output frame's position in stretcher input frames since the stream started.
+    pos_frames: f64,
     /// Raw music position of input frame 0 of the current stretcher stream.
     start_raw_ms: f64,
     /// Music read per input frame, in device frames: 1.0 keeps the pitch of the music, more raises it.
@@ -363,6 +386,11 @@ impl StretchSpeedProcessor {
     pub fn new(device_rate: u32) -> Self {
         Self {
             stretcher: Stretcher::new(device_rate, 2),
+            stretcher2: None,
+            stretcher3: None,
+            device_rate,
+            active_stages: 1,
+            pos_frames: 0.0,
             start_raw_ms: 0.0,
             pitch: 1.0,
             in_next: 0,
@@ -379,7 +407,49 @@ impl StretchSpeedProcessor {
     /// The pitch factor of the output (see [`SpeedMode::PitchShifted`]); set before the stream starts.
     pub fn with_pitch(mut self, pitch: f64) -> Self {
         self.pitch = pitch;
+        let stages = max_stages_for_pitch(pitch);
+        if stages >= 2 {
+            self.stretcher2 = Some(Box::new(Stretcher::new(self.device_rate, 2)));
+        }
+        if stages >= 3 {
+            self.stretcher3 = Some(Box::new(Stretcher::new(self.device_rate, 2)));
+        }
         self
+    }
+
+    fn stages_needed(&self, ratio: f64) -> u8 {
+        let max = if self.stretcher3.is_some() {
+            3
+        } else if self.stretcher2.is_some() {
+            2
+        } else {
+            1
+        };
+        for n in 1..=max {
+            let q = match n {
+                1 => ratio,
+                2 => ratio.sqrt(),
+                _ => ratio.powf(1.0 / 3.0),
+            };
+            if (STRETCH_MIN_RATE..=STRETCH_MAX_RATE).contains(&q) {
+                return n;
+            }
+        }
+        max
+    }
+
+    fn reset_stages(&mut self, start_raw_ms: f64) {
+        self.stretcher.reset();
+        if let Some(s) = self.stretcher2.as_mut() {
+            s.reset();
+        }
+        if let Some(s) = self.stretcher3.as_mut() {
+            s.reset();
+        }
+        self.start_raw_ms = start_raw_ms;
+        self.in_next = 0;
+        self.out_total = 0;
+        self.pos_frames = 0.0;
     }
 
     /// Frames at an exact 1.0 after which nothing the stretcher held from an earlier speed is left to play.
@@ -412,46 +482,111 @@ impl StretchSpeedProcessor {
     fn leave_direct(&mut self, device_rate: u32) {
         let ms_per_in = 1000.0 / f64::from(device_rate);
         self.direct = false;
-        self.stretcher.reset();
-        self.start_raw_ms = self.direct_start_raw_ms + self.direct_frames as f64 * ms_per_in;
-        self.in_next = 0;
-        self.out_total = 0;
+        self.reset_stages(self.direct_start_raw_ms + self.direct_frames as f64 * ms_per_in);
+        self.active_stages = 1;
         self.exact_run = 0;
     }
 
     /// Runs the stretcher for `out` (whole frames) at the speed `rate`.
     fn render_stretched(&mut self, music: &MusicBuffer, device_rate: u32, rate: f64, out: &mut [f32]) {
         let pitch = self.pitch;
+        let ratio = rate / pitch;
+        let stages = self.stages_needed(ratio);
+        if stages != self.active_stages {
+            let pos = if self.active_stages == 1 {
+                if self.out_total == 0 {
+                    0.0
+                } else {
+                    self.stretcher.straight_position() + ratio
+                }
+            } else {
+                self.pos_frames
+            };
+            let written = self.start_raw_ms + (pos * pitch / f64::from(device_rate)) * 1000.0;
+            self.reset_stages(written);
+            self.active_stages = stages;
+        }
         let ms_per_in = 1000.0 / f64::from(device_rate) * pitch;
         let start = self.start_raw_ms;
-        let in_next = &mut self.in_next;
         // Always hands over full buffers: silence before the track and past its
         // end is real input too, so the stream never ends and input index stays exact.
         // Each pull is one block walk at a constant step (music frames per input frame), starting from
         // the same `f64` position the per-frame version computed for its first frame.
         let per_frame = f64::from(music.sample_rate()) / 1000.0;
         let step = ms_per_in * per_frame;
-        let mut read = |buf: &mut [f32]| -> usize {
-            let n = buf.len() / 2;
-            render_block(music, start * per_frame, step, *in_next, buf);
-            *in_next += n as u64;
-            n
-        };
-        self.stretcher.set_rate(rate / pitch);
-        self.stretcher.process(&mut read, out);
-        self.out_total += (out.len() / 2) as u64;
+        let frames = (out.len() / 2) as u64;
+        match stages {
+            1 => {
+                let in_next = &mut self.in_next;
+                let mut read = |buf: &mut [f32]| -> usize {
+                    let n = buf.len() / 2;
+                    render_block(music, start * per_frame, step, *in_next, buf);
+                    *in_next += n as u64;
+                    n
+                };
+                self.stretcher.set_rate(ratio);
+                self.stretcher.process(&mut read, out);
+            }
+            2 => {
+                let s1 = &mut self.stretcher;
+                let s2 = self.stretcher2.as_mut().expect("second stretcher was allocated");
+                let in_next = &mut self.in_next;
+                let mut read = |buf: &mut [f32]| -> usize {
+                    let n = buf.len() / 2;
+                    render_block(music, start * per_frame, step, *in_next, buf);
+                    *in_next += n as u64;
+                    n
+                };
+                let q = ratio.sqrt();
+                s1.set_rate(q);
+                s2.set_rate(q);
+                let mut read1 = |buf: &mut [f32]| -> usize {
+                    let n = buf.len() / 2;
+                    s1.process(&mut read, buf);
+                    n
+                };
+                s2.process(&mut read1, out);
+            }
+            _ => {
+                let s1 = &mut self.stretcher;
+                let s2 = self.stretcher2.as_mut().expect("second stretcher was allocated");
+                let s3 = self.stretcher3.as_mut().expect("third stretcher was allocated");
+                let in_next = &mut self.in_next;
+                let mut read = |buf: &mut [f32]| -> usize {
+                    let n = buf.len() / 2;
+                    render_block(music, start * per_frame, step, *in_next, buf);
+                    *in_next += n as u64;
+                    n
+                };
+                let q = ratio.powf(1.0 / 3.0);
+                s1.set_rate(q);
+                s2.set_rate(q);
+                s3.set_rate(q);
+                let mut read1 = |buf: &mut [f32]| -> usize {
+                    let n = buf.len() / 2;
+                    s1.process(&mut read, buf);
+                    n
+                };
+                let mut read2 = |buf: &mut [f32]| -> usize {
+                    let n = buf.len() / 2;
+                    s2.process(&mut read1, buf);
+                    n
+                };
+                s3.process(&mut read2, out);
+            }
+        }
+        self.out_total += frames;
+        self.pos_frames += frames as f64 * ratio;
     }
 }
 
 impl SpeedProcessor for StretchSpeedProcessor {
     fn restart(&mut self, start_raw_ms: f64) {
-        self.stretcher.reset();
-        self.start_raw_ms = start_raw_ms;
-        self.in_next = 0;
-        self.out_total = 0;
+        self.reset_stages(start_raw_ms);
         self.direct = false;
         self.direct_frames = 0;
         self.exact_run = 0;
+        self.active_stages = 1;
     }
 
     fn keeps_stream_on_rate_change(&self) -> bool {
@@ -503,12 +638,14 @@ impl SpeedProcessor for StretchSpeedProcessor {
         if self.direct {
             return self.direct_start_raw_ms + (self.direct_frames as f64 / f64::from(device_rate)) * 1000.0;
         }
-        // Straight position of the last delivered frame, plus one frame of the
-        // current slope for the next frame to be written.
-        let pos = if self.out_total == 0 {
-            0.0
+        let pos = if self.active_stages == 1 {
+            if self.out_total == 0 {
+                0.0
+            } else {
+                self.stretcher.straight_position() + rate / self.pitch
+            }
         } else {
-            self.stretcher.straight_position() + rate / self.pitch
+            self.pos_frames
         };
         self.start_raw_ms + (pos * self.pitch / f64::from(device_rate)) * 1000.0
     }
@@ -716,5 +853,77 @@ mod tests {
                 assert!(re_entered, "direct mode did not come back after settling at 1.0");
             }
         }
+    }
+
+    #[test]
+    fn pitch_shifted_half_at_unit_rate_stays_off_the_direct_bypass_and_keeps_half_pitch() {
+        let frames = DEV as usize * 6;
+        let mut data = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = 0.5 * (std::f64::consts::TAU * 1000.0 * i as f64 / f64::from(DEV)).sin() as f32;
+            data.push(v);
+            data.push(v);
+        }
+        let m = music(DEV, 10, &data);
+        let mut p = StretchSpeedProcessor::new(DEV).with_pitch(0.5);
+        p.restart(0.0);
+        let mut out = vec![0.0f32; 480 * 2];
+        let mut heard = Vec::new();
+        for blk in 0..200 {
+            p.render(&m, DEV, 1.0, 0.0, 0, &mut out);
+            assert!(!p.direct, "pitch 0.5 at rate 1.0 must not take the direct unit-rate bypass");
+            if blk >= 20 {
+                heard.extend(out.as_chunks::<2>().0.iter().map(|f| f[0]));
+            }
+        }
+        let mut crossings = Vec::new();
+        for i in 1..heard.len() {
+            if heard[i - 1] < 0.0 && heard[i] >= 0.0 {
+                crossings.push(i as f64 - 1.0 + f64::from(-heard[i - 1] / (heard[i] - heard[i - 1])));
+            }
+        }
+        assert!(crossings.len() > 10, "too few crossings: {}", crossings.len());
+        let hz = (crossings.len() - 1) as f64 * f64::from(DEV)
+            / (crossings[crossings.len() - 1] - crossings[0]);
+        assert!((hz / 500.0 - 1.0).abs() < 0.01, "1000 Hz at pitch 0.5 came out at {hz} Hz");
+        let clock = p.written_raw_ms(0.0, 0, DEV, 1.0);
+        let expect = 200.0 * 480.0 / f64::from(DEV) * 1000.0;
+        assert!((clock - expect).abs() < 0.01, "clock {clock} ms after 200 blocks, expected {expect} ms");
+    }
+
+    #[test]
+    fn pitch_shifted_half_at_rate_two_stretches_in_two_stages_without_clamping() {
+        let frames = DEV as usize * 6;
+        let mut data = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = 0.5 * (std::f64::consts::TAU * 1000.0 * i as f64 / f64::from(DEV)).sin() as f32;
+            data.push(v);
+            data.push(v);
+        }
+        let m = music(DEV, 10, &data);
+        let mut p = StretchSpeedProcessor::new(DEV).with_pitch(0.5);
+        p.restart(0.0);
+        let mut out = vec![0.0f32; 480 * 2];
+        let mut heard = Vec::new();
+        for blk in 0..200 {
+            p.render(&m, DEV, 2.0, 0.0, 0, &mut out);
+            assert!(!p.direct, "pitch 0.5 must not take the direct unit-rate bypass");
+            if blk >= 50 {
+                heard.extend(out.as_chunks::<2>().0.iter().map(|f| f[0]));
+            }
+        }
+        let mut crossings = Vec::new();
+        for i in 1..heard.len() {
+            if heard[i - 1] < 0.0 && heard[i] >= 0.0 {
+                crossings.push(i as f64 - 1.0 + f64::from(-heard[i - 1] / (heard[i] - heard[i - 1])));
+            }
+        }
+        assert!(crossings.len() > 10, "too few crossings: {}", crossings.len());
+        let hz = (crossings.len() - 1) as f64 * f64::from(DEV)
+            / (crossings[crossings.len() - 1] - crossings[0]);
+        assert!((hz / 500.0 - 1.0).abs() < 0.01, "1000 Hz at pitch 0.5 and rate 2 came out at {hz} Hz");
+        let clock = p.written_raw_ms(0.0, 0, DEV, 2.0);
+        let expect = 200.0 * 2.0 * 480.0 / f64::from(DEV) * 1000.0;
+        assert!((clock - expect).abs() < 0.01, "clock {clock} ms after 200 blocks at rate 2, expected {expect} ms");
     }
 }

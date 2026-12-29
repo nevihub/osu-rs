@@ -45,6 +45,8 @@ fn rec(md5: &str, date_ms: i64, passed: bool, accuracy: f64) -> ScoreRecord {
         tail_hit: 20,
         tail_miss: 1,
         max_basic: 316,
+        max_tick: 42,
+        max_tail: 21,
         mods: Vec::new(),
         mod_specs: Vec::new(),
         rate: 1.0,

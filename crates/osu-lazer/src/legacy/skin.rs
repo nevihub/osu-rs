@@ -464,8 +464,8 @@ impl LegacyFieldSkin {
 }
 
 /// lazer: LegacySkinExtensions.GetTextures(animatable: true, animationSeparator: `sep`, maxSize) on one source (an `ISkin`, not the chain):
-/// its numbered frames `name{sep}0`, ..., else the plain picture; each frame cropped to `max`. The frame length is the source's
-/// `AnimationFramerate` (1000 / 60 without one).
+/// its numbered frames `name{sep}0`, ..., else the plain picture; each frame cropped to `max`. The source's frame length is
+/// `AnimationFramerate` or 1000 / frame count (a single frame keeps 1000 / 60).
 pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &str, max: Vec2, store: &str) -> Option<Frames> {
     let store = layer_store(src, layer, store);
     if let Some(anim) = src.frames_in(layer, name, sep) {
@@ -479,7 +479,7 @@ pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &
 }
 
 /// lazer: LegacySkinExtensions.GetTextures(animatable: true): the first source with `name-0` or `name`; its numbered frames, else the
-/// plain picture. The frame length is the source's `AnimationFramerate` (1000 / 60 without one).
+/// plain picture. The source's frame length is `AnimationFramerate` or 1000 / frame count (a single frame keeps 1000 / 60).
 pub fn animation_frames(src: &dyn LegacySkinSource, name: &str, store: &str) -> Option<(Vec<Texture>, f64)> {
     animation_with_layer(src, name, store, src.layers()).map(|(_, anim)| (anim.frames, anim.frame_length_ms))
 }

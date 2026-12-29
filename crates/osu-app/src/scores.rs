@@ -48,6 +48,12 @@ pub struct ScoreRecord {
     /// lazer: the number of basic results of a perfect play (`MaximumStatistics` summed over the basic results): what the classic score
     /// conversion needs. 0: not recorded (a line written before this field existed), see [`ScoreRecord::max_basic_judgements`].
     pub max_basic: u32,
+    /// lazer: the map's full tick total (`MaximumStatistics["large_tick_hit"]`: slider ticks and repeats, plus slider heads under Classic's
+    /// `NoSliderHeadAccuracy`). 0: not recorded (a line written before this field existed), see [`ScoreRecord::max_tick_count`].
+    pub max_tick: u32,
+    /// lazer: the map's full slider-tail total (`MaximumStatistics["slider_tail_hit"]`, or `["small_tick_hit"]` under Classic's
+    /// `NoSliderHeadAccuracy`). 0: not recorded (a line written before this field existed), see [`ScoreRecord::max_tail_count`].
+    pub max_tail: u32,
     /// Mod codes (`HD`, `DT`...), the speed mods included.
     pub mods: Vec<String>,
     /// The settings of the mods whose settings change the map or its rating, one entry per mod in the form osu-core reads
@@ -133,10 +139,24 @@ pub fn silver_mods<S: AsRef<str>>(codes: &[S]) -> bool {
     codes.iter().any(|c| matches!(c.as_ref(), "HD" | "FL"))
 }
 
-/// The `mod_specs` of a play: the settings of Hidden, Classic, Mirror, Random and Target Practice (the mods whose settings change the map or
-/// its rating), in lazer's property names. `only_fade_approach_circles` is Hidden's setting, which osu-core's `Mods` does not hold.
-pub fn mod_specs_of(mods: &osu_core::Mods, only_fade_approach_circles: bool) -> Vec<String> {
+/// Settings needed to reproduce a play, in lazer's property names. Hidden's fade and the speed mods' pitch live outside Mods.
+// lazer: LegacyReplaySoloScoreInfo.FromScore, ModAccuracyChallenge, ModEasy, ModDoubleTime, ModHalfTime
+pub fn mod_specs_of(mods: &osu_core::Mods, only_fade_approach_circles: bool, adjust_pitch: bool) -> Vec<String> {
     let mut v = Vec::new();
+    if adjust_pitch && mods.rate != 1.0 {
+        let code = if mods.rate > 1.0 { "DT" } else { "HT" };
+        v.push(format!("{code}:AdjustPitch=true"));
+    }
+    if let Some(ac) = mods.assist.accuracy_challenge {
+        let mode = match ac.mode {
+            osu_core::AccuracyMode::MaximumAchievable => 0,
+            osu_core::AccuracyMode::Standard => 1,
+        };
+        v.push(format!("AC:MinimumAccuracy={};AccuracyJudgeMode={mode};Restart={}", ac.minimum_accuracy, ac.restart));
+    }
+    if mods.easy {
+        v.push(format!("EZ:Retries={}", mods.easy_retries));
+    }
     if mods.hidden {
         v.push(format!("HD:OnlyFadeApproachCircles={only_fade_approach_circles}"));
     }
@@ -203,6 +223,8 @@ impl ScoreRecord {
             "tick_hit": self.tick_hit, "tick_miss": self.tick_miss,
             "tail_hit": self.tail_hit, "tail_miss": self.tail_miss,
             "max_basic": self.max_basic,
+            "max_tick": self.max_tick,
+            "max_tail": self.max_tail,
             "mods": self.mods,
             "mod_specs": self.mod_specs,
             "rate": self.rate,
@@ -267,6 +289,8 @@ impl ScoreRecord {
             tail_hit: n("tail_hit")?,
             tail_miss: n("tail_miss")?,
             max_basic: n("max_basic").unwrap_or(0),
+            max_tick: n("max_tick").unwrap_or(0),
+            max_tail: n("max_tail").unwrap_or(0),
             mods: d.get("mods")?.as_array()?.iter().map(|m| m.as_str().map(str::to_string)).collect::<Option<_>>()?,
             mod_specs,
             rate: f("rate")?,
@@ -287,14 +311,56 @@ impl ScoreRecord {
         self.mods.concat()
     }
 
+    /// Whether the play's slider tails were judged `SmallTickHit`: the Classic mod with `NoSliderHeadAccuracy` on
+    /// (lazer's default for the mod) sets `ClassicSliderBehaviour`, and `SliderTailCircle.LegacyTailJudgement`'s
+    /// maximum result is `SmallTickHit` there instead of `SliderTailHit`. A record with no Classic spec (an older
+    /// line, an imported score whose settings omit the default) reads as on.
+    // lazer: OsuModClassic.ApplyToHitObject (`ClassicSliderBehaviour`), SliderTailCircle.LegacyTailJudgement
+    pub fn classic_slider_tails(&self) -> bool {
+        let Some(code) = self.mods.iter().find(|m| m.as_str() == "CL" || m.starts_with("CL:")) else {
+            return false;
+        };
+        let enabled = |settings: &[(&str, &str)]| {
+            settings.iter().find(|(k, _)| *k == "NoSliderHeadAccuracy").is_none_or(|(_, v)| *v != "false")
+        };
+        if let Some(settings) = spec_settings(&self.mod_specs, "CL") {
+            return enabled(&settings);
+        }
+        if let Some((_, inline)) = code.split_once(':') {
+            let settings: Vec<(&str, &str)> = inline.split(';').filter_map(|a| a.split_once('=')).collect();
+            return enabled(&settings);
+        }
+        true
+    }
+
     /// The basic results of a perfect play on the map.
-    // shortcut: a play saved before `max_basic` existed (or a failed one) falls back to the judged count (great + ok + meh + miss), which
+    // shortcut: a play saved before `max_basic` existed falls back to the judged count (great + ok + meh + miss), which
     // is the map's count only for a play that ran to the end; upgrade by re-reading the map's object counts when a screen needs them exact.
     pub fn max_basic_judgements(&self) -> u32 {
         if self.max_basic > 0 {
             self.max_basic
         } else {
             self.great + self.ok + self.meh + self.miss
+        }
+    }
+
+    /// The map's full tick total (`MaximumStatistics["large_tick_hit"]`). A record from before `max_tick` existed (0) falls back to the
+    /// judged ticks (hit + miss), which is the map's count only for a play that ran to the end.
+    pub fn max_tick_count(&self) -> u32 {
+        if self.max_tick > 0 {
+            self.max_tick
+        } else {
+            self.tick_hit.saturating_add(self.tick_miss)
+        }
+    }
+
+    /// The map's full slider-tail total (`MaximumStatistics["slider_tail_hit"]` or `["small_tick_hit"]`). A record from before
+    /// `max_tail` existed (0) falls back to the judged tails (hit + miss).
+    pub fn max_tail_count(&self) -> u32 {
+        if self.max_tail > 0 {
+            self.max_tail
+        } else {
+            self.tail_hit.saturating_add(self.tail_miss)
         }
     }
 
@@ -609,6 +675,8 @@ pub(crate) mod tests {
             tail_hit: 20,
             tail_miss: 1,
             max_basic: 357,
+            max_tick: 42,
+            max_tail: 21,
             mods: vec!["HD".into(), "DT".into()],
             mod_specs: Vec::new(),
             rate: 1.5,
@@ -628,7 +696,7 @@ pub(crate) mod tests {
     #[test]
     fn the_mod_settings_of_a_play_are_saved_and_old_lines_still_read() {
         let mods = osu_core::Mods::from_codes("HD+MR:Reflection=Vertical+RD:Seed=5;AngleSharpness=9.5").unwrap();
-        let specs = mod_specs_of(&mods, true);
+        let specs = mod_specs_of(&mods, true, false);
         assert_eq!(specs, ["HD:OnlyFadeApproachCircles=true", "MR:Reflection=Vertical", "RD:Seed=5;AngleSharpness=9.5"]);
         let mut rec = sample("aaaa", 5, 1, true);
         rec.mod_specs = specs;
@@ -647,9 +715,35 @@ pub(crate) mod tests {
         assert_eq!(back.mods, rec.mods);
         // Target Practice and Classic
         let more = osu_core::Mods::from_codes("TP:Seed=3;Metronome=false+CL:NoSliderHeadAccuracy=false").unwrap();
-        let specs = mod_specs_of(&more, false);
+        let specs = mod_specs_of(&more, false, false);
         assert!(specs.contains(&"TP:Seed=3;Metronome=false".to_string()));
         assert!(specs.iter().any(|s| s.starts_with("CL:NoSliderHeadAccuracy=false;")));
+    }
+
+    /// The full tick and tail maximums of a partial play survive the line; a line written before the fields existed reads 0
+    /// and falls back to the judged counts (the old behaviour).
+    #[test]
+    fn max_tick_and_tail_totals_save_and_old_lines_fall_back_to_judged_counts() {
+        let mut rec = sample("aaaa", 5, 1, true);
+        rec.tick_hit = 2;
+        rec.tick_miss = 1;
+        rec.tail_hit = 1;
+        rec.tail_miss = 0;
+        rec.max_tick = 10;
+        rec.max_tail = 4;
+        assert_eq!(ScoreRecord::from_line(&rec.to_line()), Some(rec.clone()));
+        assert_eq!((rec.max_tick_count(), rec.max_tail_count()), (10, 4));
+
+        let line = rec.to_line();
+        let text = line.split_once(' ').unwrap().1;
+        let mut d: serde_json::Value = serde_json::from_str(text).unwrap();
+        d.as_object_mut().unwrap().remove("max_tick");
+        d.as_object_mut().unwrap().remove("max_tail");
+        let old = d.to_string();
+        let old_line = format!("{:08x} {old}", crc32(old.as_bytes()));
+        let back = ScoreRecord::from_line(&old_line).unwrap();
+        assert_eq!((back.max_tick, back.max_tail), (0, 0));
+        assert_eq!((back.max_tick_count(), back.max_tail_count()), (3, 1), "old lines fall back to the judged counts");
     }
 
     fn temp_path(name: &str) -> (tempfile::TempDir, PathBuf) {

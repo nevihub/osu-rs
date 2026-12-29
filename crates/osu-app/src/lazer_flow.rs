@@ -1387,23 +1387,8 @@ pub(crate) fn results_totals(record: &ScoreRecord) -> [i64; 2] {
     [record.display_score(false) as i64, record.display_score(true) as i64]
 }
 
-/// Whether the play's slider tails were judged `SmallTickHit`: the Classic mod with `NoSliderHeadAccuracy` on
-/// (lazer's default for the mod) sets `ClassicSliderBehaviour`, and `SliderTailCircle.LegacyTailJudgement`'s
-/// maximum result is `SmallTickHit` there instead of `SliderTailHit`. A record with no Classic spec (an older
-/// line, an imported score whose settings omit the default) reads as on.
-fn classic_slider_tails(rec: &ScoreRecord) -> bool {
-    if !rec.mods.iter().any(|m| m == "CL") {
-        return false;
-    }
-    match crate::scores::spec_settings(&rec.mod_specs, "CL") {
-        Some(settings) => settings.iter().find(|(k, _)| *k == "NoSliderHeadAccuracy").is_none_or(|(_, v)| *v != "false"),
-        None => true,
-    }
-}
-
 pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &BeatmapDisplay, is_bot: bool, auto: bool, classic_score: bool) -> ResultsScore {
     let n = |v: u32| v as i32;
-    let judged = n(rec.great) + n(rec.ok) + n(rec.meh) + n(rec.miss);
     let mut mods = acronyms(&rec.mods, auto);
     let configured_mods = crate::lazer_mods::mods_of_record(rec);
     for m in &configured_mods {
@@ -1412,8 +1397,8 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
         }
     }
     let rank = adjust_rank(&mods, rank_of(&rec.rank));
-    // under Classic the tails are SmallTickHit (see `classic_slider_tails`): the "slider end" row reads them there
-    let tail_result = if classic_slider_tails(rec) { HitResult::SmallTickHit } else { HitResult::SliderTailHit };
+    // under Classic the tails are SmallTickHit (see `ScoreRecord::classic_slider_tails`): the "slider end" row reads them there
+    let tail_result = if rec.classic_slider_tails() { HitResult::SmallTickHit } else { HitResult::SliderTailHit };
     ResultsScore {
         id: rec.date_ms.max(0) as u64,
         // lazer: LocalUserState.cs LocalUserState.createGuestUser. A recording supplies its own name in played_score.
@@ -1437,13 +1422,13 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
             (HitResult::LargeBonus, n(rec.spinner.large_hit)),
         ]),
         // lazer: `MaximumStatistics`; the spinner rows show when the play has them (a line saved before they were kept has none).
-        // The basic maximum is the map's (`Summary::max_basic`, the score setup's), so a play that
-        // sought past objects does not read as a perfect combo; older records without it fall back
-        // to the judged count.
+        // The basic, tick and tail maximums are the map's (`Summary`, the score setup's), so a play that
+        // sought past objects or failed partway does not read as a perfect play; older records without them
+        // fall back to the judged counts.
         maximum_statistics: stats(&[
-            (HitResult::Great, if rec.max_basic > 0 { n(rec.max_basic) } else { judged }),
-            (HitResult::LargeTickHit, n(rec.tick_hit) + n(rec.tick_miss)),
-            (tail_result, n(rec.tail_hit) + n(rec.tail_miss)),
+            (HitResult::Great, n(rec.max_basic_judgements())),
+            (HitResult::LargeTickHit, n(rec.max_tick_count())),
+            (tail_result, n(rec.max_tail_count())),
             (HitResult::SmallBonus, n(rec.spinner.small_max)),
             (HitResult::LargeBonus, n(rec.spinner.large_max)),
         ]),
@@ -1573,6 +1558,8 @@ mod tests {
             tail_hit: 0,
             tail_miss: 0,
             max_basic: 0,
+            max_tick: 0,
+            max_tail: 0,
             mods: mods.iter().map(|s| s.to_string()).collect(),
             mod_specs: specs.iter().map(|s| s.to_string()).collect(),
             rate: 1.0,
@@ -1632,6 +1619,8 @@ mod tests {
             tail_hit: 20,
             tail_miss: 1,
             max_basic: 0,
+            max_tick: 0,
+            max_tail: 0,
             mods: vec!["HD".into()],
             mod_specs: Vec::new(),
             rate: 1.0,
@@ -1671,8 +1660,12 @@ mod tests {
         rec.miss = 0;
         rec.max_combo = 10;
         rec.max_basic = 88;
+        rec.max_tick = 65;
+        rec.max_tail = 37;
         let s = results_score(&rec, Vec::new(), &BeatmapDisplay::default(), false, false);
         assert_eq!(s.maximum_statistic(HitResult::Great), 88);
+        assert_eq!(s.maximum_statistic(HitResult::LargeTickHit), 65);
+        assert_eq!(s.maximum_statistic(HitResult::SliderTailHit), 37);
         assert!(s.maximum_achievable_combo() > s.max_combo, "a partial play is not a perfect combo");
     }
 

@@ -78,6 +78,8 @@ fn record(md5: &str, score: u64, date_ms: i64, great: u32) -> ScoreRecord {
         tail_hit: 0,
         tail_miss: 0,
         max_basic: 0,
+        max_tick: 0,
+        max_tail: 0,
         mods: vec!["HD".into()],
         mod_specs: Vec::new(),
         rate: 1.0,

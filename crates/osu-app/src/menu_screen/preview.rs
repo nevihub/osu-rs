@@ -98,6 +98,69 @@ struct Done {
 /// What a preview plays: the set and its audio file (difficulties of one set can use different songs).
 pub(super) type PreviewKey = (usize, String);
 
+/// What a track is decoded from besides its map: its audio file, preview point and stored length.
+/// A library refresh that changes one of these makes an already decoded track stale.
+#[derive(Clone, Debug)]
+struct PlaybackSpec {
+    audio_file: String,
+    preview_time_ms: Option<i64>,
+    length_bits: u64,
+}
+
+impl PlaybackSpec {
+    fn audio_differs(&self, other: &Self) -> bool {
+        self.audio_file != other.audio_file
+    }
+
+    fn preview_differs(&self, other: &Self) -> bool {
+        match (self.preview_time_ms, other.preview_time_ms) {
+            (Some(a), Some(b)) => a != b,
+            _ => self.preview_time_ms != other.preview_time_ms || self.length_bits != other.length_bits,
+        }
+    }
+}
+
+fn specs_differ(old: &Option<PlaybackSpec>, new: &Option<PlaybackSpec>) -> bool {
+    match (old, new) {
+        (Some(old), Some(new)) => old.audio_differs(new) || old.preview_differs(new),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+fn spec_in(lib: &Library, d: DifficultyRef) -> Option<PlaybackSpec> {
+    let (_, diff) = lib.difficulty(d)?;
+    Some(PlaybackSpec {
+        audio_file: diff.audio_file.to_string(),
+        preview_time_ms: diff.preview_time_ms.filter(|t| *t >= 0),
+        length_bits: diff.length_ms.to_bits(),
+    })
+}
+
+fn key_in(lib: &Library, d: DifficultyRef) -> PreviewKey {
+    (d.set.0, lib.difficulty(d).map(|(_, diff)| diff.audio_file.to_string()).unwrap_or_default())
+}
+
+/// The old difficulty of a playing key when the key is all that survived: the first difficulty of that
+/// set with the same audio file (preferring one with a hash to restore it by).
+fn difficulty_for_key(lib: &Library, key: &PreviewKey) -> Option<DifficultyRef> {
+    let set = lib.sets().get(key.0)?;
+    let by_audio = |require_md5: bool| {
+        set.difficulties
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.audio_file.as_str() == key.1.as_str() && (!require_md5 || d.md5.is_some()))
+            .map(|(index, _)| DifficultyRef { set: osu_library::SetId(key.0), index })
+    };
+    by_audio(true).or_else(|| by_audio(false)).or_else(|| {
+        set.difficulties
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.md5.is_some())
+            .map(|(index, _)| DifficultyRef { set: osu_library::SetId(key.0), index })
+    })
+}
+
 /// A new preview is needed when the set changed or the selection's (set, audio file) is not what plays.
 pub(super) fn preview_needs_restart(playing: Option<&PreviewKey>, want: &PreviewKey, set_changed: bool) -> bool {
     set_changed || playing != Some(want)
@@ -113,6 +176,8 @@ pub(super) fn preview_rest(lazer: bool, stable_delay: Duration) -> Duration {
 struct Asked {
     id: u64,
     key: PreviewKey,
+    d: DifficultyRef,
+    start: TrackStart,
     changed_at: Instant,
     rest_ms: f64,
 }
@@ -130,6 +195,11 @@ pub(super) struct Preview {
     /// How long the selection must rest before `want` starts (the stable menu's `delay`, nothing for lazer's song select)
     want_rest: Duration,
     pub(super) playing: Option<PreviewKey>,
+    /// The difficulty the installed track belongs to in `lib`, what it was decoded from, and where it started.
+    /// Kept so a library refresh can preserve an unchanged track and invalidate only a stale one.
+    playing_at: Option<DifficultyRef>,
+    playing_spec: Option<PlaybackSpec>,
+    playing_start: Option<TrackStart>,
     pub(super) requested: Option<DifficultyRef>,
     paused: bool,
     jobs: Option<Sender<Job>>,
@@ -248,6 +318,9 @@ impl Preview {
             want: None,
             want_rest: Duration::ZERO,
             playing: None,
+            playing_at: None,
+            playing_spec: None,
+            playing_start: None,
             requested: None,
             paused: false,
             jobs: Some(jtx),
@@ -290,6 +363,9 @@ impl Preview {
         self.segment_ms = 0.0;
         self.want = None;
         self.playing = None;
+        self.playing_at = None;
+        self.playing_spec = None;
+        self.playing_start = None;
         self.requested = None;
         self.paused = false;
         self.asked = None;
@@ -297,19 +373,111 @@ impl Preview {
         self.latest.store(self.next_id, Ordering::Release);
     }
 
+    /// Drops the installed track without touching the selection, a pending decode or its debounce.
+    fn stop_playing(&mut self) {
+        if let Some(e) = &self.engine {
+            e.pause();
+            let _ = e.unload_music();
+        }
+        self.segment_ms = 0.0;
+        self.segment_done = true;
+        self.from_ms = 0.0;
+        self.loop_ms = 0.0;
+        self.fade_in = None;
+        self.playing = None;
+        self.playing_at = None;
+        self.playing_spec = None;
+        self.playing_start = None;
+    }
+
     /// Keep queued and playing indices paired with the same map across a library refresh.
     pub(super) fn replace_library(&mut self, lib: Arc<Library>) {
         let old = std::mem::replace(&mut self.lib, lib);
-        let Some(d) = self.requested else { return };
+        let old_requested = self.requested;
+        let old_want = self.want.take();
+        let old_asked = self.asked.take();
+        let old_playing = self.playing.clone();
+        let old_playing_at = self.playing_at;
+        let old_playing_start = self.playing_start;
+        let Some(d) = old_requested else {
+            if old_playing.is_some() || old_asked.is_some() || old_want.is_some() {
+                self.clear_track();
+            }
+            return;
+        };
         let Some(now) = self.lib.restore_difficulty(&old, d) else {
             self.clear_track();
             return;
         };
         self.requested = Some(now);
-        if let Some((id, _)) = &mut self.want { *id = now }
-        if let Some(a) = &mut self.asked { a.key.0 = now.set.0 }
-        if let Some((set, _)) = &mut self.playing
-            && *set == d.set.0 { *set = now.set.0 }
+        if let Some((wd, at)) = old_want
+            && let Some(now_want) = self.lib.restore_difficulty(&old, wd)
+        {
+            self.want = Some((now_want, at));
+        }
+        if let Some(Asked { id, key, d: asked_d, start, changed_at, rest_ms }) = old_asked {
+            if let Some(now_asked) = self.lib.restore_difficulty(&old, asked_d) {
+                let old_spec = spec_in(&old, asked_d);
+                let new_spec = spec_in(&self.lib, now_asked);
+                let new_key = key_in(&self.lib, now_asked);
+                if specs_differ(&old_spec, &new_spec) || key.1 != new_key.1 {
+                    // The old job decodes from the old library's index/preview point: cancel it and ask the new
+                    // one without adding a debounce the selection has already waited through.
+                    self.next_id += 1;
+                    self.latest.store(self.next_id, Ordering::Release);
+                    self.dispatch(now_asked, start, changed_at, rest_ms);
+                } else {
+                    self.asked = Some(Asked { id, key: new_key, d: now_asked, start, changed_at, rest_ms });
+                }
+            } else {
+                // The pending decode's map is gone: its result is stale.
+                self.next_id += 1;
+                self.latest.store(self.next_id, Ordering::Release);
+            }
+        }
+        let mut stale_playing = false;
+        let was_requested;
+        if let Some(old_key) = old_playing {
+            let old_d = old_playing_at
+                .filter(|pd| pd.set.0 == old_key.0 && old.difficulty(*pd).is_some())
+                .or_else(|| difficulty_for_key(&old, &old_key));
+            was_requested = old_d == Some(d) || old_key == key_in(&old, d);
+            match old_d.and_then(|od| self.lib.restore_difficulty(&old, od).map(|nd| (od, nd))) {
+                Some((od, nd)) => {
+                    let old_spec = spec_in(&old, od);
+                    let new_spec = spec_in(&self.lib, nd);
+                    let new_key = key_in(&self.lib, nd);
+                    let audio_changed = old_key.1 != new_key.1
+                        || matches!((&old_spec, &new_spec), (Some(a), Some(b)) if a.audio_differs(b));
+                    let preview_dependent = !matches!(old_playing_start, Some(TrackStart::Zero));
+                    let preview_changed = match (&old_spec, &new_spec) {
+                        (Some(a), Some(b)) => a.preview_differs(b),
+                        (None, None) => false,
+                        _ => true,
+                    };
+                    if audio_changed || (preview_dependent && preview_changed) {
+                        stale_playing = true;
+                    } else {
+                        self.playing = Some(new_key);
+                        self.playing_at = Some(nd);
+                        self.playing_spec = new_spec;
+                        self.playing_start = old_playing_start;
+                    }
+                }
+                None => stale_playing = true,
+            }
+        } else {
+            was_requested = false;
+        }
+        if stale_playing {
+            self.stop_playing();
+            if was_requested && self.want.is_none() && self.asked.is_none() && self.engine.is_some() {
+                let start = old_playing_start.unwrap_or(TrackStart::Preview(0.0));
+                self.next_id += 1;
+                self.latest.store(self.next_id, Ordering::Release);
+                self.dispatch(now, start, Instant::now(), 0.0);
+            }
+        }
     }
 
     /// The menu is back: the run's engine is used for the preview again, in the state of a fresh one.
@@ -334,7 +502,12 @@ impl Preview {
         self.latest.store(self.next_id, Ordering::Release);
         self.asked = None;
         self.want = None;
-        self.playing = Some(self.key_of(d));
+        let key = key_in(&self.lib, d);
+        let spec = spec_in(&self.lib, d);
+        self.playing = Some(key);
+        self.playing_at = Some(d);
+        self.playing_spec = spec;
+        self.playing_start = Some(TrackStart::Zero);
         self.requested = Some(d);
         self.from_ms = 0.0;
         self.segment_ms = progress.duration_ms;
@@ -407,7 +580,7 @@ impl Preview {
     }
 
     pub(super) fn key_of(&self, d: DifficultyRef) -> PreviewKey {
-        (d.set.0, self.lib.difficulty(d).map(|(_, diff)| diff.audio_file.to_string()).unwrap_or_default())
+        key_in(&self.lib, d)
     }
 
     pub(super) fn selected(&mut self, d: DifficultyRef, set_changed: bool) {
@@ -422,6 +595,8 @@ impl Preview {
 
     pub(super) fn selected_with(&mut self, d: DifficultyRef, set_changed: bool, rest: Duration) {
         let key = self.key_of(d);
+        // lazer: WorkingBeatmap.TransferTo keeps the track across difficulties sharing the audio file.
+        // A changed preview point invalidates a library replacement, not an ordinary selection.
         if self.engine.is_some() && preview_needs_restart(self.playing.as_ref(), &key, set_changed) {
             // A new selection also cancels the previous track's start point, delay and fade.
             self.plan_next(TrackStart::Preview(0.0), None, None);
@@ -486,6 +661,16 @@ impl Preview {
         }
     }
 
+    /// Sends the decode job with the current id and records it as asked.
+    fn dispatch(&mut self, d: DifficultyRef, start: TrackStart, changed_at: Instant, rest_ms: f64) {
+        let id = self.next_id;
+        let key = key_in(&self.lib, d);
+        self.asked = Some(Asked { id, key, d, start, changed_at, rest_ms });
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: FULL_TRACK_MS, start });
+        }
+    }
+
     pub(super) fn start_wanted(&mut self) {
         let Some((d, at)) = self.want else { return };
         if at.elapsed() < self.want_rest || self.engine.is_none() || self.not_before.is_some_and(|t| Instant::now() < t) {
@@ -494,17 +679,14 @@ impl Preview {
         self.not_before = None;
         self.want = None;
         // `selected` already made a new id the latest; the job carries it.
-        let id = self.next_id;
-        let key = self.key_of(d);
-        self.asked = Some(Asked { id, key, changed_at: at, rest_ms: at.elapsed().as_secs_f64() * 1000.0 });
-        if let Some(tx) = &self.jobs {
-            let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: FULL_TRACK_MS, start: std::mem::replace(&mut self.start, TrackStart::Preview(0.0)) });
-        }
+        let start = std::mem::replace(&mut self.start, TrackStart::Preview(0.0));
+        let rest_ms = at.elapsed().as_secs_f64() * 1000.0;
+        self.dispatch(d, start, at, rest_ms);
     }
 
     pub(super) fn install_finished(&mut self) {
         while let Ok(done) = self.done.try_recv() {
-            let Some(Asked { key, changed_at, rest_ms, .. }) = self.asked.take_if(|a| a.id == done.id) else { continue };
+            let Some(Asked { key, d, start, changed_at, rest_ms, .. }) = self.asked.take_if(|a| a.id == done.id) else { continue };
             let Some(engine) = self.engine.clone() else { continue };
             let installed = Instant::now();
             let music = match done.music {
@@ -524,7 +706,11 @@ impl Preview {
             self.ended = false;
             self.apply_volumes();
             if !self.paused { engine.play() }
+            let spec = spec_in(&self.lib, d);
             self.playing = Some(key);
+            self.playing_at = Some(d);
+            self.playing_spec = spec;
+            self.playing_start = Some(start);
             self.segment_ms = len_ms;
             self.segment_done = complete;
             self.from_ms = from_ms;
@@ -547,5 +733,305 @@ impl Drop for Preview {
     fn drop(&mut self) {
         // Closing the job channel ends the worker.
         self.jobs.take();
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use osu_audio::AudioEngine;
+    use osu_library::{DifficultyRef, Library};
+    use std::rc::Rc;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const MD5_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const MD5_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// A library whose sets are `(title, md5, audio_file, length_ms, preview_time_ms)` in order.
+    fn preview_lib(sets: &[(&str, &str, &str, f64, Option<i64>)]) -> (tempfile::TempDir, Arc<Library>) {
+        let dir = tempfile::tempdir().unwrap();
+        let sets: Vec<_> = sets
+            .iter()
+            .enumerate()
+            .map(|(i, (title, md5, audio, length, preview))| {
+                let mut diff = serde_json::json!({
+                    "difficulty_name": "Normal",
+                    "md5": md5,
+                    "osu_sha256": format!("{:064x}", i + 1),
+                    "audio_file": audio,
+                    "background_file": "",
+                    "length_ms": length,
+                    "bpm": 120.0,
+                });
+                if let Some(preview) = preview {
+                    diff["preview_time_ms"] = serde_json::json!(preview);
+                }
+                serde_json::json!({
+                    "title": title,
+                    "artist": "Tester",
+                    "creator": "Tester",
+                    "files": {},
+                    "difficulties": [diff],
+                })
+            })
+            .collect();
+        let index = serde_json::json!({ "schema": 1, "files_root": dir.path(), "sets": sets });
+        let path = dir.path().join("index.json");
+        std::fs::write(&path, index.to_string()).unwrap();
+        let lib = Arc::new(Library::open_with_cache(Some(&path), dir.path(), None).unwrap());
+        (dir, lib)
+    }
+
+    fn preview_args(delay: Duration) -> crate::args::Args {
+        let mut args = crate::args::parse(std::iter::empty()).unwrap();
+        args.preview_delay = Some(delay);
+        args
+    }
+
+    fn wait_for_playing(preview: &mut Preview, expected: &PreviewKey) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            preview.start_wanted();
+            preview.install_finished();
+            if preview.playing.as_ref() == Some(expected) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "preview did not install {expected:?}; playing is {:?}", preview.playing);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn selecting_shared_audio_keeps_the_track_when_preview_metadata_differs() {
+        for point in [Some(1000), None] {
+            let (_dir, lib) = preview_lib(&[("A", MD5_A, "same.mp3", 20_000.0, point)]);
+            let (engine, _device) = AudioEngine::new_fake(Default::default(), Default::default());
+            let mut preview = Preview::new(lib, &preview_args(Duration::ZERO), Some(Rc::new(engine)));
+            let selected = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+            preview.playing = Some(preview.key_of(selected));
+            preview.playing_spec = Some(PlaybackSpec {
+                audio_file: "same.mp3".into(),
+                preview_time_ms: point.map(|_| 5000),
+                length_bits: 30_000.0_f64.to_bits(),
+            });
+            preview.selected_lazer(selected, false);
+            assert!(preview.want.is_none(), "the playing track must not restart");
+        }
+    }
+
+    #[test]
+    fn replace_library_remaps_playing_when_its_set_differs_from_requested() {
+        let (_old_dir, old) = preview_lib(&[
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+        ]);
+        let (_new_dir, new) = preview_lib(&[
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+        ]);
+        let (engine, _device) = AudioEngine::new_fake(Default::default(), Default::default());
+        let engine = Rc::new(engine);
+        let mut preview = Preview::new(Arc::clone(&old), &preview_args(Duration::ZERO), Some(Rc::clone(&engine)));
+        let (a_old, b_old) = (DifficultyRef { set: osu_library::SetId(0), index: 0 }, DifficultyRef { set: osu_library::SetId(1), index: 0 });
+        preview.selected(a_old, true);
+        let a_old_key = preview.key_of(a_old);
+        wait_for_playing(&mut preview, &a_old_key);
+        assert!(engine.is_playing());
+        let segment_before = preview.segment_ms;
+
+        // The playing track (A) is not the requested one (B) when the library is refreshed and reorders its sets.
+        preview.selected(b_old, true);
+        assert_eq!(preview.requested, Some(b_old));
+        assert_eq!(preview.playing, Some(a_old_key));
+        preview.replace_library(Arc::clone(&new));
+        let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+        let b_new = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+        assert_eq!(preview.requested, Some(b_new));
+        let a_new_key = preview.key_of(a_new);
+        assert_eq!(a_new_key, (1, "a.mp3".to_string()));
+        assert_eq!(preview.playing, Some(a_new_key), "the playing set follows its own map, not the request");
+        assert_eq!(preview.segment_ms, segment_before, "unchanged playback is not restarted");
+        assert!(engine.is_playing(), "unchanged playback keeps playing");
+        assert!(preview.still_playing());
+
+        let b_new_key = preview.key_of(b_new);
+        wait_for_playing(&mut preview, &b_new_key);
+        assert_eq!(preview.playing, Some((0, "b.mp3".to_string())));
+    }
+
+    #[test]
+    fn replace_library_restarts_stale_playing_when_the_audio_file_changes() {
+        let (_old_dir, old) = preview_lib(&[
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+        ]);
+        let (_new_dir, new) = preview_lib(&[
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+            ("A", MD5_A, "c.mp3", 20_000.0, Some(1_000)),
+        ]);
+        let (engine, _device) = AudioEngine::new_fake(Default::default(), Default::default());
+        let engine = Rc::new(engine);
+        let mut preview = Preview::new(Arc::clone(&old), &preview_args(Duration::ZERO), Some(Rc::clone(&engine)));
+        let a_old = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+        preview.selected(a_old, true);
+        let a_old_key = preview.key_of(a_old);
+        wait_for_playing(&mut preview, &a_old_key);
+        assert!(engine.is_playing());
+
+        preview.replace_library(Arc::clone(&new));
+        let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+        assert_eq!(preview.requested, Some(a_new));
+        assert_eq!(preview.playing, None, "old audio must not keep playing");
+        assert!(!engine.is_playing());
+        assert!(!preview.still_playing());
+
+        let a_new_key = preview.key_of(a_new);
+        assert_eq!(a_new_key, (1, "c.mp3".to_string()));
+        wait_for_playing(&mut preview, &a_new_key);
+        assert_eq!(preview.playing, Some((1, "c.mp3".to_string())));
+        assert!(engine.is_playing());
+    }
+
+    #[test]
+    fn replace_library_restarts_stale_playing_when_the_preview_time_changes() {
+        let (_old_dir, old) = preview_lib(&[
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+        ]);
+        let (_new_dir, new) = preview_lib(&[
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(5_000)),
+        ]);
+        let (engine, _device) = AudioEngine::new_fake(Default::default(), Default::default());
+        let engine = Rc::new(engine);
+        let mut preview = Preview::new(Arc::clone(&old), &preview_args(Duration::ZERO), Some(Rc::clone(&engine)));
+        let a_old = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+        preview.selected(a_old, true);
+        let a_old_key = preview.key_of(a_old);
+        wait_for_playing(&mut preview, &a_old_key);
+        assert!((preview.from_ms - 1_000.0).abs() < 1.0);
+        assert!(engine.is_playing());
+
+        preview.replace_library(Arc::clone(&new));
+        let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+        assert_eq!(preview.requested, Some(a_new));
+        assert_eq!(preview.playing, None, "the old preview point must not keep playing");
+        assert!(!engine.is_playing());
+        assert!(!preview.still_playing());
+
+        let a_new_key = preview.key_of(a_new);
+        assert_eq!(a_new_key, (1, "a.mp3".to_string()));
+        wait_for_playing(&mut preview, &a_new_key);
+        assert_eq!(preview.playing, Some(a_new_key));
+        assert!((preview.from_ms - 5_000.0).abs() < 1.0, "restarted at the new preview point, got {}", preview.from_ms);
+        assert!(engine.is_playing());
+    }
+
+    #[test]
+    fn replace_library_cancels_a_stale_pending_decode_without_adding_debounce() {
+        let (_old_dir, old) = preview_lib(&[
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+        ]);
+        let (_new_dir, new) = preview_lib(&[
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(5_000)),
+        ]);
+        let mut preview = Preview::new(Arc::clone(&old), &preview_args(Duration::from_millis(150)), None);
+        let a_old = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+        let at = Instant::now() - Duration::from_millis(25);
+        preview.requested = Some(a_old);
+        preview.next_id = 7;
+        preview.latest.store(7, Ordering::Release);
+        preview.asked = Some(Asked {
+            id: 7,
+            key: (0, "a.mp3".to_string()),
+            d: a_old,
+            start: TrackStart::Preview(0.0),
+            changed_at: at,
+            rest_ms: 42.0,
+        });
+
+        preview.replace_library(Arc::clone(&new));
+        let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+        let asked = preview.asked.as_ref().expect("a fresh decode is asked for");
+        assert_eq!(asked.id, 8, "the old job id is cancelled");
+        assert_eq!(preview.latest.load(Ordering::Acquire), 8);
+        assert_eq!(asked.key, (1, "a.mp3".to_string()));
+        assert_eq!(asked.d, a_new);
+        assert_eq!(asked.start, TrackStart::Preview(0.0));
+        assert_eq!(asked.changed_at, at, "the rest time is not restarted");
+        assert_eq!(asked.rest_ms, 42.0);
+        assert_eq!(preview.requested, Some(a_new));
+    }
+
+    #[test]
+    fn replace_library_keeps_an_unchanged_pending_decode() {
+        let (_old_dir, old) = preview_lib(&[
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+        ]);
+        let (_new_dir, new) = preview_lib(&[
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+        ]);
+        let mut preview = Preview::new(Arc::clone(&old), &preview_args(Duration::from_millis(150)), None);
+        let a_old = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+        let at = Instant::now() - Duration::from_millis(25);
+        preview.requested = Some(a_old);
+        preview.next_id = 7;
+        preview.latest.store(7, Ordering::Release);
+        preview.asked = Some(Asked {
+            id: 7,
+            key: (0, "a.mp3".to_string()),
+            d: a_old,
+            start: TrackStart::Preview(-2_600.0),
+            changed_at: at,
+            rest_ms: 42.0,
+        });
+
+        preview.replace_library(Arc::clone(&new));
+        let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+        let asked = preview.asked.as_ref().expect("the pending decode is kept");
+        assert_eq!(asked.id, 7);
+        assert_eq!(preview.latest.load(Ordering::Acquire), 7, "the unchanged job is not cancelled");
+        assert_eq!(asked.key, (1, "a.mp3".to_string()));
+        assert_eq!(asked.d, a_new);
+        assert_eq!(asked.start, TrackStart::Preview(-2_600.0));
+        assert_eq!(asked.changed_at, at);
+        assert_eq!(asked.rest_ms, 42.0);
+        assert_eq!(preview.requested, Some(a_new));
+    }
+
+    #[test]
+    fn replace_library_remaps_pending_want_without_restarting_its_debounce() {
+        let (_old_dir, old) = preview_lib(&[
+            ("A", MD5_A, "a.mp3", 20_000.0, Some(1_000)),
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+        ]);
+        let (_new_dir, new) = preview_lib(&[
+            ("B", MD5_B, "b.mp3", 30_000.0, Some(2_000)),
+            ("A", MD5_A, "c.mp3", 20_000.0, Some(5_000)),
+        ]);
+        let mut preview = Preview::new(Arc::clone(&old), &preview_args(Duration::from_millis(150)), None);
+        let a_old = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+        let at = Instant::now() - Duration::from_millis(25);
+        preview.requested = Some(a_old);
+        preview.want = Some((a_old, at));
+        preview.want_rest = Duration::from_millis(150);
+        preview.next_id = 7;
+        preview.latest.store(7, Ordering::Release);
+
+        preview.replace_library(Arc::clone(&new));
+        let a_new = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+        assert_eq!(preview.requested, Some(a_new));
+        let (wd, wat) = preview.want.expect("the pending selection is kept");
+        assert_eq!(wd, a_new);
+        assert_eq!(wat, at, "the debounce start time is preserved");
+        assert_eq!(preview.want_rest, Duration::from_millis(150));
+        assert!(preview.asked.is_none());
+        assert_eq!(preview.latest.load(Ordering::Acquire), 7);
     }
 }

@@ -54,6 +54,11 @@ pub struct Feeder {
     /// Gameplay buttons that were held when pausing.
     /// lazer: PassThroughInputManager.syncReleasedInputs
     held_before_pause: [bool; 4],
+    /// Hit actions whose confirming resume press is blocked from the judge while any binding of that action is
+    /// held (`[left, right]`). With `SimultaneousBindingMode.Unique` a second binding of the same action is not a
+    /// new press until every binding is released.
+    /// lazer: OsuResumeOverlay.OsuResumeOverlayInputBlocker / OsuInputManager (`SimultaneousBindingMode.Unique`)
+    blocked_actions: [bool; 2],
     /// Where the two mouse buttons really are, also while they are switched off for hitting.
     mouse_hw: [bool; 2],
 }
@@ -70,6 +75,7 @@ impl Feeder {
             fed_to: f64::NEG_INFINITY,
             masked: [false; 4],
             held_before_pause: [false; 4],
+            blocked_actions: [false; 2],
             mouse_hw: [false; 2],
         }
     }
@@ -79,6 +85,7 @@ impl Feeder {
     pub fn hold_through(&mut self, input: &InputFrame) {
         self.masked = [input.z, input.x, input.mouse_left, input.mouse_right];
         self.held_before_pause = [false; 4];
+        self.blocked_actions = [false; 2];
     }
 
     /// Records which gameplay buttons are held when pausing so they stay held across resume if still held then.
@@ -106,6 +113,20 @@ impl Feeder {
         synced
     }
 
+    /// `OsuResumeOverlayInputBlocker.BlockNextPress` for the button that confirmed the resume: its hit action is
+    /// blocked from the judge until every binding of that action is released (Unique bindings). An action already
+    /// held before the pause is the same held press, not a new one, and is not blocked.
+    pub fn block_resume_action(&mut self, button: Button) {
+        let (action, bindings) = match button {
+            Button::Z | Button::MouseLeft => (0, [0, 2]),
+            Button::X | Button::MouseRight => (1, [1, 3]),
+        };
+        if bindings.iter().any(|&i| self.held_before_pause[i]) {
+            return;
+        }
+        self.blocked_actions[action] = true;
+    }
+
     /// A hit key was rebound: the button held on the old key never gets its release, so both hit buttons (Z and X) start released, in
     /// `input`, in what a restart or a pause was holding through, and (with `judge`, when the play is running) in the judge. Returns
     /// whether either was down.
@@ -117,6 +138,12 @@ impl Feeder {
         self.masked[1] = false;
         self.held_before_pause[0] = false;
         self.held_before_pause[1] = false;
+        if !input.mouse_left {
+            self.blocked_actions[0] = false;
+        }
+        if !input.mouse_right {
+            self.blocked_actions[1] = false;
+        }
         if was
             && let Some(j) = judge
             && self.fed_to.is_finite()
@@ -127,9 +154,10 @@ impl Feeder {
         was
     }
 
-    /// Clears `held_before_pause` (e.g. when focus is lost and held keys are forgotten).
+    /// Clears `held_before_pause` and blocked confirmations (e.g. when focus is lost and held keys are forgotten).
     pub fn clear_held_before_pause(&mut self) {
         self.held_before_pause = [false; 4];
+        self.blocked_actions = [false; 2];
     }
 
     /// Where the mouse buttons really are (left, right), whether or not they hit.
@@ -141,6 +169,12 @@ impl Feeder {
     /// that is up again is no longer held through.
     fn judged(&mut self, input: &InputFrame) -> InputFrame {
         let down = [input.z, input.x, input.mouse_left, input.mouse_right];
+        let actions_held = [down[0] || down[2], down[1] || down[3]];
+        for (blocked, &held) in self.blocked_actions.iter_mut().zip(&actions_held) {
+            if *blocked && !held {
+                *blocked = false;
+            }
+        }
         for (m, d) in self.masked.iter_mut().zip(down) {
             *m &= d;
         }
@@ -149,6 +183,14 @@ impl Feeder {
         v.x &= !self.masked[1];
         v.mouse_left &= !self.masked[2];
         v.mouse_right &= !self.masked[3];
+        if self.blocked_actions[0] {
+            v.z = false;
+            v.mouse_left = false;
+        }
+        if self.blocked_actions[1] {
+            v.x = false;
+            v.mouse_right = false;
+        }
         v
     }
 
@@ -159,6 +201,7 @@ impl Feeder {
         self.masked = [false; 4];
         self.fed_to = f64::NEG_INFINITY;
         self.held_before_pause = [false; 4];
+        self.blocked_actions = [false; 2];
     }
 
     /// The latest map time given to the judge.

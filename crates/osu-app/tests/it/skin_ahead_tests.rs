@@ -375,13 +375,24 @@ fn the_background_is_ready_before_the_play_and_goes_with_it() {
     // (the loader's blur, without a loader)
     let (background, r) = (play.pf.background.as_mut().expect("no second decode"), play.renderer.as_mut().unwrap());
     background.begin(r, 15.0, 0.0, false);
-    let (mut last, started) = (held(r), Instant::now());
-    while started.elapsed() < Duration::from_millis(1200) {
+    let mut last = held(r);
+    let mut draw = |play: &mut App| {
         play.frame();
         let now = osu_render::gpu_memory();
-        assert!(now.pictures == last.pictures && now.frame_buffers <= last.frame_buffers, "{:?}: a frame made {now:?} from {last:?}", started.elapsed());
+        assert!(now.pictures == last.pictures && now.frame_buffers <= last.frame_buffers, "a frame made {now:?} from {last:?}");
         last = now;
+    };
+    // The fade starts on the first draw. Sample it at the deadline even on a slow software adapter.
+    draw(&mut play);
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1200) {
+        draw(&mut play);
     }
+    draw(&mut play);
+    assert_eq!(play.pf.background.as_ref().unwrap().reserved, None, "the fade must end its reservation");
+    // Buffered textures retire by frame count (one per step), independently of the fade clock.
+    // Use the same 16 frames as the baseline above, checking every frame for new allocations.
+    for _ in 0..16 { draw(&mut play); }
     assert_eq!(last.frame_buffers, none.frame_buffers, "the fade is over");
     // a window resized in the fade: what was made ahead for its old size goes
     let begin = |play: &mut App| play.pf.background.as_mut().unwrap().begin(play.renderer.as_mut().unwrap(), 15.0, 0.0, false);

@@ -33,7 +33,8 @@
 //! data still lists and fails only when it is watched in full. A lazer-written file (version >= `FIRST_LAZER_VERSION`) is the exception: its
 //! mods with settings and its rank live in the compressed `LegacyReplaySoloScoreInfo` after the frames, and a listed
 //! score here takes those too (its `mods`, `mod_specs`, `rate` and `rank`), so those files - not expected in `Data\r` - take the full decode
-//! for listing. The tick counts are not in an `.osr` either (kept 0, as in the dropped-replay import in `dropped.rs`).
+//! for listing. A lazer-written file's tick, tail and maximum counts are in its `LegacyReplaySoloScoreInfo` (read by
+//! `dropped::record_of_replay`); a stable-written `.osr` carries none, so those stay 0.
 //!
 //! A stable-written replay's listed score is lazers converted standardised score, not stable's score v1: lazer marks such a file
 //! `IsLegacyScore` (version < `FIRST_LAZER_VERSION`, `LegacyScoreDecoder.cs:57`) and converts it on import

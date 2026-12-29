@@ -26,7 +26,6 @@ osu-app app::resume_tests::drain_keeps_a_pens_sub_pixel_position_for_the_tap_beh
 osu-app app::resume_tests::drain_key_press_in_the_same_round_as_motion_judges_at_the_moved_cursor
 osu-app app::resume_tests::escape_during_the_countdown_begins_a_hold_when_holding_to_pause_is_on
 osu-app app::resume_tests::finding_2_alt_tab_drops_queued_mouse_down_over_retry
-osu-app app::resume_tests::finding_3_confirming_click_then_immediate_escape_swallows_delayed_winit_down
 osu-app app::resume_tests::focus_loss_on_the_results_screen_does_not_pause
 osu-app app::resume_tests::focus_loss_releases_holds_ctrl_and_the_replay_fast_forward
 osu-app app::resume_tests::frame_deadlines_correct_jitter_without_bursting_after_stalls

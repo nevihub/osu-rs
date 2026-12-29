@@ -14,8 +14,8 @@
 //! With `BeatmapHitsounds` off step 1 is skipped for every hit sound, so a sample with a custom bank suffix
 //! (`soft-hitnormal2`) looks for `soft-hitnormal` and the bank-less name in the skin instead.
 //!
-//! How loud: the sample's own volume, at least 5 % (`DrawableHitObject.MINIMUM_SAMPLE_VOLUME`, applied by
-//! `SkinnableSound`), times lazer's hitsound volume setting.
+//! How loud: the sample's own volume, at least 5 % (`DrawableHitObject.MINIMUM_SAMPLE_VOLUME`) and at most 100 %
+//! (lazer sets `AudioAdjustments.Volume`, whose `MaxValue` is 1), applied by `SkinnableSound`, times lazer's hitsound volume setting.
 //!
 //! From which side: `DrawableHitObject.CalculateSamplePlaybackBalance` of the object's horizontal position.
 
@@ -327,8 +327,10 @@ impl Resources {
 pub struct SkinLayers {
     pub beatmap: Option<Skin>,
     pub user: Option<Skin>,
+    /// lazer's classic skin behind a folder skin, or behind the map's own skin for a built-in user skin when the map provides
+    /// legacy resources (`BeatmapSkinProvidingContainer`); `None` when `BeatmapHitsounds` blocks that second layer.
     pub fallback: Option<Skin>,
-    /// The selected skin when it is a built-in one (then `user` and `fallback` are empty).
+    /// The selected skin when it is a built-in one (then `user` is empty).
     pub builtin: Option<Builtin>,
     /// lazer's sample resources; with none, the built-in and Triangles steps find nothing.
     pub resources: Option<Resources>,
@@ -378,13 +380,14 @@ impl SkinLayers {
 impl Layers for SkinLayers {
     fn hit(&self, s: &HitSample) -> Result<Resolved, String> {
         for (layer, skin) in self.layers() {
+            // lazer: `LegacySkinTransformer.GetSample` runs before the wrapped skin's own `GetSample`: a layered sound in a skin
+            // without layered hit sounds is silence, even for a map sample that `LegacyBeatmapSkin.GetSample` would skip below.
+            if s.layered && skin.config().layered_hit_sounds() == Some(false) {
+                return Ok(Resolved { outcome: Outcome::Silent(layer), lookup: s.name.as_str().to_string(), file: None });
+            }
             // lazer: LegacyBeatmapSkin.GetSample: a map's own files serve only samples that ask for them.
             if layer == Layer::Beatmap && !s.use_beatmap_samples {
                 continue;
-            }
-            // lazer: LegacySkinTransformer.GetSample: a layered sound in a skin without layered hit sounds is silence.
-            if s.layered && skin.config().layered_hit_sounds() == Some(false) {
-                return Ok(Resolved { outcome: Outcome::Silent(layer), lookup: s.name.as_str().to_string(), file: None });
             }
             let names = legacy_lookup_names(s, skin.options().use_custom_sample_banks);
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -487,9 +490,11 @@ pub fn playback_balance(level: f32, x: f32) -> f32 {
     ((v * 100.0).round_ties_even() / 100.0) as f32
 }
 
-/// The volume a sample plays at: its own volume, at least 5 %, as a fraction.
+/// The volume a sample plays at: its own volume, at least 5 % (`MINIMUM_SAMPLE_VOLUME`) and at most 100 % (`AudioAdjustments.Volume`
+/// clamps to 1), as a fraction.
+// lazer: SkinnableSound.updateSamples (`Math.Max(s.Volume, MinimumSampleVolume) / 100.0` into the clamped `Volume` bindable)
 pub fn sample_volume(s: &HitSample) -> f32 {
-    s.volume.max(MINIMUM_SAMPLE_VOLUME) as f32 / 100.0
+    s.volume.clamp(MINIMUM_SAMPLE_VOLUME, 100) as f32 / 100.0
 }
 
 struct Builder<'a> {
@@ -699,5 +704,67 @@ mod tests {
         let plain = sample(SampleName::HitNormal, Bank::Soft, None);
         assert_eq!(legacy_lookup_names(&plain, false), legacy_lookup_names(&plain, true));
         assert_eq!(sample_volume(&s), 0.7);
+    }
+
+    #[test]
+    fn layered_silence_runs_before_the_maps_use_beatmap_samples_filter() {
+        use osu_skin::{FileSet, Skin, SkinOptions};
+        let bytes = vec![1u8, 2, 3, 4];
+        let mut map_files = FileSet::new();
+        map_files.insert_memory("skin.ini", b"[General]\nLayeredHitSounds: 0\n".to_vec());
+        map_files.insert_memory("normal-hitnormal.wav", bytes.clone());
+        let map = Skin::from_files("map", map_files, SkinOptions { use_custom_sample_banks: true, ..Default::default() }).unwrap();
+        let mut user_files = FileSet::new();
+        user_files.insert_memory("normal-hitnormal.wav", bytes);
+        let user = Skin::from_files("user", user_files, SkinOptions::default()).unwrap();
+        let layers = SkinLayers { beatmap: Some(map), user: Some(user), ..Default::default() };
+
+        // lazer: `LegacySkinTransformer.GetSample` returns silence before `LegacyBeatmapSkin.GetSample` skips a sample that
+        // does not ask for the map's files, so the user's file must not answer.
+        let not_map = HitSample { layered: true, use_beatmap_samples: false, ..sample(SampleName::HitNormal, Bank::Normal, None) };
+        let r = layers.hit(&not_map).unwrap();
+        assert_eq!(r.outcome, Outcome::Silent(Layer::Beatmap));
+        assert!(r.file.is_none());
+        // A sample that asks for the map's files is silenced by the same setting.
+        let map_owned = HitSample { layered: true, use_beatmap_samples: true, ..sample(SampleName::HitNormal, Bank::Normal, None) };
+        assert_eq!(layers.hit(&map_owned).unwrap().outcome, Outcome::Silent(Layer::Beatmap));
+        // A non-layered sample skips the map's files and finds the user's.
+        let plain = sample(SampleName::HitNormal, Bank::Normal, None);
+        assert_eq!(layers.hit(&plain).unwrap().outcome, Outcome::Found(Layer::Skin));
+    }
+
+    #[test]
+    fn sample_volume_caps_at_full_volume() {
+        let mut s = sample(SampleName::HitNormal, Bank::Normal, None);
+        s.volume = 150;
+        assert_eq!(sample_volume(&s), 1.0, "lazer's volume bindable caps an object's volume at 100%");
+        s.volume = 100;
+        assert_eq!(sample_volume(&s), 1.0);
+        s.volume = 0;
+        assert_eq!(sample_volume(&s), 0.05);
+    }
+
+    #[test]
+    fn the_classic_fallback_answers_samples_before_builtin_resources() {
+        use osu_skin::{FileSet, Skin, SkinOptions};
+        let wav = vec![1u8, 2, 3, 4];
+        let classic = {
+            let mut files = FileSet::new();
+            files.insert_memory("normal-hitnormal.wav", wav.clone());
+            Skin::from_files("classic", files, SkinOptions { is_classic_default: true, ..Default::default() }).unwrap()
+        };
+        let resources = || -> Option<Resources> {
+            let mut m = std::collections::HashMap::new();
+            m.insert("Samples.Gameplay.Argon.normal-hitnormal.wav".to_string(), wav.clone());
+            Some(Resources::Memory(m))
+        };
+        let s = sample(SampleName::HitNormal, Bank::Normal, None);
+        let with_fallback = SkinLayers { fallback: Some(classic), builtin: Some(Builtin::Argon), resources: resources(), ..Default::default() };
+        let r = with_fallback.hit(&s).unwrap();
+        assert_eq!(r.outcome, Outcome::Found(Layer::Fallback));
+        assert_eq!(r.file.as_ref().map(|(name, _)| name.as_str()), Some("normal-hitnormal.wav"));
+        // BeatmapHitsounds off leaves no classic fallback: the built-in skin's own resource answers.
+        let without_fallback = SkinLayers { fallback: None, builtin: Some(Builtin::Argon), resources: resources(), ..Default::default() };
+        assert_eq!(without_fallback.hit(&s).unwrap().outcome, Outcome::Found(Layer::Resources));
     }
 }

@@ -27,6 +27,89 @@ fn nightcore_changes_the_pitch_and_names_the_play() {
 }
 
 #[test]
+fn replay_speed_settings_choose_the_playback_pitch_mode() {
+    use osu_audio::SpeedMode;
+    use osu_replay::{ApiMod, Osr, SoloScoreInfo};
+    use std::collections::BTreeMap;
+    let replay = |acronym: &str, settings: &[(&str, serde_json::Value)]| {
+        let mut osr = Osr::new(&"a".repeat(32), "tester");
+        osr.version = osu_replay::FIRST_LAZER_VERSION;
+        osr.info = Some(SoloScoreInfo {
+            mods: vec![ApiMod { acronym: acronym.to_string(), settings: settings.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect::<BTreeMap<_, _>>() }],
+            ..SoloScoreInfo::default()
+        });
+        osr
+    };
+    // lazer: ModDoubleTime/ModHalfTime AdjustPitch is a replay mod setting; false scales Tempo (pitch kept), true Frequency.
+    let dt = osu_app::replays::setup_of(&replay("DT", &[("speed_change", serde_json::json!(1.25))])).unwrap();
+    assert_eq!(dt.mods.rate, 1.25);
+    assert!(!dt.extras.adjust_pitch);
+    assert_eq!(dt.extras.speed_mode(1.25), SpeedMode::PreservePitch);
+    let dt_pitch = osu_app::replays::setup_of(&replay("DT", &[("speed_change", serde_json::json!(1.25)), ("adjust_pitch", serde_json::json!(true))])).unwrap();
+    assert!(dt_pitch.extras.adjust_pitch);
+    assert_eq!(dt_pitch.extras.speed_mode(1.25), SpeedMode::Resample);
+    let ht_pitch = osu_app::replays::setup_of(&replay("HT", &[("speed_change", serde_json::json!(0.8)), ("adjust_pitch", serde_json::json!(true))])).unwrap();
+    assert!(ht_pitch.extras.adjust_pitch);
+    assert_eq!(ht_pitch.extras.speed_mode(0.8), SpeedMode::Resample);
+    // --mods carries the same setting to the extras (and the core still parses its SpeedChange).
+    let (core, e) = ModExtras::split_codes("DT:SpeedChange=1.25;AdjustPitch=true").unwrap();
+    assert!(e.adjust_pitch);
+    assert_eq!(e.speed_mode(1.25), SpeedMode::Resample);
+    assert_eq!(osu_core::Mods::from_codes(&core).unwrap().rate, 1.25);
+    // Accuracy Challenge's numeric enum from lazer's APIMod settings opens too (0 MaximumAchievable, 1 Standard).
+    let ac = osu_app::replays::setup_of(&replay("AC", &[("accuracy_judge_mode", serde_json::json!(1))])).unwrap();
+    assert_eq!(ac.mods.assist.accuracy_challenge.unwrap().mode, osu_core::AccuracyMode::Standard);
+}
+
+/// lazer: MasterGameplayClockContainer.addAdjustmentsToTrack adds UserPlaybackRate as Frequency on top of the mods'
+/// adjustments: the user's playback speed scales pitch too, while the mod's own speed (tempo or frequency, by AdjustPitch)
+/// stays. Nightcore/Daycore's fixed pitch is the mod's default times the user's rate.
+#[test]
+fn replay_user_playback_rate_is_frequency_on_top_of_mod_speed() {
+    use osu_audio::SpeedMode;
+    let plain = ModExtras::default();
+    assert_eq!(plain.playback_speed_mode(2.0, 0.5), SpeedMode::PitchShifted(500));
+    assert_eq!(plain.playback_speed_mode(1.0, 2.0), SpeedMode::Resample);
+    assert_eq!(plain.playback_speed_mode(1.0, 0.5), SpeedMode::Resample);
+    assert_eq!(plain.playback_speed_mode(1.0, 0.05), SpeedMode::Resample);
+    // Double Time (AdjustPitch off): tempo 1.5, user Frequency 2 -> rate 3, pitch 2; 1.75x at user 0.05 -> slow pitch 0.05.
+    assert_eq!(plain.playback_speed_mode(1.5, 2.0), SpeedMode::PitchShifted(2000));
+    assert_eq!(plain.playback_speed_mode(1.75, 2.0), SpeedMode::PitchShifted(2000));
+    assert_eq!(plain.playback_speed_mode(1.75, 0.05), SpeedMode::PitchShifted(50));
+    // Double Time with AdjustPitch: Frequency 1.5 * 2 -> pitch and rate 3.
+    assert_eq!(ModExtras { adjust_pitch: true, ..plain }.playback_speed_mode(1.5, 2.0), SpeedMode::Resample);
+    // Nightcore at 1.3x: fixed frequency 1.5 * user 2 = 3; tempo 1.3 / 1.5 -> rate 2.6.
+    assert_eq!(ModExtras { nightcore: true, ..plain }.playback_speed_mode(1.3, 2.0), SpeedMode::PitchShifted(3000));
+    // Daycore at 0.75x: frequency 0.75 * user 0.5 = 0.375, tempo 1 -> rate 0.375 (plain resampling).
+    assert_eq!(ModExtras { nightcore: true, ..plain }.playback_speed_mode(0.75, 0.5), SpeedMode::Resample);
+}
+
+#[test]
+fn cli_nightcore_and_daycore_keep_the_nightcore_flag_and_rate() {
+    use osu_audio::SpeedMode;
+    for (code, rate, pitch, play_code) in [
+        ("NC", 1.5, 1.5, "NC"),
+        ("NC:SpeedChange=1.3", 1.3, 1.5, "NC"),
+        ("DC", 0.75, 0.75, "DC"),
+        ("DC:SpeedChange=0.8", 0.8, 0.75, "DC"),
+    ] {
+        let (core, extras) = ModExtras::split_codes(code).unwrap();
+        let mods = osu_core::Mods::from_codes(&core).unwrap();
+        assert!(extras.nightcore, "{code}");
+        assert_eq!(mods.rate, rate, "{code}");
+        assert_eq!(extras.play_codes(&mods), vec![play_code], "{code}");
+        assert_eq!(extras.speed_mode(mods.rate), SpeedMode::pitch_shifted(pitch), "{code}");
+    }
+    let (core, extras) = ModExtras::split_codes("HD+FL+NF+NC:SpeedChange=1.3").unwrap();
+    assert_eq!(core, "HD+FL+NC:SpeedChange=1.3");
+    assert!(extras.nightcore && extras.no_fail && extras.flashlight.is_some());
+    let mut mods = osu_core::Mods::from_codes(&core).unwrap();
+    extras.apply_score_flags(&mut mods);
+    assert_eq!(mods.rate, 1.3);
+    assert!(mods.no_fail && mods.hidden && mods.flashlight.is_some());
+}
+
+#[test]
 fn restart_on_fail_follows_the_setting() {
     // lazer: Sudden Death restarts only when asked, Perfect restarts by default
     assert!(!ModExtras::split_codes("SD").unwrap().1.restart_on_fail);

@@ -71,7 +71,7 @@ fn the_loop_jumps_at_b_resets_the_judge_and_counts_attempts() {
     play.set_section(section.range());
     let target = section.target(a, lead_in);
     assert_eq!(target, (a - 1500.0).max(lead_in));
-    replay.seek_play(target, &mut play);
+    replay.seek_practice(target, &mut play);
 
     let mut jumps = Vec::new();
     let mut t = target;
@@ -88,7 +88,7 @@ fn the_loop_jumps_at_b_resets_the_judge_and_counts_attempts() {
             assert!(t >= b && t < b + 8.0, "the jump comes when the play reaches B, not {t} (b {b})");
             assert_eq!(to, target);
             assert!(before_combo > 0, "there was a play to throw away");
-            replay.seek_play(to, &mut play);
+            replay.seek_practice(to, &mut play);
             t = to;
             // The judge starts over.
             let st = play.stats(t);

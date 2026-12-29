@@ -384,6 +384,29 @@ fn animation_frames_and_frame_rate() {
     assert_eq!(animation.frames.len(), 2);
     assert!((animation.frame_length_ms.unwrap() - 1000.0 / 60.0).abs() < 1e-9);
     assert!(particle.is_none());
+    assert_eq!(animation.frame_length_ms, Some(1000.0 / 60.0));
+}
+
+#[test]
+fn animation_frame_length_precision_and_defaults_match_lazer() {
+    // `LegacySkinExtensions.getFrameLength(applyConfigFrameRate: true)`: `1000f / textureCount` and
+    // `1000f / iniRate.Value` are float divisions widened to double; without apply the default is `1000 / 60d`.
+    let a = stack_of(frames(3, "[General]\n")).follow_point().unwrap().unwrap();
+    assert_eq!(a.frame_length_ms, Some(f64::from(1000.0f32 / 3.0)));
+    assert_ne!(a.frame_length_ms, Some(1000.0 / 3.0));
+    let a = stack_of(frames(4, "[General]\nAnimationFramerate: 60\n")).follow_point().unwrap().unwrap();
+    assert_eq!(a.frame_length_ms, Some(f64::from(1000.0f32 / 60.0f32)));
+    assert_ne!(a.frame_length_ms, Some(1000.0 / 60.0));
+    let a = stack_of(frames(2, "[General]\nAnimationFramerate: -24\n")).follow_point().unwrap().unwrap();
+    assert_eq!(a.frame_length_ms, Some(500.0));
+    // scorebar-colour applies the config rate too, on the layer that supplies scorebar-bg.
+    let stack = stack_of(vec![
+        ("scorebar-bg.png".into(), px(1)),
+        ("scorebar-colour-0.png".into(), px(1)),
+        ("scorebar-colour-1.png".into(), px(2)),
+        ("scorebar-colour-2.png".into(), px(3)),
+    ]);
+    assert_eq!(stack.health_bar().unwrap().unwrap().fill.unwrap().frame_length_ms, Some(f64::from(1000.0f32 / 3.0)));
 }
 
 #[test]

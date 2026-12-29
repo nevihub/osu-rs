@@ -33,7 +33,8 @@ pub struct SkinImage {
 #[derive(Clone, Debug)]
 pub struct SkinAnimation {
     pub frames: Vec<SkinImage>,
-    /// `TextureAnimation.DefaultFrameLength` (`1000 / AnimationFramerate`; lazer's default is 1000 / 60 when the skin has no rate).
+    /// `TextureAnimation.DefaultFrameLength`: with the config rate `1000f / AnimationFramerate`, else `1000f / frame
+    /// count` (lazer: `LegacySkinExtensions.getFrameLength`); one frame is a `Sprite` with the 1000 / 60 default.
     pub frame_length_ms: f64,
 }
 
@@ -277,6 +278,9 @@ impl FolderIni {
     fn get_f32(&self, k: &str) -> Option<f32> {
         self.values.get(k).and_then(|v| v.trim().parse().ok())
     }
+    fn get_i32(&self, k: &str) -> Option<i32> {
+        self.values.get(k).and_then(|v| v.trim().parse().ok())
+    }
     fn colour(&self, k: &str) -> Option<Color4> {
         self.colours.get(k).map(|c| Color4::new(c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0))
     }
@@ -506,12 +510,23 @@ impl LegacySkinSource for FolderSkin {
     }
 
     fn frames_in(&self, _layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
-        self.load_file(&format!("{name}{sep}0"))?;
         let mut frames = Vec::new();
         while let Some(f) = self.load_file(&format!("{name}{sep}{}", frames.len())) {
             frames.push(f);
         }
-        Some(SkinAnimation { frames, frame_length_ms: 1000.0 / 60.0 })
+        if frames.is_empty() {
+            return None;
+        }
+        // lazer: LegacySkinExtensions.getFrameLength(applyConfigFrameRate: true): the providing source's
+        // positive `AnimationFramerate`, else `1000f / frame count`; one frame is a `Sprite` (the 60 fps default).
+        let frame_length_ms = if frames.len() == 1 {
+            1000.0 / 60.0
+        } else if let Some(rate) = self.ini.as_ref().and_then(|ini| ini.get_i32("AnimationFramerate")).filter(|rate| *rate > 0) {
+            f64::from(1000.0f32 / rate as f32)
+        } else {
+            f64::from(1000.0f32 / frames.len() as f32)
+        };
+        Some(SkinAnimation { frames, frame_length_ms })
     }
 
     fn is_default_layer(&self, _layer: usize) -> bool {
@@ -594,5 +609,51 @@ impl LegacySkinSource for FolderSkinStack {
             }
         }
         c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn animation_folder(label: &str, ini: Option<&str>, frames: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("osu-rs-folder-animation-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp skin folder");
+        if let Some(ini) = ini {
+            std::fs::write(dir.join("skin.ini"), ini).expect("skin.ini");
+        }
+        for frame in frames {
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])).save(dir.join(format!("{frame}.png"))).expect("frame");
+        }
+        dir
+    }
+
+    #[test]
+    fn folder_animations_use_the_layer_rate_or_the_frame_count_like_lazer() {
+        let names = ["followpoint-0", "followpoint-1", "followpoint-2"];
+        let mut dirs = Vec::new();
+        let mut check = |label: &str, ini: Option<&str>, frames: &[&str], expected: f64| {
+            let dir = animation_folder(label, ini, frames);
+            let skin = FolderSkin::new(&dir);
+            let animation = skin.animation_in(0, "followpoint").expect("numbered frames");
+            assert_eq!(animation.frames.len(), frames.len(), "{label}");
+            assert_eq!(animation.frame_length_ms, expected, "{label}");
+            assert_eq!(skin.frames_in(0, "followpoint", "-").expect("frames").frame_length_ms, expected, "{label}");
+            dirs.push(dir);
+        };
+        // `LegacySkinExtensions.getFrameLength(applyConfigFrameRate: true)`: no rate -> `1000f / frame count`.
+        check("count", Some("[General]\n"), &names, f64::from(1000.0f32 / 3.0));
+        // A positive `AnimationFramerate` wins, as `1000f / rate` (float division widened to double).
+        check("rate", Some("[General]\nAnimationFramerate: 20\n"), &names, 50.0);
+        check("rate60", Some("[General]\nAnimationFramerate: 60\n"), &names, f64::from(1000.0f32 / 60.0f32));
+        // Zero and negative fall back to the frame count.
+        check("zero", Some("[General]\nAnimationFramerate: 0\n"), &names, f64::from(1000.0f32 / 3.0));
+        check("negative", Some("[General]\nAnimationFramerate: -5\n"), &names, f64::from(1000.0f32 / 3.0));
+        // One frame is a `Sprite`; the length is the 60 fps placeholder.
+        check("single", Some("[General]\nAnimationFramerate: 20\n"), &names[..1], 1000.0 / 60.0);
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

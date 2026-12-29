@@ -13,7 +13,7 @@
 //! that time has.
 
 use crate::input::Judging;
-use osu_core::PlayableBeatmap;
+use osu_core::{HitObjectKind, PlayableBeatmap};
 use osu_judge::Judgement;
 use osu_lazer::legacy::LegacyFieldSkin;
 use osu_lazer::argon::{ArgonSkin, SkinKind};
@@ -22,7 +22,7 @@ use osu_lazer::triangles::TrianglesTextures;
 use crate::mod_extras::ModExtras;
 use osu_lazer::playfield::flashlight::{self, Flashlight, LiveSlider};
 use osu_lazer::playfield::slider::MapPrep;
-use osu_lazer::playfield::{Playfield, PlayfieldAssets};
+use osu_lazer::playfield::{Playfield, PlayfieldAssets, TrackingRestore};
 use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::icons::{fa, IconStore};
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, ClockId, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
@@ -173,6 +173,10 @@ pub struct LazerField {
     built: Option<Built>,
     /// Reused each frame.
     judgements: Vec<Judgement>,
+    /// Nested judgements that restore live objects' state when a playfield is built again after a replay rebuild.
+    restore: Vec<Judgement>,
+    /// Prior tracking transitions that restore live sliders' follow-circle animation timing after a replay rebuild.
+    restore_tracking: Vec<TrackingRestore>,
     /// Times a playfield was built in this play (tests and the timing line).
     builds: u32,
     /// Judgements the playfield has applied in this play.
@@ -220,7 +224,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, triangles_prewarmed: false, replay_frames: None }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), restore: Vec::with_capacity(64), restore_tracking: Vec::with_capacity(16), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, triangles_prewarmed: false, replay_frames: None }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -465,7 +469,13 @@ impl LazerField {
         let mut raised = std::mem::take(&mut self.judgements);
         raised.clear();
         judge.take_field_judgements(&mut raised);
+        let mut restore = std::mem::take(&mut self.restore);
+        restore.clear();
+        let mut restore_tracking = std::mem::take(&mut self.restore_tracking);
+        restore_tracking.clear();
         if self.built.is_none() {
+            judge.take_field_restore(&mut restore);
+            judge.take_field_restore_tracking(&mut restore_tracking);
             self.build(judge, v, epoch, prep);
         }
         if let (Some(b), Some(j)) = (self.built.as_mut(), judge.field_judge()) {
@@ -511,7 +521,43 @@ impl LazerField {
             }
             b.playfield.cursor_moves(&mut self.tree, &self.cursor_moves);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
-            b.playfield.begin_frame(&mut self.tree, j, &raised);
+            // A rebuilt replay leaves the nested results of its still-live objects to restore their
+            // drawables (a slider's hit head keeps its body snaked out, for example). Apply them
+            // without the rebuilt history's judgement popups: when this frame has no new results they
+            // go through the field's update with display_judgements off; otherwise slider results are
+            // applied to the due drawables first and only spinner ticks (bonus results, which show no
+            // judgement piece) join the new results in the update.
+            restore.retain(|r| !b.left_out[r.index] && v.t >= v.map.objects[r.index].start_time - v.map.objects[r.index].time_preempt);
+            restore_tracking.retain(|r| !b.left_out[r.index] && v.t >= v.map.objects[r.index].start_time - v.map.objects[r.index].time_preempt);
+            let restoring = !restore.is_empty() || !restore_tracking.is_empty();
+            if restoring && raised.is_empty() {
+                let display = b.playfield.display_judgements;
+                b.playfield.display_judgements = false;
+                b.playfield.begin_frame_with_restore(&mut self.tree, j, &restore, &restore_tracking);
+                b.playfield.display_judgements = display;
+            } else {
+                if restoring {
+                    if !restore_tracking.is_empty() || restore.iter().any(|r| matches!(&v.map.objects[r.index].kind, HitObjectKind::Slider(_))) {
+                        b.playfield.create_due(&mut self.tree);
+                    }
+                    if !restore_tracking.is_empty() {
+                        b.playfield.restore_tracking(&mut self.tree, &restore_tracking);
+                    }
+                    if !restore.is_empty() {
+                        let mut spinner_restore = Vec::new();
+                        for r in restore.drain(..) {
+                            match &v.map.objects[r.index].kind {
+                                HitObjectKind::Spinner(_) => spinner_restore.push(r),
+                                HitObjectKind::Slider(_) => b.playfield.apply_judgement(&mut self.tree, &r),
+                                HitObjectKind::Circle => {}
+                            }
+                        }
+                        spinner_restore.append(&mut raised);
+                        raised = spinner_restore;
+                    }
+                }
+                b.playfield.begin_frame(&mut self.tree, j, &raised);
+            }
             if let (Some(node), Some(settings)) = (b.flashlight, self.extras.flashlight) {
                 // lazer keeps the one `OsuFlashlight` for the whole play: a rebuilt field (resize, seek, a difficulty change) goes on with it
                 // where it was (position, size, an animation running); only a restart or a new play makes a new one (`restart`, `begin_play`)
@@ -538,6 +584,10 @@ impl LazerField {
         self.cursor_moves.clear();
         raised.clear();
         self.judgements = raised;
+        restore.clear();
+        self.restore = restore;
+        restore_tracking.clear();
+        self.restore_tracking = restore_tracking;
     }
 
     pub fn player_transform(&mut self, window: [f32; 2], scale: f32, alpha: f32) {

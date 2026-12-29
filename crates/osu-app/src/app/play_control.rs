@@ -52,6 +52,24 @@ fn hud_input(mut judged: InputFrame, resume: Option<Button>) -> InputFrame {
     judged
 }
 
+/// The mods' own playback speed (`Mods::rate`), used as the base under a replay's user playback rate.
+fn replay_base_rate(mod_rate: f64) -> f64 {
+    if mod_rate > 0.0 { mod_rate } else { 1.0 }
+}
+
+/// lazer: `PlaybackSettings.UserPlaybackRate` / `MasterGameplayClockContainer.UserPlaybackRate` is a
+/// `BindableDouble` with MinValue 0.05, MaxValue 2 and Precision 0.01: the bindable clamps and rounds it (half to even).
+fn replay_user_rate_value(user_rate: f64) -> f64 {
+    use osu_lazer::replay_overlay::{RATE_MAX, RATE_MIN, RATE_PRECISION};
+    let mut v = user_rate.clamp(RATE_MIN, RATE_MAX);
+    if RATE_PRECISION > 0.0 {
+        v = (v / RATE_PRECISION).round_ties_even() * RATE_PRECISION;
+        v = (v * 1e9).round() / 1e9;
+        v = v.clamp(RATE_MIN, RATE_MAX);
+    }
+    v
+}
+
 impl App {
     /// Map time now: the music clock plus the offsets (a positive offset puts gameplay time later than the audio, so
     /// the notes come earlier; see [`crate::offsets`]).
@@ -162,6 +180,7 @@ impl App {
                         }
                         self.feed.feeder.track_input(&mut self.input, ev.kind, self.feed.mouse_buttons);
                         if confirmed {
+                            self.feed.feeder.block_resume_action(button);
                             if self.args.lazer_input_timing && self.overlays.menus.is_some() {
                                 self.resume.hud_button = Some(button);
                             }
@@ -325,6 +344,7 @@ impl App {
             // This rewatch's one analysis, from the frames and map just put in the player.
             self.watch.stats = crate::replay_stats::ReplayStatsHolder::for_player(&replay, map, &self.args.extras);
             self.watch.replay = Some(replay);
+            self.watch.user_rate = self.rate / replay_base_rate(self.args.mods.rate);
             self.replace_judge(Arc::clone(map), self.lead_in);
             self.bind_replay_source();
         }
@@ -447,7 +467,19 @@ impl App {
     }
 
     /// Seek the music, judge, sounds and replay together. A refused seek leaves the play in place.
+    /// A watched replay's state is rebuilt from its recorded input, keeping earlier verdicts and
+    /// active sliders or spinners.
     pub(super) fn seek_to(&mut self, t: f64) -> bool {
+        self.seek_together(t, false)
+    }
+
+    /// A practice seek: in a live play or a watched replay it forgets the play and skips objects
+    /// before `t` (section loops and recalled drills).
+    pub(super) fn seek_to_practice(&mut self, t: f64) -> bool {
+        self.seek_together(t, true)
+    }
+
+    fn seek_together(&mut self, t: f64, practice: bool) -> bool {
         let t = t.max(self.lead_in).min(self.pf.end_ms()); // within the map, like the replay arrow-key seek: no jumping past the last notes
         self.drain_input();
         self.settle_window_click();
@@ -461,13 +493,28 @@ impl App {
         self.pause.last_at = paused_at;
         // Carry held keys across the jump from the same source that will play the next frame.
         if let Some(r) = self.watch.replay.as_mut() {
-            r.seek_play(t, self.judge.as_mut());
+            if practice {
+                r.seek_practice(t, self.judge.as_mut());
+            } else {
+                r.seek_play(t, self.judge.as_mut());
+                // The audio seek removed gameplay voices, including the player's old handles.
+                if let Some(player) = self.sound.player.as_mut() {
+                    player.stop_all(&self.audio);
+                }
+                self.input = InputFrame::default();
+                self.key_overlay.reset(&self.input);
+                let mouse = r.drives_mouse();
+                for f in r.rebuilt_passes() {
+                    self.input = Replay::input_as(f, mouse);
+                    self.key_overlay.observe_counting(&self.input, f.time, self.pf.keys_counting(f.time, false));
+                }
+            }
         } else {
             let (left, right) = held_buttons(&self.input);
             self.judge.seek_holding(t, left, right);
         }
         self.watch.passes.clear();
-        // Objects before `t` were skipped: what follows is practice, not a score.
+        // A seek makes what follows practice, not a score (a watched replay is never scored).
         self.score.scorable = false;
         self.resume.hud_button = None;
         self.feed.feeder.reset();
@@ -580,8 +627,10 @@ impl App {
             tail_hit: sm.tail_hit,
             tail_miss: sm.tail_miss,
             max_basic: sm.max_basic,
+            max_tick: sm.max_tick,
+            max_tail: sm.max_tail,
             mods,
-            mod_specs: crate::scores::mod_specs_of(&self.mods, self.args.extras.only_fade_approach_circles),
+            mod_specs: crate::scores::mod_specs_of(&self.mods, self.args.extras.only_fade_approach_circles, self.args.extras.adjust_pitch),
             rate: self.rate,
             offset_fixed_ms: self.timing.offsets.fixed_ms,
             offset_beatmap_ms: self.timing.offsets.beatmap_ms,
@@ -651,18 +700,54 @@ impl App {
         }
     }
 
+    /// The replay player's user playback speed (`PlaybackSettings.UserPlaybackRate`). 1.0 when no replay is watched.
+    pub(super) fn replay_user_rate(&self) -> f64 {
+        if self.watch.replay.is_some() { self.watch.user_rate } else { 1.0 }
+    }
+
+    /// Sets the user's replay playback speed: the mods keep their speed and pitch, and the user's rate is a Frequency
+    /// adjustment on top of them. lazer: `MasterGameplayClockContainer.addAdjustmentsToTrack` adds `UserPlaybackRate`
+    /// to `AdjustableProperty.Frequency` beside the mods' adjustments; `UserPlaybackRate` is clamped to 0.05..2 and
+    /// rounded to 0.01 by its bindable.
+    pub(super) fn set_replay_user_rate(&mut self, user_rate: f64) {
+        let base = replay_base_rate(self.args.mods.rate);
+        let user_rate = replay_user_rate_value(user_rate);
+        let rate = base * user_rate;
+        let mode = if self.watch.replay.is_some() {
+            Some((base, user_rate))
+        } else {
+            None
+        };
+        if self.apply_rate(rate, mode) {
+            self.watch.user_rate = user_rate;
+        }
+    }
+
     pub(super) fn set_rate(&mut self, rate: f64) {
-        let old_tempo = offsets::tempo_offset_ms(self.rate, self.music.pitch_kept);
         let rate = rate.clamp(MIN_RATE, MAX_RATE);
+        if self.apply_rate(rate, None) && self.watch.replay.is_some() && self.args.mods.rate > 0.0 {
+            self.watch.user_rate = self.rate / self.args.mods.rate;
+        }
+    }
+
+    fn apply_rate(&mut self, rate: f64, replay_user: Option<(f64, f64)>) -> bool {
+        let old_tempo = offsets::tempo_offset_ms(self.rate, self.music.pitch_kept);
         if self.audio.try_set_rate(rate).is_err() {
             self.notify("Audio busy, speed unchanged");
-            return;
+            return false;
         }
         self.checks.valid = false;
         self.rate = rate;
         self.score.scorable = false;
         if !self.music.pitch_manual {
-            let mode = self.args.extras.speed_mode(self.rate);
+            let mode = match replay_user {
+                Some((base, user_rate)) => self.args.extras.playback_speed_mode(base, user_rate),
+                None if self.watch.replay.is_some() && self.args.mods.rate > 0.0 => {
+                    let base = self.args.mods.rate;
+                    self.args.extras.playback_speed_mode(base, self.rate / base)
+                }
+                None => self.args.extras.speed_mode(self.rate),
+            };
             if self.audio.set_speed_mode(mode).is_ok() {
                 self.music.pitch_kept = mode == SpeedMode::PreservePitch;
             }
@@ -671,13 +756,16 @@ impl App {
         self.judge.set_rate(self.rate);
         self.stats.expect_jump = true;
         self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.music.pitch_kept { "kept" } else { "follows speed" }));
+        true
     }
 
     // lazer: ReplayPlayer.OnReleased restores the exact user playback rate saved on press.
     // If the audio queue is full the next frame still needs that rate, even after focus loss.
     pub(super) fn end_fast_forward(&mut self) -> bool {
-        let Some(rate) = self.watch.before_fast_forward else { return true };
-        if self.rate != rate { self.set_rate(rate); }
+        let Some(user_rate) = self.watch.before_fast_forward else { return true };
+        let user_rate = replay_user_rate_value(user_rate);
+        let rate = replay_base_rate(self.args.mods.rate) * user_rate;
+        if self.rate != rate { self.set_replay_user_rate(user_rate); }
         if self.rate != rate { return false }
         self.watch.before_fast_forward = None;
         true
@@ -802,6 +890,12 @@ impl App {
         section.set_b(b);
         let target = section.target(a, self.lead_in);
         if !self.end_fast_forward() { return }
+        // A replay-only multiplier can put the clock outside the live practice range.
+        // Drop that multiplier before computing the seek offset. Keep the mod speed.
+        if self.watch.replay.is_some() && !(MIN_RATE..=MAX_RATE).contains(&self.rate) {
+            self.set_replay_user_rate(1.0);
+            if !(MIN_RATE..=MAX_RATE).contains(&self.rate) { return }
+        }
         let holding = std::mem::take(&mut self.entry.practice.holding);
         if !self.audio_seek(self.timing.offsets.audio_time(target, self.rate), false) {
             self.entry.practice.holding = holding;
@@ -889,6 +983,7 @@ impl App {
         self.flush_frame_mouse();
         if self.args.auto {
             self.watch.replay = Some(crate::autoplay::replay(&map));
+            self.watch.user_rate = self.rate / replay_base_rate(self.args.mods.rate);
         }
         self.replace_judge(Arc::clone(&map), t);
         if let Some(r) = self.watch.replay.as_mut() {

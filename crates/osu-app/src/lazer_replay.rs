@@ -3,7 +3,7 @@
 //!
 //! Like `lazer_play`, the overlay has a tree of its own (lazer's `ScalingContainer` around it) drawn after the play's frame in window space,
 //! and fed the window's pointer. The play's clock stays the app's: the overlay's buttons come back as [`ReplayOverlayEvent`]s that the
-//! app turns into its seek, pause and rate calls (the existing practice paths).
+//! app turns into its seek, pause and user playback-speed calls (the playback speed is Frequency on top of the mods' speed).
 //!
 //! lazer: osu.Game/Screens/Play/ReplayPlayer.cs (`load`), HUD/ReplayOverlay.cs (ported in `osu_lazer::replay_overlay`)
 
@@ -211,7 +211,7 @@ impl ReplayMenus {
         self.overlay.analysis_values()
     }
 
-    /// The play's rate and pause state, as the playback group shows them.
+    /// The replay's user playback speed and pause state, as the playback group shows them.
     pub fn sync(&mut self, rate: f64, paused: bool) {
         self.overlay.set_rate(rate);
         self.overlay.set_paused(&mut self.tree, paused);

@@ -230,7 +230,7 @@ impl App {
         // (an error comes again, and is reported, in the play)
         if self.watch.replay.is_some() && let Some(message) = &self.watch.message && let Ok(mut m) = crate::lazer_replay::ReplayMenus::load((w, h), message) {
             let hud_bottom = self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom());
-            let held = r.prewarm_new_ui_images(|_| m.draw_first(&mut scene, self.rate, hud_bottom));
+            let held = r.prewarm_new_ui_images(|_| m.draw_first(&mut scene, self.replay_user_rate(), hud_bottom));
             r.prewarm_ui_images(&held);
             self.watch.ahead = Some(m);
         }

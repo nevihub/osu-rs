@@ -92,7 +92,7 @@ impl Uploader<'_> {
 
     fn anim(&mut self, a: &osu_skin::Animation) -> Result<Anim, String> {
         let frames = a.frames.iter().map(|t| self.img(t)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Anim { frames, frame_ms: a.frame_length_ms.unwrap_or(1000.0 / 60.0), looping: a.looping })
+        Ok(Anim::new(frames, a.frame_length_ms.unwrap_or(1000.0 / 60.0), a.looping))
     }
 
     /// The error for an element that neither skin has although lazer's classic skin does.

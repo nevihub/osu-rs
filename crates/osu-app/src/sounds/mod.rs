@@ -63,9 +63,17 @@ fn find_fail_sound(mut layers: SkinLayers, set_files: Option<FileReader<'_>>) ->
     skin.map(|s| FailSound::Skin(Box::new(s)))
 }
 
-/// The fail sound alone, for a play without hit sounds (see [`make_plan_and_fail_sound`]).
-pub fn fail_sound(skin: Option<&str>, set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Option<FailSound> {
-    find_fail_sound(open_layers(skin, classic_behind_map).ok()?, set_files)
+/// Whether lazer's classic skin behind the map's own skin for a built-in user skin may answer samples: the map provides legacy
+/// resources (`classic_fallback`) and `BeatmapHitsounds` is on. lazer's `BeatmapSkinProvidingContainer.AllowSampleLookup` wraps every
+/// source in the container (the map's skin and the classic fallback alike), so `BeatmapHitsounds` gates the classic fallback too.
+pub(crate) fn classic_fallback_for_samples(classic_fallback: bool, settings: &AudioSettings) -> bool {
+    classic_fallback && settings.beatmap_hitsounds
+}
+
+/// The fail sound alone, for a play without hit sounds (see [`make_plan_and_fail_sound`]). `classic_fallback` is the classic skin
+/// behind the map's skin for a built-in user skin; callers pass false when `BeatmapHitsounds` is off (`AllowSampleLookup` gates it).
+pub fn fail_sound(skin: Option<&str>, set_files: Option<FileReader<'_>>, classic_fallback: bool) -> Option<FailSound> {
+    find_fail_sound(open_layers(skin, classic_fallback).ok()?, set_files)
 }
 
 /// The map's own `failsound` files, by the names a `Gameplay/failsound` lookup may find them under (with each sound extension).
@@ -83,7 +91,9 @@ fn map_fail_sound_files(read: FileReader<'_>) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Opens the skins of a play, without the map's own files: the user's skin chosen by `skin`, then the classic fall-back.
-fn open_layers(skin: Option<&str>, classic_behind_map: bool) -> Result<SkinLayers, String> {
+/// `classic_fallback` is lazer's classic skin behind the map's own skin for a built-in user skin (`BeatmapSkinProvidingContainer`);
+/// callers gate it by `BeatmapHitsounds` for sample lookups (`classic_fallback_for_samples`).
+fn open_layers(skin: Option<&str>, classic_fallback: bool) -> Result<SkinLayers, String> {
     let picked = crate::legacy::pick(skin)?;
     // lazer: SkinManager.AllSources: the selected skin, lazer's classic skin behind a folder skin, the Triangles resources last.
     let resources = crate::skin::asset_dir().map(plan::Resources::Dir);
@@ -97,22 +107,25 @@ fn open_layers(skin: Option<&str>, classic_behind_map: bool) -> Result<SkinLayer
                 return Err("lazer's sample resources are not extracted, so the built-in skin has no hit sounds; start the program once with lazer installed (or set OSU_RS_ASSETS)".to_string());
             }
             // lazer's classic skin sits behind the map's own files when the map provides legacy resources (`BeatmapSkinProvidingContainer`)
-            (None, if classic_behind_map { crate::legacy::classic_skin() } else { None }, builtin)
+            (None, if classic_fallback { crate::legacy::classic_skin() } else { None }, builtin)
         }
     };
     Ok(SkinLayers { beatmap: None, user, fallback, builtin, resources, map_config: None })
 }
 
 /// Works out every sound of `map`: the layers of lazer's lookup (the map's own files only when
-/// `settings.beatmap_hitsounds` and `set_files` are given, then [`open_layers`]) and the plan over them.
-pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Result<SoundPlan, String> {
-    make_plan_and_fail_sound(map, skin, settings, osu, set_files, classic_behind_map).map(|(plan, _)| plan)
+/// `settings.beatmap_hitsounds` and `set_files` are given, then [`open_layers`]) and the plan over them. `classic_fallback` is the
+/// classic skin behind the map's skin for a built-in user skin, independent of `BeatmapSkins`/`BeatmapColours`; it answers samples
+/// only while `settings.beatmap_hitsounds` is on.
+pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_fallback: bool) -> Result<SoundPlan, String> {
+    make_plan_and_fail_sound(map, skin, settings, osu, set_files, classic_fallback).map(|(plan, _)| plan)
 }
 
 /// [`make_plan`] and the play's fail sound, from the same opened skins.
-pub fn make_plan_and_fail_sound(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Result<(SoundPlan, Option<FailSound>), String> {
+pub fn make_plan_and_fail_sound(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_fallback: bool) -> Result<(SoundPlan, Option<FailSound>), String> {
     let set_files = set_files.filter(|_| settings.beatmap_hitsounds);
-    let mut layers = open_layers(skin, classic_behind_map)?;
+    // lazer: `BeatmapSkinProvidingContainer.AllowSampleLookup` gates both the map's own skin and the classic fallback behind it.
+    let mut layers = open_layers(skin, classic_fallback_for_samples(classic_fallback, settings))?;
     layers.beatmap = set_files.map(|read| plan::beatmap_skin(map, osu, read));
     layers.map_config = crate::settings::beatmap_skins().then(|| osu_skin::SkinConfig::parse(osu));
     let plan = plan::build(
@@ -144,5 +157,19 @@ mod length_tests {
     fn a_wave_files_length_is_its_frames_over_its_rate() {
         assert!((sample_length_ms(wav(13251)) - 13251.0 / 44.1).abs() < 0.01);
         assert_eq!(sample_length_ms(b"not audio".to_vec()), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn beatmap_hitsounds_gates_the_classic_fallback_for_samples() {
+        let on = AudioSettings::default();
+        let off = AudioSettings { beatmap_hitsounds: false, ..on };
+        assert!(classic_fallback_for_samples(true, &on));
+        assert!(!classic_fallback_for_samples(true, &off), "BeatmapHitsounds off disables the classic fallback's sample lookup too");
+        assert!(!classic_fallback_for_samples(false, &on), "no classic fallback behind a map without legacy resources");
     }
 }

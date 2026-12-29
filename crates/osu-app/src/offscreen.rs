@@ -52,6 +52,13 @@ pub struct Replay {
     next: usize,
     /// The replay played live, host frame by host frame ([`Replay::advance`]).
     stepper: osu_judge::ReplayStepper,
+    /// The passes delivered through [`Replay::advance`] for a full replay, kept to rebuild the judge
+    /// exactly on a rewind.
+    history: Vec<ReplayFrame>,
+    /// Whether `history` covers the replay from its start (not a practice jump's continuation).
+    history_full: bool,
+    /// lazer: `DrawableRuleset.GameplayStartTime`, where a full replay starts (not a practice jump).
+    gameplay_start: f64,
 }
 
 impl Replay {
@@ -71,7 +78,19 @@ impl Replay {
         };
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
-        Replay { recording: None, saved_score: None, source, inputs: osu_judge::replay_inputs_at(frames, &passes), raw_frames: frames.to_vec(), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+        Replay {
+            recording: None,
+            saved_score: None,
+            source,
+            inputs: osu_judge::replay_inputs_at(frames, &passes),
+            raw_frames: frames.to_vec(),
+            frame_times: frames.iter().map(|f| f.time).collect(),
+            next: 0,
+            stepper: osu_judge::ReplayStepper::new(frames, gameplay_start),
+            history: Vec::new(),
+            history_full: true,
+            gameplay_start,
+        }
     }
 
     /// The input source a marked recording carries, if it does (see the field).
@@ -87,8 +106,17 @@ impl Replay {
     /// One host frame of a live play at reference time `t`: `pass` is called for each update pass lazer's frame
     /// stability would run (see [`osu_judge::ReplayStepper`]), with the replay's cursor interpolated at the pass's time.
     /// Use this or [`Replay::take_until`], not both.
-    pub fn advance(&mut self, t: f64, pass: impl FnMut(&ReplayFrame)) {
-        self.stepper.step(t, pass);
+    pub fn advance(&mut self, t: f64, mut pass: impl FnMut(&ReplayFrame)) {
+        if self.history_full {
+            let mut history = std::mem::take(&mut self.history);
+            self.stepper.step(t, |f| {
+                history.push(*f);
+                pass(f);
+            });
+            self.history = history;
+        } else {
+            self.stepper.step(t, &mut pass);
+        }
     }
 
     /// The next pass at or before map time `t`, if any.
@@ -102,6 +130,8 @@ impl Replay {
     pub fn seek_to(&mut self, t: f64) {
         self.next = self.inputs.partition_point(|f| f.time < t);
         self.stepper.seek(t);
+        self.history.clear();
+        self.history_full = t <= self.gameplay_start + 1e-9;
     }
 
     /// A press at the jump still has to play. Only earlier frames can carry a held key across it.
@@ -110,8 +140,61 @@ impl Replay {
         self.raw_frames[..first].last().map_or((false, false), |f| (f.left, f.right))
     }
 
-    /// Jump the replay and the judge together without turning a held key into a new tap.
+    /// The number of recorded full-replay passes up to and including `t`, when the history reaches `t`.
+    fn history_prefix(&self, t: f64) -> Option<usize> {
+        if !self.history_full {
+            return None;
+        }
+        let first = self.history.first()?;
+        if first.time > t || !self.history.iter().any(|f| f.time >= t) {
+            return None;
+        }
+        let n = self.history.iter().rposition(|f| f.time <= t).map_or(0, |i| i + 1);
+        (n > 0).then_some(n)
+    }
+
+    /// Moves the replay after a rebuilt state at `t`: passes at or before `t` were already applied.
+    fn seek_after(&mut self, t: f64) {
+        self.next = self.inputs.partition_point(|f| f.time <= t);
+        self.stepper.seek(t);
+        // One ignored pass consumes frames exactly at `t`, so the next step goes past them.
+        self.stepper.step(t, |_| {});
+    }
+
+    /// Jump the replay and the judge together to map time `t`. The judge's state is rebuilt from
+    /// the recorded input, so verdicts already made and sliders or spinners alive at `t` are kept
+    /// (unlike a practice seek), and the effects of the rebuilt history are not emitted again.
     pub fn seek_play(&mut self, t: f64, judge: &mut dyn Judging) {
+        if let Some(n) = self.history_prefix(t) {
+            judge.rebuild_replay(&self.history[..n]);
+            self.history.truncate(n);
+        } else if self.history_full && self.history.first().is_some_and(|f| f.time <= t) {
+            // Forward seek past the live history: keep the actual passes played so far, then
+            // append the precomputed passes after them up to the target.
+            let after = self.history.last().map_or(f64::NEG_INFINITY, |f| f.time);
+            let from = self.inputs.partition_point(|f| f.time <= after);
+            let to = self.inputs.partition_point(|f| f.time <= t);
+            if to > from {
+                self.history.extend_from_slice(&self.inputs[from..to]);
+            }
+            judge.rebuild_replay(&self.history);
+        } else {
+            let n = self.inputs.partition_point(|f| f.time <= t);
+            judge.rebuild_replay(&self.inputs[..n]);
+            self.history = self.inputs[..n].to_vec();
+            self.history_full = true;
+        }
+        self.seek_after(t);
+    }
+
+    /// Full replay passes through the last reconstructed seek target.
+    pub(crate) fn rebuilt_passes(&self) -> &[ReplayFrame] {
+        &self.history
+    }
+
+    /// Practice jump to map time `t`: forgets the play and skips objects before `t`, carrying a
+    /// held key across without turning it into a new tap (section loops and practice seeks).
+    pub fn seek_practice(&mut self, t: f64, judge: &mut dyn Judging) {
         let (left, right) = self.held_before(t);
         judge.seek_holding(t, left, right);
         self.seek_to(t);
@@ -334,7 +417,8 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
         }
         None => None,
     };
-    let mut overlay = crate::lazer_replay::ReplayMenus::capture(replay.as_ref(), &map.metadata, (w, h), args.mods.rate)?;
+    // lazer: ReplayPlayer's PlaybackSettings.UserPlaybackRate starts at 1; the mods' speed acts beside it.
+    let mut overlay = crate::lazer_replay::ReplayMenus::capture(replay.as_ref(), &map.metadata, (w, h), 1.0)?;
     // Presentation=Lazer with the Argon skin: lazer's playfield, as in the window. It sees every pass of the replay (a picture at
     // `t` is the end of the play so far); without a replay the judge-less watch mode has none and the legacy painter draws.
     // shortcut: a picture far into a long map runs every pass up to it through the field; upgrade with a seek that builds it there.
@@ -421,7 +505,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     // point B, where the play jumps back, exactly as the window does.
     if let (Some(rp), Some((a, _))) = (replay.as_mut(), section.range()) {
         let start = section.target(a, lead_in);
-        rp.seek_play(start, judge.as_mut());
+        rp.seek_practice(start, judge.as_mut());
         let mouse = rp.drives_mouse();
         for _ in 0..args.loop_cycles {
             let (_, b) = section.range().ok_or("no loop")?;
@@ -440,7 +524,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                     break target;
                 }
             };
-            rp.seek_play(target, judge.as_mut());
+            rp.seek_practice(target, judge.as_mut());
         }
         crate::say!("loop: {} attempts, last {:?}, best {:?}", section.attempts, section.last, section.best);
     }
@@ -627,5 +711,186 @@ mod mouse_press_tests {
         assert!(super::mouse_presses(true, Some(true)), "an Auto recording under Stable");
         assert!(!super::mouse_presses(true, Some(false)), "the player's own recording keeps K1/K2");
         assert!(!super::mouse_presses(false, None), "Lazer's AutoGenerator presses the keys");
+    }
+}
+
+#[cfg(test)]
+mod replay_seek_tests {
+    use super::Replay;
+    use crate::input::Judging;
+    use crate::play::PlayMode;
+    use osu_core::{HitObjectKind, Mods, NestedKind, load_playable};
+    use osu_judge::{HitResult, ReplayFrame};
+    use std::sync::Arc;
+
+    const CIRCLE_MAP: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n";
+    const SLIDER_MAP: &str = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,2,0,L|500:100,1,400\n";
+
+    fn prefix_frames() -> Vec<ReplayFrame> {
+        vec![
+            ReplayFrame { time: -900.0, x: 256.0, y: 192.0, left: false, right: false },
+            ReplayFrame { time: 1000.0, x: 256.0, y: 192.0, left: true, right: false },
+            ReplayFrame { time: 1050.0, x: 256.0, y: 192.0, left: false, right: false },
+        ]
+    }
+
+    fn live_replay(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame], until: f64) -> Replay {
+        let mut replay = Replay::from_frames(map, frames);
+        let mut t = -1000.0;
+        while t <= until + 1e-9 {
+            replay.advance(t, |_| {});
+            t += 4.0;
+        }
+        replay
+    }
+
+    #[test]
+    fn forward_seek_keeps_live_history_prefix_and_appends_precomputed_suffix() {
+        let map = Arc::new(load_playable(CIRCLE_MAP.as_bytes(), &Mods::none()).unwrap());
+        let frames = prefix_frames();
+        let mut replay = live_replay(&map, &frames, 100.0);
+        let live = replay.history.clone();
+        assert!(live.len() > 1);
+        assert_eq!(live.last().unwrap().time, 100.0);
+        assert!(
+            live.iter().any(|f| !replay.inputs.iter().any(|i| (i.time - f.time).abs() < 1e-9)),
+            "the live 4 ms passes differ from the precomputed 16 ms grid"
+        );
+
+        let mut play = PlayMode::new(Arc::clone(&map));
+        let target = 150.0;
+        replay.seek_play(target, &mut play);
+        let mut want = live.clone();
+        let after = live.last().unwrap().time;
+        let from = replay.inputs.partition_point(|f| f.time <= after);
+        let to = replay.inputs.partition_point(|f| f.time <= target);
+        assert!(from < to, "the target has precomputed passes after the live history");
+        want.extend_from_slice(&replay.inputs[from..to]);
+        assert_eq!(replay.history, want, "the live prefix is kept, then the precomputed suffix follows");
+        assert_eq!(replay.rebuilt_passes(), want.as_slice());
+
+        // A target at the last rebuilt pass changes nothing (the boundary belongs to the prefix).
+        let boundary = replay.history.last().unwrap().time;
+        let kept = replay.history.clone();
+        replay.seek_play(boundary, &mut play);
+        assert_eq!(replay.history, kept, "seeking exactly to the last pass keeps it once");
+
+        // Backward: keep the actual live prefix through the target and do not fill its gap from the grid.
+        replay.seek_play(50.0, &mut play);
+        let live_prefix: Vec<ReplayFrame> = live.iter().copied().filter(|f| f.time <= 50.0).collect();
+        assert_eq!(replay.history, live_prefix);
+        assert!(replay.history.last().unwrap().time < 50.0, "the 4 ms grid has no pass at 50 ms");
+
+        // Repeated forward seeks: keep the rebuilt prefix, append only the passes past its end.
+        replay.seek_play(200.0, &mut play);
+        let last = live_prefix.last().unwrap().time;
+        let from = replay.inputs.partition_point(|f| f.time <= last);
+        let to = replay.inputs.partition_point(|f| f.time <= 200.0);
+        let mut want = live_prefix.clone();
+        want.extend_from_slice(&replay.inputs[from..to]);
+        assert_eq!(replay.history, want);
+        replay.seek_play(400.0, &mut play);
+        let to400 = replay.inputs.partition_point(|f| f.time <= 400.0);
+        let mut want400 = live_prefix.clone();
+        want400.extend_from_slice(&replay.inputs[from..to400]);
+        assert_eq!(replay.history, want400, "a second forward seek neither drops nor duplicates passes");
+
+        // Boundaries before the replay start and exactly on the first pass.
+        let mut fresh = Replay::from_frames(&map, &frames);
+        fresh.seek_play(-2000.0, &mut play);
+        assert!(fresh.history.is_empty());
+        let first = fresh.inputs[0];
+        fresh.seek_play(first.time, &mut play);
+        let want: Vec<ReplayFrame> = fresh.inputs.iter().copied().take_while(|f| f.time <= first.time).collect();
+        assert_eq!(fresh.history, want);
+    }
+
+    #[test]
+    fn forward_seek_continues_on_live_and_precomputed_paths() {
+        let map = Arc::new(load_playable(CIRCLE_MAP.as_bytes(), &Mods::none()).unwrap());
+        let frames = prefix_frames();
+
+        let mut replay = live_replay(&map, &frames, 100.0);
+        let mut play = PlayMode::new(Arc::clone(&map));
+        replay.seek_play(150.0, &mut play);
+        let next_index = replay.inputs.partition_point(|f| f.time <= 150.0);
+        let first_after = replay.inputs[next_index];
+        assert_eq!(replay.take_until(150.0), None, "a pass at the target is not replayed");
+        assert_eq!(replay.take_until(1000.0), Some(first_after), "take_until starts after the target");
+
+        let mut replay = live_replay(&map, &frames, 100.0);
+        let mut play = PlayMode::new(Arc::clone(&map));
+        replay.seek_play(150.0, &mut play);
+        let mut passes = Vec::new();
+        replay.advance(154.0, |f| passes.push(*f));
+        assert_eq!(passes.last().map(|f| f.time), Some(154.0));
+        assert!(passes.iter().all(|f| f.time > 150.0), "advance starts after the target: {passes:?}");
+    }
+
+    #[test]
+    fn forward_seek_keeps_high_refresh_tick_hit_before_release() {
+        let map = Arc::new(load_playable(SLIDER_MAP.as_bytes(), &Mods::none()).unwrap());
+        let object = &map.objects[0];
+        let HitObjectKind::Slider(slider) = &object.kind else { panic!("test map has a slider") };
+        let tick_index = slider.nested.iter().position(|n| n.kind == NestedKind::Tick).expect("test slider has a tick");
+        let tick_time = slider.nested[tick_index].start_time;
+        let base = object.stacked_position();
+        let at = |time: f64| {
+            let p = slider.position_at_time(time);
+            [base.x + p.x, base.y + p.y]
+        };
+
+        // The next precomputed 16 ms pass after the tick, with the slider held normally.
+        let start = object.start_time - 2000.0;
+        let end = object.stacked_end_position();
+        let probe_frames = vec![
+            ReplayFrame { time: start, x: base.x, y: base.y, left: false, right: false },
+            ReplayFrame { time: object.start_time, x: base.x, y: base.y, left: true, right: false },
+            ReplayFrame { time: object.end_time + 100.0, x: end.x, y: end.y, left: false, right: false },
+        ];
+        let probe = Replay::from_frames(&map, &probe_frames);
+        let next_pass = probe.inputs.iter().map(|f| f.time).find(|&t| t > tick_time).expect("a precomputed pass after the tick");
+        let gap = next_pass - tick_time;
+        assert!(gap > 1.0, "the tick is not on the 16 ms grid: gap {gap}");
+        let live_tick = tick_time + gap * 0.25;
+        let release = tick_time + gap * 0.5;
+        let target = tick_time + gap * 0.75;
+        let release_pos = at(release);
+        let frames = vec![
+            ReplayFrame { time: start, x: base.x, y: base.y, left: false, right: false },
+            ReplayFrame { time: object.start_time, x: base.x, y: base.y, left: true, right: false },
+            ReplayFrame { time: release, x: release_pos[0], y: release_pos[1], left: false, right: false },
+        ];
+        let mut replay = Replay::from_frames(&map, &frames);
+        let n = replay.inputs.partition_point(|f| f.time <= target);
+        let mut precomputed = PlayMode::new(Arc::clone(&map));
+        precomputed.rebuild_replay(&replay.inputs[..n]);
+        assert_eq!(
+            precomputed.judge().slider_nested_result(0, tick_index).map(|r| r.0),
+            Some(HitResult::LargeTickMiss),
+            "the 16 ms prefix misses the tick before the release"
+        );
+
+        let mut live = vec![start];
+        let mut t = start + 4.0;
+        while t < release {
+            live.push(t);
+            t += 4.0;
+        }
+        live.push(live_tick);
+        live.push(release);
+        live.sort_by(f64::total_cmp);
+        live.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        for t in live {
+            replay.advance(t, |_| {});
+        }
+
+        let mut play = PlayMode::new(Arc::clone(&map));
+        replay.seek_play(target, &mut play);
+        assert_eq!(
+            play.judge().slider_nested_result(0, tick_index).map(|r| r.0),
+            Some(HitResult::LargeTickHit),
+            "the live tick hit survives the forward seek"
+        );
     }
 }

@@ -68,7 +68,59 @@ impl App {
         self.exits_with_overlay().then_some(self.pointer)
     }
 
+    /// The window stopped being the foreground window.
+    fn focus_lost(&mut self) {
+        // The play waits while another window has the focus; held keys cannot be released from here.
+        // Clear the focus flag first, so the queued reports and the pause never warp the host cursor
+        // (another window owns the desktop pointer now).
+        self.feed.sens.focused = false;
+        self.clear_early_redraw();
+        // Reports stamped before the loss are still judged first, as for any other window event.
+        self.drain_input();
+        self.forget_held_keys();
+        // Timed, muted autoplay runs unattended. Window activation can briefly lose focus on startup.
+        if self.args.auto && self.args.mute && self.args.exit_after.is_some() {
+            return;
+        }
+        if self.resume.waiting {
+            // lazer: Player.Pause while IsResuming: CancelResume, then the PauseOverlay again
+            self.open_pause();
+        } else if !self.pause.paused && self.screen == PlayPhase::Play {
+            // lazer: Player.updatePauseOnFocusLostState: no pause during a break, and a pause the
+            // cooldown refuses is rescheduled until it can happen (see `tick_focus_pause`)
+            if self.in_break() || self.pause_cooldown_active() {
+                self.pause.focus_pending = true;
+            } else if self.lazer_overlays() {
+                // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
+                self.open_pause();
+            } else {
+                self.toggle_pause();
+                self.notify("paused: the window lost the focus");
+            }
+        }
+    }
+
+    /// The window became the foreground window again.
+    fn focus_gained(&mut self) {
+        // lazer: Player.updatePauseOnFocusLostState. A pause deferred out of a break or pause cooldown
+        // that became due while unfocused (perhaps during a stalled frame) happens before focus return
+        // cancels it, and before the queued reports after the regain can reach gameplay.
+        self.tick_focus_pause();
+        self.pause.focus_pending = false;
+        self.feed.sens.focused = true;
+        self.clear_early_redraw();
+        self.drain_input();
+    }
+
     pub(crate) fn window_event(&mut self, event: WindowEvent) {
+        if let WindowEvent::Focused(focused) = &event {
+            if *focused {
+                self.focus_gained();
+            } else {
+                self.focus_lost();
+            }
+            return;
+        }
         // Anything the input thread stamped before this event is judged first, so a seek, pause or focus change
         // below never gets in front of a press that came earlier.
         self.drain_input();
@@ -151,39 +203,6 @@ impl App {
                     });
                     crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, n, precise, window);
                 }
-            }
-            WindowEvent::Focused(false) => {
-                // The play waits while another window has the focus; held keys cannot be released from here.
-                // Clear the focus flag first, so the pause this opens never warps the host cursor (another
-                // window owns the desktop pointer now).
-                self.feed.sens.focused = false;
-                self.clear_early_redraw();
-                self.forget_held_keys();
-                // Timed, muted autoplay runs unattended. Window activation can briefly lose focus on startup.
-                if self.args.auto && self.args.mute && self.args.exit_after.is_some() {
-                    return;
-                }
-                if self.resume.waiting {
-                    // lazer: Player.Pause while IsResuming: CancelResume, then the PauseOverlay again
-                    self.open_pause();
-                } else if !self.pause.paused && self.screen == PlayPhase::Play {
-                    // lazer: Player.updatePauseOnFocusLostState: no pause during a break, and a pause the
-                    // cooldown refuses is rescheduled until it can happen (see `tick_focus_pause`)
-                    if self.in_break() || self.pause_cooldown_active() {
-                        self.pause.focus_pending = true;
-                    } else if self.lazer_overlays() {
-                        // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
-                        self.open_pause();
-                    } else {
-                        self.toggle_pause();
-                        self.notify("paused: the window lost the focus");
-                    }
-                }
-            }
-            WindowEvent::Focused(true) => {
-                self.feed.sens.focused = true;
-                self.clear_early_redraw();
-                self.pause.focus_pending = false;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 // The raw thread owns the mouse buttons only while high precision mouse is in force; with it

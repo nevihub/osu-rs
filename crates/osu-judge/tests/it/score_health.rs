@@ -233,21 +233,45 @@ fn score_multipliers_of_the_mods() {
 }
 
 #[test]
-fn no_fail_spends_no_easy_life_but_easy_alone_does() {
-    // lazer: Player.CheckModsAllowFailure runs IApplicableFailOverride.PerformFail in mod order with All():
-    // ModNoFail.PerformFail is false, so with No Fail the Easy mod's PerformFail never runs and no life is spent.
+fn easy_lives_are_spent_before_no_fail_suppresses_the_failure() {
+    // lazer: Player.CheckModsAllowFailure calls IApplicableFailOverride.PerformFail in GameplayState.Mods order
+    // with All(). SelectedMods keep OsuRuleset.GetModsFor(DifficultyReduction) order (OsuModEasy before
+    // OsuModNoFail): ModSelectOverlay.updateFromExternalSelection rebuilds them in AllAvailableMods order, and
+    // OsuRuleset.ConvertFromLegacyMods yields Easy before No Fail too. ModEasyWithExtraLives.PerformFail refills
+    // health to 1, spends a retry and returns false while retries remain, short-circuiting All() before
+    // ModNoFail.PerformFail (false). Once the retries are gone Easy returns true and No Fail's false still
+    // stops the play from failing.
     let mut nf = judge_with_mods(5.0, &circles(30), "EZ+NF");
-    advance(&mut nf, 0.0, 31_000.0);
-    assert_eq!(nf.extra_lives_left(), 2, "EZ+NF spent an Easy life, health {}", nf.health());
-    assert_eq!(nf.health(), 0.0, "EZ+NF health should stay drained, not refilled by a spent life");
-    // but the fail moment is still recorded (lazer's NF golden: would_fail Some(...)): No Fail stops the fail, not the trigger
-    assert!(nf.would_have_failed().is_some(), "EZ+NF should still record the fail moment");
+    let nf_results = advance(&mut nf, 0.0, 31_000.0);
+    let fail = nf.would_have_failed().expect("EZ+NF records the fail condition once Easy's lives are gone");
+    assert_eq!(nf.extra_lives_left(), 0, "EZ+NF should spend both Easy lives before No Fail runs, health {}", nf.health());
+    assert_eq!(nf.health(), 0.0, "after both Easy lives are spent health stays drained");
+    let refills: Vec<usize> = nf_results.iter().enumerate().filter(|(_, j)| j.health == 1.0 && j.health_change < 0.0 && j.health_before + j.health_change < 1e-7).map(|(i, _)| i).collect();
+    assert_eq!(refills.len(), 2, "EZ+NF should refill health twice, at {refills:?}");
+    assert!(refills.iter().all(|&i| i < fail.judgement), "the lives are spent before the recorded fail moment: {refills:?} vs {}", fail.judgement);
+    assert!(nf_results[..fail.judgement].iter().all(|j| j.health > 0.0), "no earlier result is an unrefilled fail condition");
+    assert!(nf_results[fail.judgement].health < 1e-7, "the fail condition after both lives drained health to zero: {}", nf_results[fail.judgement].health);
 
-    // control: Easy alone spends its lives at the fail condition and then fails for real
+    // No Fail still stops enforcement from failing the play after Easy's lives are gone.
+    let mut enforced = judge_with_mods(5.0, &circles(30), "EZ+NF");
+    enforced.set_enforce_fail(true);
+    let enforced_results = advance(&mut enforced, 0.0, 31_000.0);
+    assert_eq!(enforced.extra_lives_left(), 0);
+    assert_eq!(enforced.health(), 0.0);
+    assert!(enforced.would_have_failed().is_some());
+    assert!(!enforced.is_failed(), "No Fail prevents failing");
+    assert_eq!(enforced_results.len(), nf_results.len());
+
+    // control: Easy alone spends the same lives and then fails for real once failure is enforced
     let mut ez = judge_with_mods(5.0, &circles(30), "EZ");
-    advance(&mut ez, 0.0, 31_000.0);
+    ez.set_enforce_fail(true);
+    let ez_results = advance(&mut ez, 0.0, 31_000.0);
     assert_eq!(ez.extra_lives_left(), 0, "EZ alone should have spent both lives");
-    assert!(ez.would_have_failed().is_some(), "EZ alone should record the fail moment once lives are gone");
+    let ez_fail = ez.would_have_failed().expect("EZ alone should record the fail moment once lives are gone");
+    assert!(ez.is_failed(), "EZ alone fails once its lives are gone");
+    assert_eq!((ez_fail.judgement, ez_fail.time), (fail.judgement, fail.time), "both plays fail at the same judgement");
+    let ez_refills: Vec<usize> = ez_results.iter().enumerate().filter(|(_, j)| j.health == 1.0 && j.health_change < 0.0 && j.health_before + j.health_change < 1e-7).map(|(i, _)| i).collect();
+    assert_eq!(ez_refills, refills, "Easy and Easy+No Fail spend the same lives at the same results");
 }
 
 #[test]

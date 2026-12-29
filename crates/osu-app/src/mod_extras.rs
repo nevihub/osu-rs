@@ -63,21 +63,40 @@ impl ModExtras {
         }
     }
 
-    /// How the music plays at `rate`. lazer: `ModNightcore` / `ModDaycore` `ApplyToTrack` add Frequency = the mod's default speed
-    /// change (1.5 / 0.75) and Tempo = rate / default, so the pitch is always that of the default and the speed is the chosen one;
-    /// `RateAdjustModHelper.HandleAudioAdjustments`: DT and HT with `AdjustPitch` scale the frequency by the rate (pitch follows the
-    /// speed), without it the tempo (pitch kept).
-    // lazer: ModNightcore.cs ModNightcore(), RateAdjustModHelper.cs HandleAudioAdjustments
+    /// How the music plays at `rate` with the replay player's playback rate at 1 (the mod's own speed change).
     pub fn speed_mode(&self, rate: f64) -> osu_audio::SpeedMode {
+        self.playback_speed_mode(rate, 1.0)
+    }
+
+    /// How the music plays when the mods set `mod_rate` and the user's playback speed is `user_rate`. lazer:
+    /// `ModNightcore` / `ModDaycore` `ApplyToTrack` add Frequency = the mod's default speed change (1.5 / 0.75) and
+    /// Tempo = mod_rate / default, so the pitch is always that of the default and the speed is the chosen one;
+    /// `RateAdjustModHelper.HandleAudioAdjustments`: DT and HT with `AdjustPitch` scale the frequency by mod_rate (pitch
+    /// follows the speed), without it the tempo (pitch kept). `MasterGameplayClockContainer.addAdjustmentsToTrack` adds
+    /// `UserPlaybackRate` as Frequency on top of the mods' adjustments, so the user's playback speed scales the pitch too
+    /// (a replay's playback speed changes pitch with speed, even when the mods keep it).
+    // lazer: ModNightcore.cs ModNightcore(), RateAdjustModHelper.cs HandleAudioAdjustments,
+    // MasterGameplayClockContainer.cs addAdjustmentsToTrack (UserPlaybackRate is Frequency)
+    pub fn playback_speed_mode(&self, mod_rate: f64, user_rate: f64) -> osu_audio::SpeedMode {
         use osu_audio::SpeedMode;
-        if (rate - 1.0).abs() < 1e-9 {
-            SpeedMode::PreservePitch
-        } else if self.nightcore {
-            SpeedMode::pitch_shifted(if rate > 1.0 { 1.5 } else { 0.75 })
+        let total = mod_rate * user_rate;
+        let mod_pitch = if self.nightcore && mod_rate != 1.0 {
+            if mod_rate > 1.0 { 1.5 } else { 0.75 }
         } else if self.adjust_pitch {
+            mod_rate
+        } else {
+            1.0
+        };
+        let pitch = mod_pitch * user_rate;
+        if (pitch - 1.0).abs() < 1e-9 {
+            SpeedMode::PreservePitch
+        } else if self.nightcore && user_rate == 1.0 {
+            // Keep the mod's fixed pitch when the selected tempo happens to match it.
+            SpeedMode::pitch_shifted(pitch)
+        } else if (pitch - total).abs() < 1e-9 {
             SpeedMode::Resample
         } else {
-            SpeedMode::PreservePitch
+            SpeedMode::pitch_shifted(pitch)
         }
     }
 
@@ -107,8 +126,7 @@ impl ModExtras {
     }
 
     /// These extras as the playfield's: the headless `replay_setup::Extras` of a replay (or of a
-    /// `--mods` split) with its Flashlight in the playfield's settings shape. `adjust_pitch` stays
-    /// off: neither road sets it (only the menu's options do).
+    /// `--mods` split) with its Flashlight in the playfield's settings shape.
     pub fn from_replay(e: &osu_practice::replay_setup::Extras) -> ModExtras {
         ModExtras {
             only_fade_approach_circles: e.only_fade_approach_circles,
@@ -120,7 +138,7 @@ impl ModExtras {
             perfect: e.perfect,
             restart_on_fail: e.restart_on_fail,
             nightcore: e.nightcore,
-            adjust_pitch: false,
+            adjust_pitch: e.adjust_pitch,
             target_practice: e.target_practice,
             metronome: e.metronome,
             blinds: e.blinds,

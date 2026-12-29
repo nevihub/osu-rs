@@ -45,6 +45,8 @@ fn record(mods: &[&str]) -> osu_app::scores::ScoreRecord {
         tail_hit: 0,
         tail_miss: 0,
         max_basic: 0,
+        max_tick: 0,
+        max_tail: 0,
         mods: mods.iter().map(|m| m.to_string()).collect(),
         mod_specs: Vec::new(),
         rate: 1.0,

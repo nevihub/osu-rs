@@ -115,14 +115,16 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
             mod_specs.push(spec);
         }
     }
-    let basic = ["great", "ok", "meh", "miss", "large_tick_hit", "large_tick_miss", "slider_tail_hit", "small_tick_hit", "perfect"];
+    let basic = ["great", "ok", "meh", "miss", "good", "perfect"];
     let max_basic: u32 = basic.iter().map(|k| count(&max, k)).sum();
     let rank = rank_name(s.rank_int);
     // a Classic play's tails are `small_tick_hit` in lazer's statistics (`SliderTailCircle.LegacyTailJudgement`),
     // a plain play's are `slider_tail_hit`: both are this record's tail hits (the results screen puts them back
     // under the result the play's mods were judged with)
     let tail_hit = count(&stats, "slider_tail_hit") + count(&stats, "small_tick_hit");
-    let tail_miss = (count(&max, "slider_tail_hit") + count(&max, "small_tick_hit")).saturating_sub(tail_hit);
+    let max_tick = count(&max, "large_tick_hit");
+    let max_tail = count(&max, "slider_tail_hit").saturating_add(count(&max, "small_tick_hit"));
+    let tail_miss = max_tail.saturating_sub(tail_hit);
     Some(ScoreRecord {
         md5: s.beatmap_md5.to_ascii_lowercase(),
         set_id: None,
@@ -141,6 +143,8 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
         tail_hit,
         tail_miss,
         max_basic,
+        max_tick,
+        max_tail,
         mods: codes,
         mod_specs,
         rate,
@@ -181,7 +185,8 @@ mod tests {
     fn a_lazer_score_becomes_a_record_with_its_mods_speed_and_counts() {
         let r = record_of(&row(r#"[{"acronym":"HD","settings":{}},{"acronym":"DT","settings":{"speed_change":1.3}},{"acronym":"DA","settings":{"approach_rate":9.5}}]"#)).unwrap();
         assert_eq!((r.md5.as_str(), r.score, r.max_combo, r.great, r.ok, r.meh, r.miss), ("abcdef", 812_345, 250, 200, 4, 0, 1));
-        assert_eq!((r.tick_hit, r.tail_hit, r.tail_miss, r.max_basic), (30, 18, 2, 256));
+        assert_eq!((r.tick_hit, r.tail_hit, r.tail_miss, r.max_basic), (30, 18, 2, 205));
+        assert_eq!((r.max_tick, r.max_tail), (31, 20));
         assert_eq!(r.mods, ["HD", "DT", "AR9.5"]);
         assert_eq!(r.rate, 1.3);
         assert_eq!((r.rank.as_str(), r.passed), ("A", true));
@@ -208,6 +213,21 @@ mod tests {
         s.maximum_statistics_json = r#"{"great":205,"small_tick_hit":20}"#.into();
         let r = record_of(&s).unwrap();
         assert_eq!((r.tail_hit, r.tail_miss), (18, 2));
+        assert_eq!((r.max_basic, r.max_tick, r.max_tail), (205, 0, 20));
+    }
+
+    /// A failed/partial lazer score keeps the full map maximums beside the judged counts, as lazer's
+    /// `ScoreProcessor.FailScore` saves them.
+    #[test]
+    fn a_partial_lazer_score_keeps_the_maps_full_tick_and_tail_maximums() {
+        let mut s = row("[]");
+        s.rank_int = -1;
+        s.statistics_json = r#"{"great":10,"large_tick_hit":2,"large_tick_miss":1,"slider_tail_hit":1}"#.into();
+        s.maximum_statistics_json = r#"{"great":40,"large_tick_hit":10,"slider_tail_hit":5}"#.into();
+        let r = record_of(&s).unwrap();
+        assert_eq!((r.tick_hit, r.tick_miss, r.max_tick), (2, 1, 10));
+        assert_eq!((r.tail_hit, r.tail_miss, r.max_tail), (1, 4, 5));
+        assert_eq!((r.max_basic, r.passed, r.rank.as_str()), (40, false, "F"));
     }
 
     #[test]

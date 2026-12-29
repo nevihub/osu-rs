@@ -2,8 +2,9 @@
 //!
 //! lazer: `BeatmapSkinProvidingContainer` puts the map's skin before the user's (`SkinStack::with_beatmap`); `BeatmapSkins` lets its
 //! pictures, drawables and settings answer, `BeatmapColours` its colours, `BeatmapHitsounds` its samples (`crate::sounds`).
-//! With a built-in user skin (Argon, Triangles) and a map that provides legacy resources (a combo font), the container also holds lazer's
-//! classic skin behind the map's pictures: [`MapSkin::classic`].
+//! With a built-in user skin (Argon, Triangles) and a map that provides legacy resources (a combo font or `hitcircle`), the container also
+//! holds lazer's classic skin behind the map's skin: [`MapSkin::classic`] for drawing and [`MapSkinForPlay::classic_fallback`] for the
+//! container's source chain (samples gated by `BeatmapHitsounds`, see `crate::sounds`).
 
 use super::load::Picked;
 use osu_skin::{FileSet, FontPrefixes, Skin, SkinConfig, SkinOptions};
@@ -58,43 +59,70 @@ fn content_key(osu: &[u8], files: &[(String, Vec<u8>)], skins: bool, colours: bo
     format!("map:{}", osu_core::golden::md5_hex(s.as_bytes()))
 }
 
+/// The map's skin for a play and whether lazer's `BeatmapSkinProvidingContainer` keeps its classic fallback behind it.
+pub struct MapSkinForPlay {
+    /// The map's skin for drawing and settings (`None` when it answers nothing or both `BeatmapSkins` and `BeatmapColours` are off).
+    pub skin: Option<MapSkin>,
+    /// lazer: `BeatmapSkinProvidingContainer` inserts `classicFallback` behind the map's skin when the user's skin is not a legacy one
+    /// (here: a built-in skin) and the map provides legacy resources (`OsuLegacySkinTransformer.IsProvidingLegacyResources`). That source
+    /// choice is independent of `BeatmapSkins` and `BeatmapColours`; those only gate the container's picture, drawable, setting and
+    /// colour lookups. Sample lookup through both the map's skin and the classic fallback is gated by `BeatmapHitsounds` (`crate::sounds`).
+    pub classic_fallback: bool,
+}
+
 /// The map's skin for a play with the settings now (`BeatmapSkins`, `BeatmapColours`).
 ///
 /// With a file skin the map's pictures go before it. With a built-in skin (Argon, Triangles) lazer's classic skin is inserted behind the
 /// map's skin when it provides legacy resources (`OsuLegacySkinTransformer.IsProvidingLegacyResources`: a combo font or `hitcircle`), and
 /// only then; with `BeatmapSkins` on the play is classic with the map's pictures over it, with it off the classic skin only answers
-/// colours (see [`MapSkin::classic_colours`]). PROVEN against `reference/golden/mapskin-partial`.
+/// colours (see [`MapSkin::classic_colours`]). PROVEN against `reference/golden/mapskin-partial`. For the classic fallback in the
+/// container's source chain, independent of those two settings, see [`for_play_all`].
 // shortcut: a map whose few pictures include no `hitcircle` and no combo font (a cursor alone, say) would change single pieces of the Argon or
 // Triangles look (`OsuLegacySkinTransformer` over the built-in skin); that map is not drawn at all here, upgrade with a chain that ends in the
 // built-in drawables. With `BeatmapColours` off and `BeatmapSkins` on lazer's classic colours stay out too (the container gates the classic
 // skin); ours answer from the classic file skin there.
 pub fn for_play(skin: Option<&str>, osu: &[u8], names: &[String], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<MapSkin> {
-    for_play_with(skin, osu, names, read, crate::settings::beatmap_skins(), crate::settings::beatmap_colours())
+    for_play_all(skin, osu, names, read).skin
+}
+
+/// [`for_play`] and the classic fallback flag, with the settings now (`BeatmapSkins`, `BeatmapColours`).
+pub fn for_play_all(skin: Option<&str>, osu: &[u8], names: &[String], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> MapSkinForPlay {
+    for_play_all_with(skin, osu, names, read, crate::settings::beatmap_skins(), crate::settings::beatmap_colours())
 }
 
 /// [`for_play`] with the two settings given.
 pub fn for_play_with(skin: Option<&str>, osu: &[u8], names: &[String], read: &dyn Fn(&str) -> Option<Vec<u8>>, skins: bool, colours: bool) -> Option<MapSkin> {
-    if !skins && !colours {
-        return None;
-    }
-    let builtin = super::pick(skin).ok()?.is_none();
-    if builtin {
-        // `IsProvidingLegacyResources` looks at the map's own skin, whatever `BeatmapSkins` says
-        let probe = MapSkin::read(osu, names, read, true, colours)?;
-        if !probe.provides_legacy_resources() || super::classic_dir().is_none() {
-            return None;
-        }
-        if skins {
-            return Some(MapSkin { classic: true, ..probe });
-        }
-        // `BeatmapSkins` off: the container still holds the classic skin behind the map's, and `BeatmapColours` lets both answer colours
-        let mut m = MapSkin::read(osu, names, read, false, colours)?;
-        m.classic_colours = true;
-        return Some(m);
+    for_play_all_with(skin, osu, names, read, skins, colours).skin
+}
+
+/// [`for_play_all`] with the two settings given.
+pub fn for_play_all_with(skin: Option<&str>, osu: &[u8], names: &[String], read: &dyn Fn(&str) -> Option<Vec<u8>>, skins: bool, colours: bool) -> MapSkinForPlay {
+    let Ok(picked) = super::pick(skin) else {
+        return MapSkinForPlay { skin: None, classic_fallback: false };
+    };
+    if picked.is_none() {
+        // lazer: BeatmapSkinProvidingContainer.load (`userSkinIsLegacy`, `beatmapProvidingResources`, `classicFallback`)
+        // `IsProvidingLegacyResources` looks at the map's own skin, whatever `BeatmapSkins` and `BeatmapColours` say: the container
+        // still holds the classic skin behind the map's own skin in its source chain. Those settings gate only what the sources may
+        // answer besides samples; the classic file layer is needed for drawing only when one of them is on.
+        let probe = MapSkin::read(osu, names, read, true, colours);
+        let classic_fallback = probe.as_ref().is_some_and(|p| p.provides_legacy_resources());
+        let skin = if !classic_fallback || super::classic_dir().is_none() || (!skins && !colours) {
+            None
+        } else if skins {
+            probe.map(|p| MapSkin { classic: true, ..p })
+        } else {
+            // `BeatmapSkins` off: the container still holds the classic skin behind the map's, and `BeatmapColours` lets both answer colours
+            MapSkin::read(osu, names, read, false, colours).map(|mut m| {
+                m.classic_colours = true;
+                m
+            })
+        };
+        return MapSkinForPlay { skin, classic_fallback };
     }
     // A map with no skin of its own (the usual one) leaves the chain as the user's skin alone: the loaded pictures are not keyed by its md5, so
     // the next map reuses them instead of reading the user's skin again.
-    MapSkin::read(osu, names, read, skins, colours).filter(|m| !m.is_inert())
+    MapSkinForPlay { skin: MapSkin::read(osu, names, read, skins, colours).filter(|m| !m.is_inert()), classic_fallback: false }
 }
 
 /// The user's skin chain for a play with `map`: [`super::pick`], or lazer's classic skin alone when the map's skin sits over a built-in skin.
@@ -289,6 +317,32 @@ mod tests {
         for (key, provides) in [("ComboPrefix", true), ("HitCirclePrefix", false)] {
             let osu = format!("{OSU}\n[Fonts]\n{key}: fnt\n");
             assert_eq!(MapSkin::read(osu.as_bytes(), &prefixed, &read, true, true).unwrap().provides_legacy_resources(), provides, "{key}");
+        }
+    }
+
+    /// lazer: `BeatmapSkinProvidingContainer` inserts `classicFallback` behind the map's own skin for a built-in user skin whenever
+    /// the map provides legacy resources, whatever `BeatmapSkins` and `BeatmapColours` say; those settings only gate pictures,
+    /// settings and colours. `BeatmapHitsounds` gates samples, which `crate::sounds` applies.
+    #[test]
+    fn builtin_classic_fallback_is_independent_of_skins_and_colours() {
+        let png = {
+            let mut v = Vec::new();
+            image::RgbaImage::new(2, 2).write_to(&mut std::io::Cursor::new(&mut v), image::ImageFormat::Png).unwrap();
+            v
+        };
+        let read = move |_: &str| Some(png.clone());
+        let with_hitcircle: Vec<String> = vec!["hitcircle.png".into()];
+        for (skins, colours) in [(true, true), (true, false), (false, true), (false, false)] {
+            let choice = for_play_all_with(Some("argon"), OSU.as_bytes(), &with_hitcircle, &read, skins, colours);
+            assert!(choice.classic_fallback, "hitcircle provides legacy resources (skins {skins}, colours {colours})");
+            if !skins && !colours {
+                assert!(choice.skin.is_none(), "neither pictures nor colours answer with both gates off");
+            }
+        }
+        let without_resources: Vec<String> = vec!["cursor.png".into()];
+        for (skins, colours) in [(true, true), (false, true), (false, false)] {
+            let choice = for_play_all_with(Some("argon"), OSU.as_bytes(), &without_resources, &read, skins, colours);
+            assert!(!choice.classic_fallback, "a cursor alone provides no legacy resources (skins {skins}, colours {colours})");
         }
     }
 }

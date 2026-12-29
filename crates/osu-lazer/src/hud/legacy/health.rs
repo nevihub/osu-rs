@@ -6,6 +6,7 @@
 use super::skin::{HealthPics, Pic, STABLE_MAGIC_SCALE_FACTOR};
 use crate::hud::feed::HudFrame;
 use crate::hud::util::*;
+use crate::legacy::animation::FrameSchedule;
 use osu_judge::HitResult;
 use osu_ui::*;
 
@@ -239,11 +240,10 @@ pub struct LegacyHealthDisplay {
     base: HealthBase,
     max_fill_width: f32,
     new_style: bool,
-    /// An animated fill: its frames, the time each is shown and the time elapsed since the first update.
+    /// An animated fill: its frames and their schedule (`SkinnableTextureAnimation` with `startAtCurrentTime: false`).
     frames: Vec<Pic>,
-    frame_length: f64,
+    schedule: FrameSchedule,
     animated: bool,
-    frame_time: f64,
     shown_frame: usize,
 }
 
@@ -290,9 +290,8 @@ impl LegacyHealthDisplay {
             max_fill_width,
             new_style,
             frames: pics.fill_frames.clone(),
-            frame_length: pics.fill_frame_length_ms,
+            schedule: FrameSchedule::new(pics.fill_frame_length_ms, pics.fill_frames.len()),
             animated: pics.fill_animated && pics.fill_frames.len() > 1 && pics.fill_frames.iter().all(|f| f.single().is_some()),
-            frame_time: 0.0,
             shown_frame: 0,
         }
     }
@@ -322,9 +321,11 @@ impl LegacyHealthDisplay {
         }
         self.marker.update(tree, current);
         if self.animated {
-            // TextureAnimation: the frame follows the time elapsed since the first update
-            self.frame_time += base.elapsed.max(0.0);
-            let i = ((self.frame_time / self.frame_length) as usize) % self.frames.len();
+            // `SkinnableTextureAnimation(startAtCurrentTime: false)`: the position is the HUD clock's time
+            // (`AnimationClockComposite.LoadComplete` moves `manualClock` to the clock time), wrapped by the
+            // accumulated duration and advancing on `PlaybackPosition >= DisplayEndTime`.
+            let position = self.schedule.playback_position(frame.time, true);
+            let i = self.schedule.frame_index(position, self.shown_frame);
             if i != self.shown_frame {
                 self.shown_frame = i;
                 tree.set_texture(self.fill_sprite, self.frames[i].single().cloned());
@@ -336,7 +337,49 @@ impl LegacyHealthDisplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hud::feed::HudState;
     use crate::hud::legacy::SkinImage;
+
+    fn fill_width(tree: &Tree, display: &LegacyHealthDisplay) -> u32 {
+        tree.node(display.fill_sprite).sprite.as_ref().and_then(|s| s.texture.as_ref()).map(|t| t.width()).unwrap_or(0)
+    }
+
+    #[test]
+    fn animated_fill_frames_follow_the_hud_clock_and_accumulated_boundaries() {
+        let length = 1000.0 / 60.0;
+        let widths = [4u32, 5, 6, 7, 8, 9, 10];
+        let fill_frames = widths
+            .iter()
+            .map(|&w| {
+                Pic::from_image(SkinImage { name: format!("scorebar-colour-{w}"), width: w, height: 1, scale: 1.0, rgba: vec![255; (w * 4) as usize].into() }, "health-test")
+                    .expect("picture")
+            })
+            .collect();
+        let pics = HealthPics { bg: None, new_style: false, fill_frames, fill_frame_length_ms: length, fill_animated: true, marker: None, ki: None, ki_danger: None, ki_danger2: None };
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let mut display = LegacyHealthDisplay::add(&mut tree, root, &pics);
+        let mut shown_width = |tree: &mut Tree, time: f64| {
+            display.update(tree, &HudFrame { time, state: HudState::default(), cursor: Vec2::ZERO, judgements: &[] });
+            fill_width(tree, &display)
+        };
+        let mut end = 0.0;
+        let mut ends = Vec::new();
+        for _ in 0..7 {
+            end += length;
+            ends.push(end);
+        }
+        // `startAtCurrentTime: false`: the frame follows the HUD clock's time, not the time since the first update.
+        assert_eq!(shown_width(&mut tree, 50.1), widths[3]);
+        // Six frames accumulate to 100.00000000000001 ms, so 100 ms is still frame 5 (division would give 6).
+        assert_eq!(shown_width(&mut tree, 100.0), widths[5]);
+        // At the accumulated end itself the next frame starts; just before a boundary the previous frame stays.
+        assert_eq!(shown_width(&mut tree, ends[5]), widths[6]);
+        assert_eq!(shown_width(&mut tree, ends[0] - 1e-9), widths[0]);
+        assert_eq!(shown_width(&mut tree, ends[0]), widths[1]);
+        // Looping wraps at the accumulated duration, not at a multiple of the frame length.
+        assert_eq!(shown_width(&mut tree, ends[6]), widths[0]);
+    }
 
     #[test]
     fn a_missing_low_health_picture_clears_the_old_marker() {

@@ -19,6 +19,7 @@ pub use draw::{follow_state, PieceArgs, SpinnerArgs};
 pub use load::{builtin_hud, builtin_of_class, chosen_class, classic_dir, classic_skin, load, load_skins, load_skins_with_map, load_with_map, load_with_map_scope, pick, pick_classic_for_builtin, BuiltinHud, LoadScope, Picked, Selection};
 pub(crate) use load::{load_opened, menu_background_texture, open_skin, release_other_skins, skin_key, skin_reusable, skin_sound, skin_texture, widen, LegacyLoad, OpenedSkin};
 
+use osu_lazer::legacy::animation::FrameSchedule;
 use osu_render::{Blend, Color, Scene, SpriteFont, SpriteId};
 
 /// One picture: its renderer id and the size it is drawn at in playfield units (picture pixels divided by the
@@ -57,18 +58,22 @@ pub struct Anim {
     /// Milliseconds per frame (ignored for one frame).
     pub frame_ms: f64,
     pub looping: bool,
+    /// `Animation.AddFrame` display end times, built once when the animation is created.
+    schedule: FrameSchedule,
 }
 
 impl Anim {
+    pub fn new(frames: Vec<Img>, frame_ms: f64, looping: bool) -> Anim {
+        let schedule = FrameSchedule::new(frame_ms.max(1e-3), frames.len());
+        Anim { frames, frame_ms, looping, schedule }
+    }
+
     /// The frame shown `e` ms after the animation started. lazer: `TextureAnimation` playback.
     pub fn at(&self, e: f64) -> &Img {
-        let n = self.frames.len();
-        if n == 1 || e <= 0.0 {
+        if self.frames.len() == 1 {
             return &self.frames[0];
         }
-        // Match the boundary tolerance in osu_lazer::legacy::animation (250 ms at 60 fps is frame 15).
-        let i = ((e + 1e-7) / self.frame_ms.max(1e-3)) as usize;
-        &self.frames[if self.looping { i % n } else { i.min(n - 1) }]
+        &self.frames[self.schedule.frame_at(e, self.looping)]
     }
 }
 
@@ -356,13 +361,36 @@ mod tests {
     #[test]
     fn anim_frames_loop_or_stop() {
         let img = |w: f32| Img { id: None, size: [w, w], px: [w, w] };
-        let a = Anim { frames: vec![img(1.0), img(2.0), img(3.0)], frame_ms: 10.0, looping: true };
+        let a = Anim::new(vec![img(1.0), img(2.0), img(3.0)], 10.0, true);
         assert_eq!(a.at(0.0).size[0], 1.0);
         assert_eq!(a.at(15.0).size[0], 2.0);
         assert_eq!(a.at(35.0).size[0], 1.0);
-        let fast = Anim { frames: (0..16).map(|i| img(i as f32)).collect(), frame_ms: 1000.0 / 60.0, looping: true };
+        let fast = Anim::new((0..16).map(|i| img(i as f32)).collect(), 1000.0 / 60.0, true);
         assert_eq!((fast.at(249.0).size[0], fast.at(250.0).size[0]), (14.0, 15.0));
-        let b = Anim { looping: false, ..a };
+        let b = Anim::new(a.frames.clone(), a.frame_ms, false);
         assert_eq!(b.at(1000.0).size[0], 3.0);
+    }
+
+    #[test]
+    fn anim_at_uses_the_accumulated_frame_schedule() {
+        let img = |w: f32| Img { id: None, size: [w, w], px: [w, w] };
+        let frames = |n: usize| (0..n).map(|i| img(i as f32)).collect::<Vec<_>>();
+        let length = 1000.0 / 60.0;
+        // Six 60 fps frames accumulate to 100.00000000000001 ms, so 100 ms is still frame 5: not
+        // frame 6 (seven frames) and not wrapped to frame 0 (six looping frames).
+        for looping in [true, false] {
+            let six = Anim::new(frames(6), length, looping);
+            let seven = Anim::new(frames(7), length, looping);
+            assert_eq!(six.at(100.0).size[0], 5.0, "6 frames, looping {looping}");
+            assert_eq!(seven.at(100.0).size[0], 5.0, "7 frames, looping {looping}");
+        }
+        // lazer: Animation.updateFrameIndex advances at PlaybackPosition >= DisplayEndTime.
+        // At the sixth end, a loop wraps, a finished animation holds, and a longer one advances.
+        let end = 100.00000000000001;
+        assert_eq!(Anim::new(frames(6), length, true).at(end).size[0], 0.0);
+        assert_eq!(Anim::new(frames(6), length, false).at(end).size[0], 5.0);
+        let seven = Anim::new(frames(7), length, false);
+        assert_eq!(seven.at(end).size[0], 6.0);
+        assert_eq!(seven.at(1000.0).size[0], 6.0);
     }
 }

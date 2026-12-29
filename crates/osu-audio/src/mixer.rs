@@ -618,7 +618,7 @@ impl Mixer {
                     let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
                     let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
                     let prev_reset = transport.as_ref().is_some_and(|t| t.reset_processor);
-                    let continuous = transport.as_ref().is_none_or(|t| t.continuous && !t.reset_processor);
+                    let continuous = transport.as_ref().is_none_or(|t| t.continuous);
                     transport = Some(PendingTransport {
                         epoch,
                         seek_epoch: prev_seek,
@@ -641,7 +641,7 @@ impl Mixer {
                     let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
                     let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
                     let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
-                    let continuous = transport.as_ref().is_none_or(|t| t.continuous && !t.reset_processor);
+                    let continuous = transport.as_ref().is_none_or(|t| t.continuous);
                     transport = Some(PendingTransport {
                         epoch,
                         seek_epoch: prev_seek,
@@ -1229,6 +1229,43 @@ mod tests {
         assert_eq!(of(&m, 0), 1);
         assert_eq!(of(&m, 1), 1);
         assert!(m.voices.iter().all(|v| v.gameplay == (v.id.0 == 1)));
+    }
+
+    #[test]
+    fn a_rate_and_speed_mode_change_in_one_callback_stays_continuous() {
+        for mode_first in [true, false] {
+            let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
+            let (mut tx, rx) = RingBuffer::new(16);
+            let (g_tx, _g_rx) = RingBuffer::new(16);
+            let mut m = Mixer::new(
+                rx,
+                g_tx,
+                shared.clock.clone(),
+                shared.stats.clone(),
+                shared.volumes.clone(),
+                shared.track_fx.clone(),
+                shared.triggers.clone(),
+                shared.loops.clone(),
+                shared.sample_ids.clone(),
+                48_000,
+                2,
+                0.0,
+                SpeedMode::default(),
+                false,
+            );
+            let processor = crate::resample::make_speed_processor(SpeedMode::pitch_shifted(0.5), 48_000);
+            if mode_first {
+                tx.push(Cmd::SetSpeedProcessor { epoch: 1, at_time_ns: 10, map_ms: 250.0, processor }).unwrap();
+                tx.push(Cmd::SetRate { epoch: 2, at_time_ns: 11, map_ms: 250.0, rate: 1.0 }).unwrap();
+            } else {
+                tx.push(Cmd::SetRate { epoch: 1, at_time_ns: 10, map_ms: 250.0, rate: 1.0 }).unwrap();
+                tx.push(Cmd::SetSpeedProcessor { epoch: 2, at_time_ns: 11, map_ms: 250.0, processor }).unwrap();
+            }
+            let tr = m.drain_commands(12).expect("a transport");
+            assert!(tr.continuous, "mode_first={mode_first}: a live rate/mode change must keep the stream");
+            assert!(tr.reset_processor, "mode_first={mode_first}: the new processor starts at the written position");
+            assert_eq!(tr.rate, 1.0);
+        }
     }
 
 }

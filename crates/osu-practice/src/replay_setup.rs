@@ -45,6 +45,9 @@ pub struct Extras {
     pub restart_on_fail: bool,
     /// Nightcore (speed above 1) or Daycore (below 1) instead of Double Time or Half Time.
     pub nightcore: bool,
+    /// lazer: `OsuModDoubleTime.AdjustPitch` / `OsuModHalfTime.AdjustPitch`: the speed change is a
+    /// frequency adjustment (pitch follows the speed) rather than a tempo adjustment (pitch kept).
+    pub adjust_pitch: bool,
     pub target_practice: bool,
     /// Target Practice's metronome ticks.
     pub metronome: bool,
@@ -130,6 +133,23 @@ pub fn split_codes_with(codes: &str, fun_error: &dyn Fn(&str) -> Option<String>)
                 }
                 core.push(code);
             }
+            up if up == "DT" || up.starts_with("DT:") || up == "HT" || up.starts_with("HT:") => {
+                // lazer: OsuModDoubleTime/OsuModHalfTime `AdjustPitch` (a replay also carries it in its ApiMod settings)
+                if let Some((_, settings)) = code.split_once(':') {
+                    for a in settings.split(';').filter(|s| !s.is_empty()) {
+                        if let Some((k, v)) = a.split_once('=')
+                            && k.eq_ignore_ascii_case("AdjustPitch")
+                        {
+                            extras.adjust_pitch = match v.to_ascii_lowercase().as_str() {
+                                "true" => true,
+                                "false" => false,
+                                _ => return Err(format!("{up}: AdjustPitch needs true or false, got {v:?}")),
+                            };
+                        }
+                    }
+                }
+                core.push(code);
+            }
             "NF" => extras.no_fail = true,
             up if up == "SD" || up.starts_with("SD:") || up == "PF" || up.starts_with("PF:") => {
                 // `SD:Restart=true` (lazer's property names; PF restarts by default, SD does not)
@@ -160,6 +180,11 @@ pub fn split_codes_with(codes: &str, fun_error: &dyn Fn(&str) -> Option<String>)
                 extras.metronome = !up.contains("METRONOME=FALSE");
                 core.push(code);
             }
+            up if up == "NC" || up.starts_with("NC:") || up == "DC" || up.starts_with("DC:") => {
+                // osu-core applies the speed; the nightcore/daycore pitch and beats are an extra (as menu/replay set them)
+                extras.nightcore = true;
+                core.push(code);
+            }
             "BL" => extras.blinds = true,
             "CN" => extras.cinema = true,
             "TD" => extras.touch_device = true,
@@ -187,9 +212,9 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
 }
 
 /// The mods of a replay file: osu-core's and the extras', with the speed the file's speed mod names (a Double Time or Half Time without
-/// a `speed_change` is lazer's default 1.5 or 0.75; Nightcore and Daycore are the same speeds with the sound of the mod).
-/// `unavailable` names the acronyms this game does not play (the Fun mods): those are dropped, with a line, so the
-/// replay still opens.
+/// a `speed_change` is lazer's default 1.5 or 0.75; Nightcore and Daycore are the same speeds with the sound of the mod) and
+/// Double Time / Half Time's `adjust_pitch` (frequency vs tempo). `unavailable` names the acronyms this game does not play (the Fun
+/// mods): those are dropped, with a line, so the replay still opens.
 pub fn setup_of_with(osr: &Osr, unavailable: &dyn Fn(&str) -> bool) -> Result<Setup, String> {
     let mut list: Vec<ApiMod> = match &osr.info {
         Some(i) if !i.mods.is_empty() || osr.legacy_mods == 0 => i.mods.clone(),
@@ -207,7 +232,7 @@ pub fn setup_of_with(osr: &Osr, unavailable: &dyn Fn(&str) -> bool) -> Result<Se
         }
     }
     let mut codes: Vec<String> = Vec::new();
-    let (mut rate, mut nightcore, mut only_fade) = (None, false, false);
+    let (mut rate, mut nightcore, mut adjust_pitch, mut only_fade) = (None, false, false, false);
     for m in &list {
         match m.acronym.as_str() {
             // lazer's Touch Device, Autoplay and ScoreV2 mods have no play in this game: drop them (the legacy-bits
@@ -221,6 +246,10 @@ pub fn setup_of_with(osr: &Osr, unavailable: &dyn Fn(&str) -> bool) -> Result<Se
             "DT" | "NC" | "HT" | "DC" => {
                 let faster = matches!(m.acronym.as_str(), "DT" | "NC");
                 nightcore |= matches!(m.acronym.as_str(), "NC" | "DC");
+                if matches!(m.acronym.as_str(), "DT" | "HT") {
+                    // lazer: ModDoubleTime/ModHalfTime AdjustPitch; Frequency when on, Tempo when off
+                    adjust_pitch = m.settings.get("adjust_pitch").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                }
                 rate = Some(m.settings.get("speed_change").and_then(serde_json::Value::as_f64).unwrap_or(if faster { 1.5 } else { 0.75 }));
                 codes.push(if faster { "DT" } else { "HT" }.to_string());
             }
@@ -234,6 +263,7 @@ pub fn setup_of_with(osr: &Osr, unavailable: &dyn Fn(&str) -> bool) -> Result<Se
     }
     let (core, mut extras) = split_codes(&codes.join("+"))?;
     extras.nightcore = nightcore;
+    extras.adjust_pitch = adjust_pitch;
     extras.only_fade_approach_circles = only_fade;
     let mut mods = Mods::from_codes(&core).map_err(|e| format!("the replay's mods: {e}"))?;
     if let Some(r) = rate {
@@ -242,4 +272,79 @@ pub fn setup_of_with(osr: &Osr, unavailable: &dyn Fn(&str) -> bool) -> Result<Se
     // No Fail, Blinds, Flashlight and only-fade Hidden reach the judge's mods (the score multiplier) from the extras
     extras.apply_score_flags(&mut mods);
     Ok(Setup { mods, extras })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_replay::SoloScoreInfo;
+    use std::collections::BTreeMap;
+
+    fn with_mod(acronym: &str, settings: &[(&str, serde_json::Value)]) -> Osr {
+        let mut osr = Osr::new(&"a".repeat(32), "tester");
+        osr.version = osu_replay::FIRST_LAZER_VERSION;
+        osr.info = Some(SoloScoreInfo {
+            mods: vec![ApiMod { acronym: acronym.to_string(), settings: settings.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect::<BTreeMap<_, _>>() }],
+            ..SoloScoreInfo::default()
+        });
+        osr
+    }
+
+    #[test]
+    fn replay_speed_mods_keep_adjust_pitch_for_frequency_vs_tempo() {
+        // lazer: ModDoubleTime/ModHalfTime AdjustPitch is a saved ApiMod setting; true scales Frequency (pitch follows
+        // speed), false scales Tempo (pitch kept).
+        let dt = setup_of(&with_mod("DT", &[("speed_change", serde_json::json!(1.25)), ("adjust_pitch", serde_json::json!(true))])).unwrap();
+        assert_eq!(dt.mods.rate, 1.25);
+        assert!(dt.extras.adjust_pitch && !dt.extras.nightcore);
+        let dt_default = setup_of(&with_mod("DT", &[("speed_change", serde_json::json!(1.25))])).unwrap();
+        assert!(!dt_default.extras.adjust_pitch && !dt_default.extras.nightcore);
+        let ht = setup_of(&with_mod("HT", &[("speed_change", serde_json::json!(0.8)), ("adjust_pitch", serde_json::json!(true))])).unwrap();
+        assert_eq!(ht.mods.rate, 0.8);
+        assert!(ht.extras.adjust_pitch);
+        // Nightcore and Daycore always choose their own fixed pitch, so a stray key does not turn AdjustPitch on.
+        let nc = setup_of(&with_mod("NC", &[("speed_change", serde_json::json!(1.3)), ("adjust_pitch", serde_json::json!(true))])).unwrap();
+        assert!(nc.extras.nightcore && !nc.extras.adjust_pitch);
+        // The --mods path carries the same setting into the app's extras.
+        let (_, extras) = split_codes("DT:AdjustPitch=true").unwrap();
+        assert!(extras.adjust_pitch);
+        let (_, extras) = split_codes("HT:AdjustPitch=false").unwrap();
+        assert!(!extras.adjust_pitch);
+    }
+
+    #[test]
+    fn replay_accuracy_challenge_reads_lazers_numeric_enum_values() {
+        // lazer: APIMod carries enums as numbers ("1" Standard, "0" MaximumAchievable); Bindable<T>.Parse uses Enum.Parse.
+        for (value, want) in [(serde_json::json!(1), osu_core::AccuracyMode::Standard), (serde_json::json!(0), osu_core::AccuracyMode::MaximumAchievable), (serde_json::json!("1"), osu_core::AccuracyMode::Standard)] {
+            let setup = setup_of(&with_mod("AC", &[("accuracy_judge_mode", value), ("minimum_accuracy", serde_json::json!(0.97))])).unwrap();
+            let ac = setup.mods.assist.accuracy_challenge.expect("Accuracy Challenge");
+            assert_eq!(ac.mode, want);
+            assert_eq!(ac.minimum_accuracy, 0.97);
+        }
+    }
+
+    #[test]
+    fn nightcore_and_daycore_split_keep_the_flag_and_settings() {
+        for (code, rate) in [("NC", 1.5), ("NC:SpeedChange=1.3", 1.3), ("DC", 0.75), ("DC:SpeedChange=0.8", 0.8)] {
+            let (core, extras) = split_codes(code).unwrap();
+            assert_eq!(core, code);
+            assert!(extras.nightcore, "{code}");
+            let mods = Mods::from_codes(&core).unwrap();
+            assert_eq!(mods.rate, rate, "{code}");
+        }
+        let (core, extras) = split_codes("HD+NF+FL+NC").unwrap();
+        assert_eq!(core, "HD+FL+NC");
+        assert!(extras.nightcore && extras.no_fail && extras.flashlight.is_some());
+        let (core, extras) = split_codes("hd+dc").unwrap();
+        assert_eq!(core, "hd+dc");
+        assert!(extras.nightcore);
+        assert_eq!(Mods::from_codes(&core).unwrap().rate, 0.75);
+    }
+
+    #[test]
+    fn nightcore_daycore_keep_split_conflict_checks() {
+        assert!(split_codes("HD+TC+NC").is_err());
+        assert!(split_codes("NF+SD+NC").is_err());
+        assert!(split_codes("NC:SpeedChange=1.3+HD").unwrap().1.nightcore);
+    }
 }

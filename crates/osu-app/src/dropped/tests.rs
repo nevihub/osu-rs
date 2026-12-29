@@ -127,6 +127,10 @@ fn a_stable_replay_imports_with_its_converted_score_or_is_refused() {
     let converted = osu_pp::standardised_from_legacy(&osu_text(), &input).unwrap().total_score as u64;
     assert_eq!(rec.score, converted, "lazers converted score");
     assert_ne!(rec.score, 12_345, "not stable's raw total");
+    // a stable-written file has no tick, tail or maximum counts, and keeps the legacy basic accuracy
+    assert_eq!((rec.tick_hit, rec.tick_miss, rec.tail_hit, rec.tail_miss, rec.max_basic, rec.max_tick, rec.max_tail, rec.spinner), (0, 0, 0, 0, 0, 0, 0, Default::default()));
+    let legacy_accuracy = (300.0 * 90.0 + 100.0 * 5.0 + 50.0 * 3.0) / (300.0 * 100.0);
+    assert!((rec.accuracy - legacy_accuracy).abs() < 1e-12, "{}", rec.accuracy);
 
     let src = osr_file(tmp.path(), &md5, stable);
     assert!(import_osr(&src, &tmp.path().join("replays2")).is_err(), "no library, no conversion, no import");
@@ -259,4 +263,110 @@ fn the_rank_a_replay_names_decides_pass_and_rank() {
     let rec = import_osr(&src, &tmp.path().join("replays")).unwrap();
     assert!(rec.passed);
     assert_eq!(rec.rank, "B");
+}
+
+/// A modern replay without `maximum_statistics` gets lazer's `PopulateMaximumStatistics` maximums (basic results and
+/// unrecognised results under Great, ticks under their hit result, ignored and bonus results skipped), and lazer's
+/// `ComputeAccuracy` over the two maps.
+#[test]
+fn a_modern_replay_without_maximum_statistics_populates_them_as_lazer_does() {
+    let mut osr = osu_replay::Osr::new(&"e".repeat(32), "tester");
+    osr.health_graph = "0|100,100|50,".into();
+    osr.set_date_ms(1_700_000_000_000);
+    osr.info = Some(osu_replay::SoloScoreInfo {
+        statistics: [
+            ("great".to_string(), 10),
+            ("ok".to_string(), 2),
+            ("miss".to_string(), 1),
+            ("large_tick_hit".to_string(), 4),
+            ("large_tick_miss".to_string(), 2),
+            ("small_bonus".to_string(), 5),
+            ("ignore_miss".to_string(), 3),
+        ]
+        .into(),
+        rank: Some("A".into()),
+        ..Default::default()
+    });
+    let rec = record_of_replay(&osr, "t".into(), "d".into(), None, None).unwrap();
+    assert_eq!((rec.great, rec.ok, rec.meh, rec.miss), (10, 2, 0, 1));
+    assert_eq!((rec.tick_hit, rec.tick_miss, rec.tail_hit, rec.tail_miss), (4, 2, 0, 0));
+    assert_eq!((rec.max_basic, rec.max_tick, rec.max_tail, rec.spinner.small_hit, rec.spinner.small_max, rec.spinner.large_hit, rec.spinner.large_max), (13, 6, 0, 5, 0, 0, 0));
+    let expected = (300.0 * 10.0 + 100.0 * 2.0 + 30.0 * 4.0) / (300.0 * 13.0 + 30.0 * 6.0);
+    assert!((rec.accuracy - expected).abs() < 1e-12, "{} vs {expected}", rec.accuracy);
+    assert_eq!((rec.passed, rec.rank.as_str()), (true, "A"));
+}
+
+/// A Classic lazer replay's slider tails are `small_tick_hit` / `small_tick_miss` in its statistics and
+/// `small_tick_hit` in its maximum statistics; their accuracy base is 10, not 150.
+#[test]
+fn a_classic_lazer_replay_reads_its_small_tick_tails_and_accuracy() {
+    let mut osr = osu_replay::Osr::new(&"f".repeat(32), "tester");
+    osr.health_graph = "0|100,100|50,".into();
+    osr.set_date_ms(1_700_000_000_000);
+    osr.info = Some(osu_replay::SoloScoreInfo {
+        mods: vec![osu_replay::ApiMod { acronym: "CL".into(), settings: Default::default() }],
+        statistics: [("great".to_string(), 10), ("small_tick_hit".to_string(), 3), ("small_tick_miss".to_string(), 1)].into(),
+        maximum_statistics: [("great".to_string(), 12), ("small_tick_hit".to_string(), 4)].into(),
+        rank: Some("A".into()),
+        ..Default::default()
+    });
+    let rec = record_of_replay(&osr, "t".into(), "d".into(), None, None).unwrap();
+    assert_eq!((rec.great, rec.ok, rec.meh, rec.miss), (10, 0, 0, 0));
+    assert_eq!((rec.tick_hit, rec.tick_miss, rec.tail_hit, rec.tail_miss), (0, 0, 3, 1));
+    assert_eq!((rec.max_basic, rec.max_tick, rec.max_tail), (12, 0, 4));
+    let expected = (300.0 * 10.0 + 10.0 * 3.0) / (300.0 * 12.0 + 10.0 * 4.0);
+    assert!((rec.accuracy - expected).abs() < 1e-12, "{} vs {expected}", rec.accuracy);
+    assert!(rec.classic_slider_tails(), "{:?} {:?}", rec.mods, rec.mod_specs);
+}
+
+/// A failed/partial lazer replay carries the map's full tick/tail maximums with only the judged counts in its
+/// statistics (lazer: `ScoreProcessor.FailScore`). The record keeps both: the judged hits/misses and the map's full
+/// totals (a plain lazer file's missed tails are inferred from the maximum minus the hits, as before).
+#[test]
+fn a_partial_lazer_replay_keeps_the_maps_full_tick_and_tail_maximums() {
+    let mut osr = osu_replay::Osr::new(&"1".repeat(32), "tester");
+    osr.health_graph = "0|100,100|0,".into();
+    osr.set_date_ms(1_700_000_000_000);
+    osr.info = Some(osu_replay::SoloScoreInfo {
+        statistics: [
+            ("great".to_string(), 10),
+            ("large_tick_hit".to_string(), 2),
+            ("large_tick_miss".to_string(), 1),
+            ("slider_tail_hit".to_string(), 1),
+        ]
+        .into(),
+        maximum_statistics: [("great".to_string(), 40), ("large_tick_hit".to_string(), 10), ("slider_tail_hit".to_string(), 5)].into(),
+        rank: Some("F".into()),
+        ..Default::default()
+    });
+    let rec = record_of_replay(&osr, "t".into(), "d".into(), None, None).unwrap();
+    assert_eq!((rec.tick_hit, rec.tick_miss, rec.max_tick), (2, 1, 10));
+    assert_eq!((rec.tail_hit, rec.tail_miss, rec.max_tail), (1, 4, 5));
+    assert_eq!((rec.max_basic, rec.passed, rec.rank.as_str()), (40, false, "F"));
+    let expected = (300.0 * 10.0 + 30.0 * 2.0 + 150.0 * 1.0) / (300.0 * 40.0 + 30.0 * 10.0 + 150.0 * 5.0);
+    assert!((rec.accuracy - expected).abs() < 1e-12, "{} vs {expected}", rec.accuracy);
+}
+
+/// A failed/partial replay written by this game keeps its judged tail misses (no invented misses for tails it never
+/// reached), while its maximum statistics still hold the map's full totals.
+#[test]
+fn an_own_partial_replay_keeps_its_judged_tail_misses() {
+    let mut rec = crate::scores::tests::sample(&"2".repeat(32), 1, 1, false);
+    rec.rank = "F".into();
+    rec.tick_hit = 2;
+    rec.tick_miss = 1;
+    rec.max_tick = 10;
+    rec.tail_hit = 1;
+    rec.tail_miss = 0;
+    rec.max_tail = 5;
+    let frames = [osu_judge::ReplayFrame { time: 0.0, x: 1.0, y: 2.0, left: false, right: false }];
+    let osr = crate::replays::osr_of(&rec, &frames, 14);
+    let decoded = osu_replay::Osr::decode(&osr.encode().unwrap()).unwrap();
+    let info = decoded.info.as_ref().unwrap();
+    assert_eq!(info.maximum_statistics.get("large_tick_hit"), Some(&10));
+    assert_eq!(info.maximum_statistics.get("slider_tail_hit"), Some(&5));
+    assert!(!info.statistics.contains_key("ignore_miss"), "no tail was judged missed");
+    let back = record_of_replay(&decoded, "t".into(), "d".into(), None, None).unwrap();
+    assert_eq!((back.tick_hit, back.tick_miss, back.max_tick), (2, 1, 10));
+    assert_eq!((back.tail_hit, back.tail_miss, back.max_tail), (1, 0, 5));
 }

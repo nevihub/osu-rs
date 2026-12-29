@@ -33,6 +33,37 @@ fn rate_is_the_mods_rate() {
 }
 
 #[test]
+fn nightcore_and_daycore_get_the_nightcore_flag_and_rate() {
+    for (code, rate, play_code) in [
+        ("NC", 1.5, "NC"),
+        ("NC:SpeedChange=1.3", 1.3, "NC"),
+        ("DC", 0.75, "DC"),
+        ("DC:SpeedChange=0.8", 0.8, "DC"),
+    ] {
+        let a = parse_words(&format!("song --mods {code}")).unwrap();
+        assert!(a.extras.nightcore, "{code}");
+        assert_eq!(a.mods.rate, rate, "{code}");
+        assert_eq!(a.extras.play_codes(&a.mods), vec![play_code], "{code}");
+    }
+    let a = parse_words("song --mods HD+FL+NF+NC").unwrap();
+    assert!(a.extras.nightcore && a.extras.no_fail && a.extras.flashlight.is_some());
+    assert!(a.mods.hidden && a.mods.no_fail && a.mods.flashlight.is_some());
+    assert_eq!(a.mods.rate, 1.5);
+    let a = parse_words("song --mods NC --rate 1.5").unwrap();
+    assert!(a.extras.nightcore);
+    assert_eq!(a.mods.rate, 1.5);
+    let a = parse_words("song --mods DC --rate 0.75").unwrap();
+    assert!(a.extras.nightcore);
+    assert_eq!(a.mods.rate, 0.75);
+    let a = parse_words("song --mods NC:SpeedChange=1.3 --rate 1.3").unwrap();
+    assert!(a.extras.nightcore);
+    assert_eq!(a.mods.rate, 1.3);
+    assert!(parse_words("song --mods NC --rate 1.2").is_err(), "two different speeds");
+    assert!(parse_words("song --mods DC --rate 0.8").is_err(), "two different speeds");
+    assert!(parse_words("song --mods NC --rate 1.0").is_err(), "two different speeds");
+}
+
+#[test]
 fn practice_reports_require_an_explicit_map_and_primary_recording() {
     for bad in ["--compare a.osr", "--practice-report a.osr", "--osu m.osu --practice-report a.osr --list"] {
         assert!(parse_words(bad).is_err());

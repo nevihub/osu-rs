@@ -85,6 +85,8 @@ fn capture_summary() -> Summary {
         tail_miss: 0,
         spinner: Default::default(),
         max_basic: 120,
+        max_tick: 0,
+        max_tail: 0,
         mean_error_ms: None,
         unstable_rate: None,
         total_score: 457312,

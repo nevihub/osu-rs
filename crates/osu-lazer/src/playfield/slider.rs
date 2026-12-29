@@ -794,7 +794,7 @@ impl DrawableSlider {
     /// FollowCircle.load (`tracking.BindValueChanged(.., true)`) and LoadComplete (`onHitObjectApplied`).
     fn follow_initial(&mut self, tree: &mut Tree) {
         let now = tree.time_of(self.ball.root);
-        self.ball_tracking_changed(tree, false, true);
+        self.ball_tracking_changed(tree, false, true, now);
         self.on_tracking_changed(tree, false, now);
         // onHitObjectApplied: `this.ScaleTo(1f).FadeOut(); FinishTransforms(true)`
         scale_to(tree, self.ball.follow, v2(1.0, 1.0), 0.0, Easing::None);
@@ -803,13 +803,15 @@ impl DrawableSlider {
     }
 
     /// lazer: DefaultSliderBall.trackingChanged (the Triangles ball's box brightens while tracking).
-    fn ball_tracking_changed(&mut self, tree: &mut Tree, tracking: bool, initial: bool) {
+    fn ball_tracking_changed(&mut self, tree: &mut Tree, tracking: bool, initial: bool, now: f64) {
         if self.triangles {
             // PROVEN (oracle `--skin triangles`): the first call (the box is loaded long before the slider is alive) is done by then
             let duration = if initial { 0.0 } else { 200.0 };
             let alpha = if tracking { 0.3 } else { 0.05 };
             if initial {
+                let seq = tree.begin_absolute_sequence(self.ball.ball_fill, now, false);
                 tree.apply_op(self.ball.ball_fill, Op::FadeTo { alpha, duration, easing: Easing::OutQuint });
+                tree.end_absolute_sequence(seq);
             } else {
                 // (a press that hits the head is seen in the frame before the slider's start time: the fade starts at the start time, as
                 // the follow circle's does)
@@ -818,14 +820,15 @@ impl DrawableSlider {
                 // that cuts a fade up starts from the box's alpha as of the frame before.
                 // shortcut: a fade up that cuts a fade down (repeat_sliders.osu at 408 ms) matches the value at the frame's time instead (the
                 // plain transform); which lazer rule gives both is not found, when it matters read `Transformable.AddTransform`.
-                let now = tree.time_of(self.ball.ball_fill);
                 if !tracking && now < self.box_fade_end {
                     let from = tree.node(self.ball.ball_fill).alpha;
                     tree.clear_transforms_after(self.ball.ball_fill, f64::MIN, false, Some(Member::Alpha));
                     tree.set_alpha(self.ball.ball_fill, from);
                 }
                 self.box_fade_end = now + duration;
+                let seq = tree.begin_absolute_sequence(self.ball.ball_fill, now, false);
                 tree.apply_op(self.ball.ball_fill, Op::FadeTo { alpha, duration, easing: Easing::OutQuint });
+                tree.end_absolute_sequence(seq);
             }
         }
     }
@@ -917,11 +920,30 @@ impl DrawableSlider {
         self.last_tracking_time = now;
         if self.ball.tracking != tracking {
             self.ball.tracking = tracking;
-            self.ball_tracking_changed(tree, tracking, false);
+            self.ball_tracking_changed(tree, tracking, false, now);
             self.on_tracking_changed(tree, tracking, now);
             return true;
         }
         false
+    }
+
+    /// Replays one prior `Tracking` change on a rebuilt drawable at its original map time: the
+    /// follow circle's transforms start where straight playback started them (lazer: `FollowCircle`
+    /// binding to `DrawableSlider.Tracking` with `BeginAbsoluteSequence(Math.Max(Time.Current, StartTime))`),
+    /// so at the seek target they have the progress straight playback reached. The transforms are brought
+    /// to `time` before the callback reads the current alpha/scale (a press checks alpha; a Triangles
+    /// release reads the fade's alpha); the tree's later update evaluates them at the target.
+    pub fn restore_tracking(&mut self, tree: &mut Tree, tracking: bool, time: f64) -> bool {
+        // lazer: osu.Game.Rulesets.Osu/Skinning/FollowCircle.cs load (tracking.BindValueChanged with
+        // BeginAbsoluteSequence(Math.Max(Time.Current, StartTime)))
+        let now = tree.time_of(self.ball.follow);
+        if time <= now {
+            tree.apply_transforms_at(self.ball.follow, time, false);
+            if self.triangles {
+                tree.apply_transforms_at(self.ball.ball_fill, time, false);
+            }
+        }
+        self.set_tracking(tree, tracking, time)
     }
 
     /// lazer: FollowCircle.updateStateTransforms, for the state change of `d` (a nested object, or the slider).

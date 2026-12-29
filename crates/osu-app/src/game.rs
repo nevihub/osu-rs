@@ -2150,7 +2150,11 @@ impl ApplicationHandler for Game<'_, '_> {
         // `ExcludeOverlays`: the overlays see the pointer in window pixels, the screens in their rectangle
         let raw = if crate::scaling::overlays_unscaled() { crate::scaling::copy_pointer(&event) } else { None };
         let event = crate::scaling::remap(event);
-        self.feed_drawn_pointer();
+        // Focus events take the play's focus state and deferred pause before draining queued raw
+        // reports (the play's window_event drains them itself after that state change).
+        if !matches!(event, WindowEvent::Focused(_)) {
+            self.feed_drawn_pointer();
+        }
         let for_hub = raw.as_ref().unwrap_or(&event);
         let seen = hub::overlay_event(for_hub);
         let consumed = self.hub_event(seen.as_ref().unwrap_or(for_hub));

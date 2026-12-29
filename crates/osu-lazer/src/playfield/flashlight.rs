@@ -128,9 +128,10 @@ impl Flashlight {
     }
 
     /// lazer: OsuFlashlight.UpdateFlashlightSize: `TransformTo(FlashlightSize, size, duration)`. The duration is taken from the size the
-    /// property had after the last update; the start value is read when the transform first applies (the old transform is applied to the
-    /// new one's start first, `TargetGroupingTransformTracker.UpdateTransforms`), and an old transform that starts later than now (the
-    /// clock went back) is removed by `AddTransform`.
+    /// property had when the caller ran (for a scheduled task, `Drawable.UpdateSubTree` has already applied the frame's transforms);
+    /// the start value is read when the transform first applies (the old transform is applied to the new one's start first,
+    /// `TargetGroupingTransformTracker.UpdateTransforms`), and an old transform that starts later than now (the clock went back) is
+    /// removed by `AddTransform`.
     fn update_size(&mut self, now: f64, size: f32) {
         let relative_delta = f64::from((self.size - size).abs() / DEFAULT_SIZE);
         let duration = relative_delta / SCALE_ANIMATION_SPEED;
@@ -231,9 +232,10 @@ impl Flashlight {
                     self.is_break = in_break;
                     self.scheduled.push(now + if in_break { 0.0 } else { BREAK_FADE_DURATION });
                 }
-                // Scheduler.Update: the tasks that are due, in order of their time. One that was scheduled before the clock went back
-                // waits for the clock to reach it again.
+                // Drawable.UpdateSubTree applies this frame's transforms before Scheduler.Update runs the tasks that are due, in
+                // order of their time. One that was scheduled before the clock went back waits for the clock to reach it again.
                 if self.scheduled.iter().any(|&at| at <= now) {
+                    self.advance_size(now);
                     let due = self.scheduled.iter().filter(|&&at| at <= now).count();
                     self.scheduled.retain(|&at| at > now);
                     for _ in 0..due {
@@ -427,5 +429,23 @@ mod tests {
         f.update(10_500.0, [0.0, 0.0], 0, false, &[]);
         f.update(20_000.0, [0.0, 0.0], 0, false, &[]);
         assert_eq!(f.size(), 125.0);
+    }
+
+    #[test]
+    fn leaving_a_short_break_shrinks_from_the_size_at_the_scheduled_time() {
+        // Probe: a 700 ms valid break at 1000 (actual map end 1700), combo 200, 25 ms steps, false exit at 1375. The delay of
+        // BREAK_FADE_DURATION runs the shrink at 1700; lazer's UpdateTransforms has grown the light to 242.1875 by then, so the
+        // 242.1875 -> 78.125 shrink lasts 700 ms. Reading the size from the previous step (236.328125) gave 675 ms and 78.125 at 2375.
+        let mut f = Flashlight::new(FlashlightSettings::default());
+        let mut t = 0.0;
+        while t <= 2375.0 {
+            let in_break = (1000.0..1375.0).contains(&t);
+            f.update(t, [0.0, 0.0], 200, in_break, &[]);
+            if t == 1700.0 {
+                assert_eq!(f.size(), 242.1875);
+            }
+            t += 25.0;
+        }
+        assert_eq!(f.size(), 83.984375);
     }
 }

@@ -89,7 +89,10 @@ pub(super) struct BuiltWith {
 pub(super) struct ReplayWatch {
     /// A recorded replay drives the judge instead of the mouse and keys.
     pub(super) replay: Option<Replay>,
-    /// The speed to give back when the fast-forward key (`Shift`, held) is released.
+    /// lazer: `PlaybackSettings.UserPlaybackRate` (lazer's `MasterGameplayClockContainer.UserPlaybackRate`):
+    /// the user's playback speed, applied as Frequency on top of the mods' own speed.
+    pub(super) user_rate: f64,
+    /// The user playback rate to give back when the fast-forward key (`Shift`, held) is released.
     pub(super) before_fast_forward: Option<f64>,
     /// The passes one host frame of the replay ran (kept to avoid allocating every frame).
     pub(super) passes: Vec<osu_judge::ReplayFrame>,

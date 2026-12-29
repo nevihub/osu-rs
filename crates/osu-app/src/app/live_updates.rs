@@ -20,10 +20,12 @@ impl App {
     pub(super) fn acquire_for_play(&mut self) -> Result<osu_render::Frame, osu_render::RenderError> {
         #[cfg(windows)]
         if self.feed.raw.is_some() && self.live_step().is_some() {
+            self.tick_focus_pause();
             self.drain_input();
             if let Some(deadline) = self.tick_while_waiting() {
                 let mut waiter = std::mem::take(&mut self.pace.frame_waiter);
                 let frame = waiter.acquire(self, |app| app.renderer.as_ref().unwrap(), deadline, |app| {
+                    app.tick_focus_pause();
                     app.drain_input();
                     app.tick_while_waiting()
                 });
@@ -49,6 +51,13 @@ impl App {
     // An event exactly on the boundary joins the input batch that precedes that update.
     // When draining is complete the update itself can run (inclusive).
     pub(super) fn advance_live(&mut self, to: f64, step: f64, inclusive: bool) {
+        // lazer: Player.updatePauseOnFocusLostState (the deferred pause retried on the update clock).
+        // A focus-loss pause deferred out of a break or pause cooldown is still due while live updates
+        // run during a draw or surface wait; it must precede the queued reports and updates here.
+        self.tick_focus_pause();
+        if self.live_step().is_none() {
+            return;
+        }
         let mut at = self.feed.feeder.fed_to();
         if !to.is_finite() || !at.is_finite() {
             return;
@@ -95,6 +104,7 @@ impl App {
         let now = Instant::now();
         let t = self.map_time();
         self.advance_live(t, step, true);
+        self.live_step()?;
         if self.pending_window_time().is_some() {
             // Only returning to the window loop can make progress.
             return None;

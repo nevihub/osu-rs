@@ -118,7 +118,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
     crate::say!("adapter: {}", r.adapter_name());
     let assets = Assets::load(&mut r);
-    let map_skin = loaded.set_files.as_deref().and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
+    let map_skin_choice = loaded.set_files.as_deref().map(|read| crate::legacy::beatmap::for_play_all(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
+    let classic_fallback = map_skin_choice.as_ref().is_some_and(|m| m.classic_fallback);
+    let map_skin = map_skin_choice.and_then(|m| m.skin);
     let mut legacy = match crate::legacy::load_with_map(&mut r, args.skin.as_deref(), map_skin.as_ref())? {
         crate::legacy::Selection::Legacy(l) => {
             crate::say!("skin: {} ({} pictures uploaded)", l.name, l.uploaded);
@@ -137,7 +139,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
 
     let map = Arc::new(loaded.map);
     let settings = AudioSettings::default();
-    let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings, &loaded.osu_bytes, loaded.set_files.as_deref(), map_skin.as_ref().is_some_and(|m| m.classic))?);
+    let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings, &loaded.osu_bytes, loaded.set_files.as_deref(), classic_fallback)?);
     let mut replay = match &args.replay {
         Some(p) => crate::offscreen::load_replay(p, &map)?,
         None => crate::autoplay::replay(&map),

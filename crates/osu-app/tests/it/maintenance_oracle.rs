@@ -61,6 +61,8 @@ fn score(md5: &str, date_ms: i64, score: u64) -> ScoreRecord {
         tail_hit: 0,
         tail_miss: 0,
         max_basic: 300,
+        max_tick: 0,
+        max_tail: 0,
         mods: Vec::new(),
         mod_specs: Vec::new(),
         rate: 1.0,

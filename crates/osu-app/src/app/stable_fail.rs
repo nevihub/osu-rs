@@ -77,7 +77,8 @@ impl App {
         let factor = stable_fail_factor_at(elapsed_ms);
         self.pf.fail_alpha = factor as f32;
         if elapsed_ms < STABLE_FAIL_SLOW_MS {
-            self.audio.set_rate(self.rate * factor);
+            // Keep the previous audio floor/ceiling for the run-down (the engine itself now also serves replay rates).
+            self.audio.set_rate((self.rate * factor).clamp(MIN_RATE, MAX_RATE));
             return;
         }
         self.audio.pause();

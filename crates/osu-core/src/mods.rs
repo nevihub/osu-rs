@@ -169,9 +169,9 @@ impl AccuracyChallenge {
             }
             "AccuracyJudgeMode" => {
                 self.mode = match value {
-                    "MaximumAchievable" => AccuracyMode::MaximumAchievable,
-                    "Standard" => AccuracyMode::Standard,
-                    other => return Err(Error::InvalidMods(format!("Accuracy Challenge setting AccuracyJudgeMode is MaximumAchievable or Standard, got {other:?}"))),
+                    "MaximumAchievable" | "0" => AccuracyMode::MaximumAchievable,
+                    "Standard" | "1" => AccuracyMode::Standard,
+                    other => return Err(Error::InvalidMods(format!("Accuracy Challenge setting AccuracyJudgeMode is MaximumAchievable, Standard, 0 or 1, got {other:?}"))),
                 }
             }
             "Restart" => self.restart = parse_bool("Accuracy Challenge", property, value)?,
@@ -683,6 +683,11 @@ mod tests {
         assert_eq!(c.minimum_accuracy, 0.97);
         assert_eq!(c.mode, AccuracyMode::Standard);
         assert!(c.restart);
+
+        // lazer: Bindable<AccuracyMode>.Parse -> Enum.Parse, so lazer's numeric APIMod values read back (0 MaximumAchievable, 1 Standard)
+        assert_eq!(Mods::from_codes("AC:AccuracyJudgeMode=0").unwrap().assist.accuracy_challenge.unwrap().mode, AccuracyMode::MaximumAchievable);
+        assert_eq!(Mods::from_codes("AC:AccuracyJudgeMode=1").unwrap().assist.accuracy_challenge.unwrap().mode, AccuracyMode::Standard);
+        assert!(Mods::from_codes("AC:AccuracyJudgeMode=2").is_err());
 
         // the range is 0.6 to 0.999
         assert_eq!(Mods::from_codes("AC:MinimumAccuracy=0.1").unwrap().assist.accuracy_challenge.unwrap().minimum_accuracy, 0.6);

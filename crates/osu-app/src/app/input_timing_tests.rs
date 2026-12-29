@@ -1,6 +1,8 @@
 use super::*;
 use crate::skin::Judgement;
 
+const INTRO_CIRCLE_AT_10S: &[u8] = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
+
 fn play(lazer: bool) -> (App, Box<dyn std::any::Any>) {
     let (mut app, device) = super::resume_tests::test_app_with_map(
         b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,2,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n192,192,2000,1,0\n",
@@ -432,6 +434,19 @@ mod window_mouse {
     }
 
     #[test]
+    fn completed_pause_hold_drains_a_queued_press_before_pausing() {
+        let (mut app, _device) = live(false);
+        let key = ago(20.0);
+        let stamp = app.stamp_time(key);
+        app.holds.pause.press(app.clock_ms() - 5000.0, crate::settings::hold_delay());
+        queue(&mut app, vec![raw(Button::Z, true, key)]);
+        app.frame_at(None);
+        assert!(app.pause.paused);
+        let recorded = changes(&app);
+        assert!(recorded.first().is_some_and(|f| f.1), "missing queued press: {recorded:?}");
+        near(recorded[0].0, stamp);
+    }
+    #[test]
     fn a_pause_seek_or_focus_loss_judges_the_waiting_keys_first_and_times_the_click_afterwards() {
         for boundary in [App::toggle_pause as fn(&mut App), |a| a.window_event(WindowEvent::Focused(false)), |a| { a.seek_to(1500.0); }, |a| a.restart(false)] {
             let (mut app, _device) = live(false);
@@ -492,6 +507,94 @@ mod window_mouse {
         let trace = app.stats.trace.as_ref().unwrap().export(&app.audio, app.feed.qpc);
         assert_eq!(trace["events"][0]["source"], "Raw");
         assert_eq!(trace["events"][1]["source"], "Winit");
+    }
+
+    #[test]
+    fn focus_loss_judges_queued_raw_keys_behind_a_waiting_window_click_in_both_timing_modes() {
+        for lazer in [false, true] {
+            let _pure = lazer.then(crate::edition::TestPure::start);
+            let (mut app, _device) = live(lazer);
+            let anchor = qpc_now();
+            app.timing.offsets.extra_ms += 1048.0 - app.stamp_time(anchor);
+            let back = |ms| anchor - (ms * qpc_ticks_per_ms()) as i64;
+            queue(&mut app, vec![
+                raw(Button::MouseLeft, true, back(40.0)),
+                raw(Button::Z, true, back(30.0)),
+                raw(Button::MouseLeft, false, back(10.0)),
+            ]);
+            app.user_event();
+            assert!(app.feed.sens.clicks.waiting.is_some() && !app.feed.raw.as_ref().unwrap().is_empty());
+            if lazer {
+                let step = app.live_step().unwrap();
+                app.tick_while_waiting();
+                app.advance_live(1080.0, step, true);
+                assert!(app.judge.result(0).is_none(), "the waiting window click holds live updates at its stamp");
+            }
+            app.window_event(WindowEvent::Focused(false));
+            assert!(app.feed.sens.clicks.waiting.is_none() && app.feed.raw.as_ref().unwrap().is_empty());
+            assert_eq!(app.judge.result(0).map(|h| h.kind), Some(Judgement::Great), "the key before focus loss still counts (lazer={lazer})");
+            assert!(app.pause.paused, "focus loss pauses after judging the queued reports (lazer={lazer})");
+        }
+    }
+
+    #[test]
+    fn focus_regain_after_a_deferred_pause_became_due_still_pauses() {
+        for lazer in [false, true] {
+            let _pure = lazer.then(crate::edition::TestPure::start);
+            let (mut app, _device) = super::super::resume_tests::test_app_with_map(super::INTRO_CIRCLE_AT_10S);
+            app.args.lazer_input_timing = lazer;
+            app.entry.practice.holding = false;
+            app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
+            assert!(app.in_break());
+            app.window_event(WindowEvent::Focused(false));
+            assert!(!app.pause.paused && app.pause.focus_pending);
+            app.seek_to(9_000.0);
+            assert!(!app.in_break());
+            app.window_event(WindowEvent::Focused(true));
+            assert!(app.pause.paused, "a deferred pause that became due while unfocused survives regain (lazer={lazer})");
+            assert!(!app.pause.focus_pending);
+        }
+    }
+
+    #[test]
+    fn a_live_update_stall_pauses_a_deferred_focus_loss_when_the_break_ends() {
+        let _pure = crate::edition::TestPure::start();
+        let (mut app, _device) = super::super::resume_tests::test_app_with_map(super::INTRO_CIRCLE_AT_10S);
+        crate::settings::update_live(|s| s.frame_limit = crate::settings::FrameLimit::VSync);
+        crate::fps_view::set_monitor_hz(60.0);
+        app.args.lazer_input_timing = true;
+        app.entry.practice.holding = false;
+        app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
+        assert!(app.in_break() && app.live_step().is_some());
+        app.window_event(WindowEvent::Focused(false));
+        assert!(!app.pause.paused && app.pause.focus_pending);
+        app.timing.offsets.extra_ms += 9_000.0;
+        assert!(!app.in_break());
+        assert!(app.tick_while_waiting().is_none(), "the due pause stops the live wait");
+        assert!(app.pause.paused, "a live update stall still pauses when the break ends while unfocused");
+        assert!(!app.pause.focus_pending);
+        assert!(app.feed.feeder.fed_to() < 8_000.0, "no gameplay update runs past the break-end pause");
+    }
+
+    #[test]
+    fn focus_regain_does_not_judge_a_queued_raw_report_after_a_due_pause() {
+        for lazer in [false, true] {
+            let _pure = lazer.then(crate::edition::TestPure::start);
+            let (mut app, _device) = super::super::resume_tests::test_app_with_map(super::INTRO_CIRCLE_AT_10S);
+            app.args.lazer_input_timing = lazer;
+            app.entry.practice.holding = false;
+            app.input.seed_pointer([256.0, 192.0]);
+            app.feed.feeder.frame(app.judge.as_mut(), &app.input, 0.0);
+            app.window_event(WindowEvent::Focused(false));
+            assert!(!app.pause.paused && app.pause.focus_pending);
+            let qpc = qpc_now();
+            app.timing.offsets.extra_ms += 10_000.0 - app.stamp_time(qpc);
+            assert!(!app.in_break());
+            queue(&mut app, vec![raw(Button::Z, true, qpc)]);
+            app.window_event(WindowEvent::Focused(true));
+            assert!(app.pause.paused, "regain keeps the due focus-loss pause (lazer={lazer})");
+            assert!(app.judge.result(0).is_none(), "the queued report after regain is not judged once the pause is due (lazer={lazer})");
+        }
     }
 
     #[test]

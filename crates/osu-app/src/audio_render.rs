@@ -73,8 +73,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         settings.music = v;
     }
     let reader = loaded.set_files.as_deref();
-    let map_skin = reader.and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
-    let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings.unscaled_samples(), &loaded.osu_bytes, reader, map_skin.as_ref().is_some_and(|m| m.classic))?);
+    let classic_fallback = reader.is_some_and(|read| crate::legacy::beatmap::for_play_all(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read).classic_fallback);
+    let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings.unscaled_samples(), &loaded.osu_bytes, reader, classic_fallback)?);
     let mut replay = match &args.replay {
         Some(p) => load_replay(p, &map)?,
         None => crate::autoplay::replay(&map),

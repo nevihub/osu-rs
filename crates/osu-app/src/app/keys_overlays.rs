@@ -36,11 +36,12 @@ impl App {
             return;
         }
         let keys = crate::keys::active();
-        // lazer: `ReplayPlayer`'s `FastForwardReplay` doubles the playback speed while the key is held and gives it back on release.
+        // lazer: `ReplayPlayer`'s `FastForwardReplay` doubles `UserPlaybackRate` while the key is held and gives it back on release.
         if (code == KeyCode::ShiftLeft || code == KeyCode::ShiftRight) && self.watching_replay() && self.screen == PlayPhase::Play {
             if pressed && !repeat && self.watch.before_fast_forward.is_none() {
-                self.watch.before_fast_forward = Some(self.rate);
-                self.set_rate(self.rate * 2.0);
+                let user_rate = self.replay_user_rate();
+                self.watch.before_fast_forward = Some(user_rate);
+                self.set_replay_user_rate(user_rate * 2.0);
             }
             return;
         }
@@ -114,7 +115,7 @@ impl App {
                 }
                 KeyCode::ArrowLeft | KeyCode::ArrowRight if live => {
                     // lazer: `SeekInDirection(+-5 * UserPlaybackRate)` seconds, within the map's last object
-                    let to = (self.map_time() + if code == KeyCode::ArrowLeft { -1.0 } else { 1.0 } * 5.0 * self.rate * 1000.0).clamp(0.0, self.pf.end_ms());
+                    let to = (self.map_time() + if code == KeyCode::ArrowLeft { -1.0 } else { 1.0 } * 5.0 * self.replay_user_rate() * 1000.0).clamp(0.0, self.pf.end_ms());
                     self.seek_to(to);
                     return;
                 }
@@ -123,12 +124,14 @@ impl App {
         }
         // The keys stable binds (the user's own bindings, see [`crate::keys`]).
         if code == keys.pause {
+            // lazer: HoldForMenuButton.HoldButton.OnPressed ignores key repeats before either Back/Pause action.
+            if repeat {
+                return;
+            }
             // lazer: HoldButton.OnPressed: with `AlwaysRequireHoldingForPause` the pause waits for `UIHoldActivationDelay` (BeginConfirm), else it is
-            // at once (Confirm). Held down, a repeat does not start over.
+            // at once (Confirm).
             if live && crate::play_keys::pause_key_action(crate::settings::require_hold()) == crate::play_keys::PauseKeyAction::BeginHold {
-                if !repeat {
-                    self.holds.pause.press(self.clock_ms(), crate::settings::hold_delay());
-                }
+                self.holds.pause.press(self.clock_ms(), crate::settings::hold_delay());
                 return;
             }
             // stable: opens the pause menu (Continue, Retry, Back); leaving is from there.
@@ -274,8 +277,12 @@ impl App {
         self.holds.retry.release_with(now, crate::settings::hold_delay());
         self.holds.pause.release_with(now, crate::settings::hold_delay());
         self.resume.cursor = None;
-        self.resume.left_down_balance = 0;
-        self.resume.left_down_at = None;
+        // Focus loss releases held buttons, but the window can still deliver a copy of a raw
+        // resume click. Keep only pending copies until the mouse handler consumes or expires them.
+        if self.feed.sens.focused || self.resume.left_down_balance <= 0 {
+            self.resume.left_down_balance = 0;
+            self.resume.left_down_at = None;
+        }
         self.resume.hud_button = None;
         self.feed.feeder.clear_held_before_pause();
         if let Some(m) = self.overlays.menus.as_mut() {
@@ -480,7 +487,10 @@ impl App {
             use crate::lazer_play::PlayMenuEvent;
             match self.overlays.events[i] {
                 PlayMenuEvent::Resume => self.begin_resume(),
-                PlayMenuEvent::ResumeConfirmed(_btn) => {
+                PlayMenuEvent::ResumeConfirmed(btn) => {
+                    if let Some(button) = btn {
+                        self.feed.feeder.block_resume_action(button);
+                    }
                     self.close_menu();
                 }
                 // lazer: Player.Pause while resuming (a completed hold): CancelResume, then the pause overlay shows
@@ -521,7 +531,7 @@ impl App {
             }
         }
         let Some(mut m) = self.watch.menus.take() else { return };
-        m.sync(self.rate, self.pause.paused);
+        m.sync(self.replay_user_rate(), self.pause.paused);
         m.set_settings_visible(crate::settings::replay_overlay());
         let events = m.frame_live(self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom()), self.feed.sens.focused);
         self.watch.menus = Some(m);
@@ -546,8 +556,8 @@ impl App {
                     }
                 }
                 ReplayOverlayEvent::TogglePause => self.toggle_pause(),
-                // `UserPlaybackRate`: the practice speed path
-                ReplayOverlayEvent::Rate(r) => self.set_rate(r),
+                // `UserPlaybackRate`: the user's speed is applied on top of the mods' speed
+                ReplayOverlayEvent::Rate(r) => self.set_replay_user_rate(r),
                 // `ReplayAnalysisSettings`: persist the five Replay* values (lazer binds them to the ruleset config)
                 ReplayOverlayEvent::AnalysisChanged => {
                     if let Some(m) = self.watch.menus.as_ref() {

@@ -10,10 +10,10 @@
 //!
 //! Cursor: a mouse only reports relative motion, so each of its reports makes the thread sample the cursor with
 //! `GetCursorPos` and turn it into window (client) pixels. A pen (OpenTabletDriver's absolute mode) reports where it is,
-//! and that position is taken from the report itself: it needs no assumption that Windows has already moved the cursor,
-//! and it keeps the fractions of a pixel. A button event is always preceded by a move event with the position at that
-//! instant. The alternative, winit's `CursorMoved` with a time taken at the top of the handler, is stamped
-//! when the event thread gets to it, which is what this module exists to avoid.
+//! and that position is taken from the report itself, mapped the way lazer's default SDL3 Windows raw-input path maps
+//! it: whole client pixels, with `MOUSE_IN_PIXELS` reports already in pixels. A button event is always preceded by a move
+//! event with the position at that instant. The alternative, winit's `CursorMoved` with a time taken at the top of the
+//! handler, is stamped when the event thread gets to it, which is what this module exists to avoid.
 //!
 //! All `unsafe` code of the app's input is in this file.
 
@@ -27,7 +27,7 @@ pub enum RawKind {
     /// `client` is the cursor (window pixels) when the button changed, so a press is judged where it happened
     /// even when the `Move` events before it were dropped.
     Button { button: Button, down: bool, client: [i32; 2] },
-    /// The cursor, in window pixels (client coordinates): a pen's own position, fractions included (see [`absolute_point`]),
+    /// The cursor, in window pixels (client coordinates): a pen's own position mapped to whole pixels (see [`absolute_point`]),
     /// or the OS cursor. `delta` is the report's own raw movement (`lLastX/Y`); `None` for an absolute report, whose
     /// coordinates are not a movement.
     Move { client: [f32; 2], delta: Option<[i32; 2]> },
@@ -77,17 +77,53 @@ pub fn push_event(out: &mut rtrb::Producer<RawEvent>, o: &Overflow, ev: RawEvent
     true
 }
 
-/// The screen position of an absolute report (`lLastX/Y`) in pixels, fractions included. `area` is the screen the report
-/// spans as x, y, width, height. Kept on its last pixel, as Windows keeps the cursor.
-// lazer: osu-framework/osu.Framework/Platform/Windows/WindowsMouseHandler.SDL2.cs WindowsMouseHandler.onWndProcSDL2
-// (the origin of `area` is added and a report without MOUSE_VIRTUAL_DESKTOP spans the primary screen, as Windows documents for
-// RAWMOUSE: lazer uses its window there, which is the same thing in fullscreen on that screen)
+/// `RAWMOUSE.usFlags` bits used by lazer's SDL3 Windows raw-input path.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn absolute_point(last: [i32; 2], area: [i32; 4]) -> [f32; 2] {
+const MOUSE_MOVE_ABSOLUTE: u32 = 1;
+#[cfg_attr(not(windows), allow(dead_code))]
+const MOUSE_VIRTUAL_DESKTOP: u32 = 2;
+#[cfg_attr(not(windows), allow(dead_code))]
+const MOUSE_IN_PIXELS: u32 = 64;
+
+/// The screen position of an absolute report (`lLastX/Y`) in pixels, mapped as lazer's default SDL3 Windows
+/// raw-input path maps it. `area` is the screen the report spans as x, y, width, height: the virtual desktop when
+/// `MOUSE_VIRTUAL_DESKTOP` is set, otherwise the primary screen (both from `GetSystemMetrics`, as in SDL3). A
+/// normalized report (0..65535) is divided, multiplied and truncated to whole pixels like SDL3's `int` cast, then
+/// kept on the area's last pixel. A `MOUSE_IN_PIXELS` report (`0x40`, set by the osu!tablet) already carries pixels
+/// relative to `area`'s origin (the virtual screen's origin for a virtual-desktop report).
+// lazer: osu-framework/osu.Framework/Platform/SDL3/SDL3Window.cs SDL3Window.Create (SDL_HINT_PEN_MOUSE_EVENTS="0"),
+// osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs SDL3Window.handlePenMotionEvent,
+// SDL 3.5.0 (ppy.SDL3-CS 2026.1002.1) src/video/windows/SDL_windowsevents.c WIN_HandleRawMouseInput
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn absolute_point(last: [i32; 2], flags: u32, area: [i32; 4]) -> [f32; 2] {
+    let pixels = flags & MOUSE_IN_PIXELS != 0;
     std::array::from_fn(|i| {
-        let (origin, size) = (area[i] as f32, area[i + 2] as f32);
-        origin + (last[i] as f32 / 65535.0 * size).clamp(0.0, (size - 1.0).max(0.0))
+        let (origin, size) = (area[i], area[i + 2]);
+        let offset = if pixels {
+            i64::from(last[i])
+        } else {
+            let scaled = (last[i] as f32 / 65535.0 * size as f32).clamp(0.0, (size as f32 - 1.0).max(0.0));
+            i64::from(scaled as i32)
+        };
+        (i64::from(origin) + offset) as f32
     })
+}
+
+/// A report's position in client pixels: [`absolute_point`] minus `client_origin`, the client area's top-left corner
+/// in screen pixels (`ClientToScreen`/SDL3's `window->x/y`). Both are physical pixels: winit and SDL3 are
+/// per-monitor-v2 DPI aware on Windows and SDL3's window `Scale` is 1 there (`SDL_GetWindowSize` and
+/// `SDL_GetWindowSizeInPixels` both read `GetClientRect`), so no DPI factor is applied.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn absolute_client_point(last: [i32; 2], flags: u32, area: [i32; 4], client_origin: [i32; 2]) -> [f32; 2] {
+    let p = absolute_point(last, flags, area);
+    [p[0] - client_origin[0] as f32, p[1] - client_origin[1] as f32]
+}
+
+/// A pen report's button click is at the report's own position (SDL3 queues the pen motion before the button), not at
+/// a separate OS cursor sample that a dropped move could leave elsewhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn absolute_click_pixel(at: [f32; 2]) -> [i32; 2] {
+    at.map(|v| v.floor() as i32)
 }
 
 pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
@@ -112,7 +148,7 @@ impl RawInput {
 
 #[cfg(windows)]
 mod imp {
-    use super::{absolute_point, push_event, Overflow, RawEvent, RawKind, QUEUE_CAPACITY};
+    use super::{absolute_click_pixel, absolute_client_point, push_event, Overflow, RawEvent, RawKind, MOUSE_MOVE_ABSOLUTE, MOUSE_VIRTUAL_DESKTOP, QUEUE_CAPACITY};
     use crate::motion_early_redraw::MotionWakeLatch;
     use crate::timed::Button;
     use std::sync::atomic::{fence, AtomicBool, AtomicIsize, Ordering};
@@ -121,7 +157,7 @@ mod imp {
     use std::time::{Duration, Instant};
     use windows::core::w;
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
-    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
@@ -207,12 +243,6 @@ mod imp {
             (to as i128 - from as i128) as f64 * 1000.0 / self.freq as f64
         }
     }
-
-    /// `RAWMOUSE.usFlags`: the report's coordinates are a position / over all screens / pixels already (lazer knows this last
-    /// one from the osu!tablet).
-    const MOUSE_MOVE_ABSOLUTE: u32 = 1;
-    const MOUSE_VIRTUAL_DESKTOP: u32 = 2;
-    const MOUSE_IN_PIXELS: u32 = 64;
 
     struct Shared {
         /// The game thread sleeps and wants the next cursor move to wake it (once: an 8 kHz mouse must not flood it).
@@ -411,7 +441,8 @@ mod imp {
         (unsafe { GetForegroundWindow() } == hwnd).then_some(hwnd)
     }
 
-    /// Where an absolute report puts the cursor, in the game window's client pixels. `None` when the game window is not in front.
+    /// Where an absolute report puts the cursor, in the game window's client pixels (physical pixels, as lazer's SDL3
+    /// `Scale` is 1 on Windows). `None` when the game window is not in front.
     fn report_client(shared: &Shared, last: [i32; 2], flags: u32) -> Option<[f32; 2]> {
         let hwnd = front_window(shared)?;
         // SAFETY: plain calls, no arguments but the metric's index.
@@ -424,11 +455,10 @@ mod imp {
         };
         let mut origin = POINT::default();
         // SAFETY: `hwnd` is the game window's handle (a stale one makes the call fail, which is checked); `origin` is a valid POINT.
-        if !unsafe { ScreenToClient(hwnd, &mut origin) }.as_bool() {
+        if !unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool() {
             return None;
         }
-        let p = absolute_point(last, area);
-        Some([p[0] + origin.x as f32, p[1] + origin.y as f32])
+        Some(absolute_client_point(last, flags, area, [origin.x, origin.y]))
     }
 
     /// The cursor in the game window's client pixels, if the game window is the foreground window.
@@ -495,14 +525,20 @@ mod imp {
             // An absolute report's lastX/lastY are coordinates, not a movement.
             let mode = u32::from(m.usFlags.0);
             let absolute = mode & MOUSE_MOVE_ABSOLUTE != 0;
-            let at = if moved && absolute && mode & MOUSE_IN_PIXELS == 0 {
+            let at = if moved && absolute {
                 report_client(shared, [m.lLastX, m.lLastY], mode)
             } else {
                 cursor_client(shared).map(|p| p.map(|v| v as f32))
             };
             let Some(at) = at else { return };
-            // A click carries the OS cursor, which a confined window stops at its edge.
-            let client = if any_button { cursor_client(shared).unwrap_or(at.map(|v| v.floor() as i32)) } else { [0; 2] };
+            // A relative mouse click carries the OS cursor, which a confined window stops at its edge. An absolute
+            // pen report's click is at the report's own position (SDL3 queues the pen motion before the button), so a
+            // dropped move cannot move the click to a different OS cursor sample.
+            let client = if any_button {
+                if absolute { absolute_click_pixel(at) } else { cursor_client(shared).unwrap_or(at.map(|v| v.floor() as i32)) }
+            } else {
+                [0; 2]
+            };
             moved_on = moved;
             if moved {
                 // Pen timing (tablet_view): one stamp per report that moved the cursor.
@@ -666,22 +702,61 @@ type _Unused = Instant;
 mod tests {
     use super::*;
 
-    /// OpenTabletDriver sends `(int)(position / screen * 65535)` over the virtual screen: the position comes back to a
-    /// fifteenth of a pixel, with screens to the left and above, and never past the last pixel.
+    /// OpenTabletDriver sends `(int)(position / screen * 65535)` over the screen area. Lazer's default SDL3 raw-input
+    /// path divides and multiplies in f32 and casts to int, so positions are whole pixels with screens to the left and
+    /// above included; the clamped end stays on the last pixel.
     #[test]
-    fn an_absolute_report_gives_the_pens_own_position() {
-        // WindowsMouseHandler divides then multiplies in f32. Widening the division shifts this by one ULP.
-        assert_eq!(absolute_point([19, 0], [0, 0, 1920, 1080])[0], (19.0_f32 / 65535.0) * 1920.0);
-        for area in [[0, 0, 1920, 1080], [-2560, -360, 4480, 1440]] {
-            for want in [[0.5f64, 0.25], [960.37, 540.81], [1800.62, 1000.4]] {
-                let last: [i32; 2] = std::array::from_fn(|i| ((want[i] - f64::from(area[i])) / f64::from(area[i + 2]) * 65535.0) as i32);
-                let got = absolute_point(last, area);
-                for i in 0..2 {
-                    assert!((f64::from(got[i]) - want[i]).abs() < 0.07, "{got:?} is not {want:?}");
-                }
-            }
-            assert_eq!(absolute_point([65535, 65535], area), [(area[0] + area[2] - 1) as f32, (area[1] + area[3] - 1) as f32]);
+    fn an_absolute_report_matches_sdl3s_whole_pixel_mapping() {
+        let primary = [0, 0, 1920, 1080];
+        let virtual_desktop = [-2560, -360, 4480, 1440];
+        // SDL3's `(int)(((float)last / 65535.0f) * size)` truncates: 19/65535*1920 is 0.556, 35/65535*1920 is 1.025.
+        assert_eq!(absolute_point([19, 0], MOUSE_MOVE_ABSOLUTE, primary), [0.0, 0.0]);
+        assert_eq!(absolute_point([35, 68], MOUSE_MOVE_ABSOLUTE, primary), [1.0, 1.0]);
+        assert_eq!(absolute_point([32768, 32768], MOUSE_MOVE_ABSOLUTE, primary), [960.0, 540.0]);
+        // 32768/65535 * 4480 = 2240.03 and * 1440 = 720.01, shifted by the virtual screen origin (-2560, -360).
+        assert_eq!(absolute_point([32768, 32768], MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP, virtual_desktop), [-320.0, 360.0]);
+        for (flags, area) in [(MOUSE_MOVE_ABSOLUTE, primary), (MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP, virtual_desktop)] {
+            let last = [(area[0] + area[2] - 1) as f32, (area[1] + area[3] - 1) as f32];
+            assert_eq!(absolute_point([65534, 65534], flags, area), last);
+            assert_eq!(absolute_point([65535, 65535], flags, area), last);
         }
+    }
+
+    /// `MOUSE_IN_PIXELS` (`0x40`, set by the osu!tablet) reports pixels relative to the report's area, not 0..65535:
+    /// SDL3 uses those coordinates (adding the virtual-desktop origin when that flag is set) instead of the OS cursor.
+    #[test]
+    fn pixel_absolute_reports_use_their_own_coordinates() {
+        let flags = MOUSE_MOVE_ABSOLUTE | MOUSE_IN_PIXELS;
+        let primary = [0, 0, 1920, 1080];
+        assert_eq!(absolute_client_point([500, 300], flags, primary, [100, 80]), [400.0, 220.0]);
+        assert_eq!(absolute_point([501, 301], flags, primary), [501.0, 301.0]);
+
+        let virtual_flags = flags | MOUSE_VIRTUAL_DESKTOP;
+        let virtual_desktop = [-2560, -360, 4480, 1440];
+        assert_eq!(absolute_point([3060, 660], virtual_flags, virtual_desktop), [500.0, 300.0]);
+        assert_eq!(absolute_client_point([3060, 660], virtual_flags, virtual_desktop, [100, 80]), [400.0, 220.0]);
+        assert_eq!(absolute_click_pixel(absolute_client_point([3060, 660], virtual_flags, virtual_desktop, [100, 80])), [400, 220]);
+    }
+
+    /// Windowed reports span the screen (primary or virtual), never the window's size; the client area's own screen
+    /// origin (`ClientToScreen` / SDL3's `window->x,y`) is subtracted afterwards.
+    #[test]
+    fn windowed_absolute_reports_subtract_the_client_origin() {
+        let primary = [0, 0, 1920, 1080];
+        assert_eq!(absolute_client_point([32768, 32768], MOUSE_MOVE_ABSOLUTE, primary, [100, 80]), [860.0, 460.0]);
+        let virtual_desktop = [-2560, -360, 4480, 1440];
+        let virtual_flags = MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP;
+        assert_eq!(absolute_client_point([32768, 32768], virtual_flags, virtual_desktop, [100, 80]), [-420.0, 280.0]);
+        // A window on a screen left of primary has a negative client origin too.
+        assert_eq!(absolute_client_point([32768, 32768], virtual_flags, virtual_desktop, [-1000, -100]), [680.0, 460.0]);
+    }
+
+    /// Windows is physical-pixel space for both clients at any DPI: winit and SDL3 are per-monitor-v2 aware, and
+    /// SDL3's `Scale` is 1 there (`SDL_GetWindowSize` and `SDL_GetWindowSizeInPixels` both read `GetClientRect`), so a
+    /// 150% display adds no scaling to the report or the client origin.
+    #[test]
+    fn absolute_reports_stay_in_physical_pixels_at_150_percent_dpi() {
+        assert_eq!(absolute_client_point([32768, 32768], MOUSE_MOVE_ABSOLUTE, [0, 0, 2880, 1800], [300, 150]), [1140.0, 750.0]);
     }
 
     #[test]

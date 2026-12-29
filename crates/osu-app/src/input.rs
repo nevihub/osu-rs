@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::skin::Judgement;
 use crate::sounds::TimedSound;
 use osu_core::{HitObjectKind, NestedKind, PlayableBeatmap};
+use osu_lazer::playfield::TrackingRestore;
 
 /// Everything the judge needs from the player for one frame. Collected by the window loop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -202,6 +203,10 @@ pub struct Summary {
     pub spinner: crate::scores::SpinnerCounts,
     /// lazer: the number of basic results of a perfect play (`MaximumStatistics`), what the classic score needs; 0: not known.
     pub max_basic: u32,
+    /// lazer: the map's full tick total (`MaximumStatistics["large_tick_hit"]`); 0: not known.
+    pub max_tick: u32,
+    /// lazer: the map's full slider-tail total (`MaximumStatistics["slider_tail_hit"]` / `["small_tick_hit"]`); 0: not known.
+    pub max_tail: u32,
     /// Mean timing error of the hits in ms (negative: early). `None` without hits.
     pub mean_error_ms: Option<f64>,
     /// lazer: 10 x the standard deviation of the hit errors divided by the play rate. `None` without hits.
@@ -299,6 +304,16 @@ pub trait Judging {
         self.seek(time_ms);
     }
 
+    /// Rebuilds a replay's judge state from the passes before a seek target: forgets everything,
+    /// then replays `passes` in order without skipping earlier objects. Judges that raise effects
+    /// discard those from the replayed history instead of emitting them again.
+    fn rebuild_replay(&mut self, passes: &[osu_judge::ReplayFrame]) {
+        self.reset();
+        for f in passes {
+            self.frame(f.time, &InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false });
+        }
+    }
+
     /// While paused no input is judged.
     fn set_paused(&mut self, _paused: bool) {}
 
@@ -379,6 +394,16 @@ pub trait Judging {
 
     /// Appends the judgements raised since the last call, in order (each pass of the judge, input events included).
     fn take_field_judgements(&mut self, _out: &mut Vec<osu_judge::Judgement>) {}
+
+    /// Appends the nested judgements of objects still live at the target of a rebuilt replay
+    /// ([`Judging::rebuild_replay`]): a newly built playfield restores those drawables from them without
+    /// emitting the rebuilt history's transient effects or sounds.
+    fn take_field_restore(&mut self, _out: &mut Vec<osu_judge::Judgement>) {}
+
+    /// Appends the prior tracking transitions of sliders still live at the target of a rebuilt replay
+    /// ([`Judging::rebuild_replay`]): a newly built playfield restores their follow-circle animations at
+    /// the original transition times without emitting the rebuilt history's HUD or sound effects.
+    fn take_field_restore_tracking(&mut self, _out: &mut Vec<TrackingRestore>) {}
 
     /// Non-consuming view for the optional input trace. Does not depend on HUD/skin feeds.
     fn played_judgements(&self) -> &[osu_judge::Judgement] {

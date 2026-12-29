@@ -183,7 +183,7 @@ impl App {
             KeyCode::KeyG => {
                 if let Some((a, b)) = self.checks.store.book.drills.iter().filter(|d| d.key == key).find_map(|d| d.range) {
                     let section = SectionLoop::from_points(a, b);
-                    if self.screen == PlayPhase::Play && self.fail_at.is_none() && self.seek_to(section.target(a, self.lead_in)) {
+                    if self.screen == PlayPhase::Play && self.fail_at.is_none() && self.seek_to_practice(section.target(a, self.lead_in)) {
                         self.section = section;
                         self.judge.set_section(Some((a, b)));
                         self.checks.begin(&self.audio);

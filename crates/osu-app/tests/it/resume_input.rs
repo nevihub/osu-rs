@@ -118,6 +118,7 @@ impl ResumeHarness {
                         let confirmed = self.menus.resume_button(button, down, self.mouse_buttons);
                         self.feeder.track_input(&mut self.input, ev.kind, self.mouse_buttons);
                         if confirmed {
+                            self.feeder.block_resume_action(button);
                             self.close_menu();
                         }
                     }
@@ -384,6 +385,48 @@ fn release_and_repress_of_held_key_while_paused_survives_in_both_orders() {
 
         let combo = h.play.judge().score().combo;
         assert!(combo >= 2, "release & re-press of held Z while paused must keep slider held ({order:?}, combo={combo})");
+    }
+}
+
+#[test]
+fn same_action_second_binding_after_resume_confirmation_never_hits_in_both_orders() {
+    let bytes = b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,2,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n";
+    let map = Arc::new(load_playable(bytes, &Mods::none()).unwrap());
+    let first = &map.objects[0];
+    let circle_pos = [first.position.x, first.position.y];
+    let t_hit = first.start_time;
+    let target = [683.0_f32, 384.0];
+
+    for order in [PathOrder::WinitFirst, PathOrder::RawFirst] {
+        for (confirm, second) in [(Button::Z, Button::MouseLeft), (Button::MouseLeft, Button::Z)] {
+            let mut h = ResumeHarness::new(Arc::clone(&map), true, KeyCode::Escape);
+            h.feeder.event(&mut h.play, &mut h.input, &ev(t_hit - 40.0, InputKind::Move { cursor: circle_pos }), true);
+            h.feeder.frame(&mut h.play, &h.input, t_hit - 30.0);
+
+            h.open_pause();
+            h.pointer = target;
+            h.begin_resume(target);
+            h.input.cursor = circle_pos;
+
+            // The confirming binding resumes without hitting the circle behind the orange cursor.
+            h.send_button_edge(order, confirm, true, t_hit - 20.0);
+            assert!(!h.resume_wait, "on-target {confirm:?} must confirm ({order:?})");
+            assert!(h.play.judge().object_result(0).is_none(), "confirming {confirm:?} must not hit ({order:?})");
+
+            // A second binding of the same action while the confirming binding is held is the same press (Unique).
+            h.send_button_edge(order, second, true, t_hit);
+            assert!(h.play.judge().object_result(0).is_none(), "same-action {second:?} while {confirm:?} is held must not hit ({order:?})");
+
+            // Releasing one binding while the other stays held does not release the action.
+            h.send_button_edge(order, confirm, false, t_hit + 1.0);
+            assert!(h.play.judge().object_result(0).is_none(), "releasing {confirm:?} while {second:?} is held must not hit ({order:?})");
+            h.send_button_edge(order, second, false, t_hit + 2.0);
+            assert!(h.play.judge().object_result(0).is_none(), "releasing {second:?} must not hit ({order:?})");
+
+            // A real fresh press after every binding was released hits the circle.
+            h.send_button_edge(order, second, true, t_hit + 10.0);
+            assert!(h.play.judge().object_result(0).is_some(), "fresh {second:?} after release must hit ({order:?})");
+        }
     }
 }
 

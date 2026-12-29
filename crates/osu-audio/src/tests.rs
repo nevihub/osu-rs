@@ -772,7 +772,7 @@
         (n - 1) as f64 * f64::from(sample_rate) / (crossings[n - 1] - crossings[0])
     }
 
-    fn pitch_case(rate: f64, mode: SpeedMode, expect_hz: f64) {
+    fn pitch_case_at(music_rate: u32, rate: f64, mode: SpeedMode, expect_hz: f64) {
         let (engine, mut dev) = AudioEngine::new_fake(
             AudioConfig {
                 speed_mode: mode,
@@ -780,7 +780,7 @@
             },
             fake_cfg(15),
         );
-        engine.load_music(sine_wav(44_100, 1000.0, 20)).unwrap();
+        engine.load_music(sine_wav(music_rate, 1000.0, 20)).unwrap();
         let clock = engine.clock();
         engine.set_rate(rate);
         engine.seek(0.0);
@@ -795,14 +795,18 @@
         let hz = measure_hz(&heard, 48_000);
         assert!(
             (hz / expect_hz - 1.0).abs() < 0.01,
-            "{mode:?} rate {rate}: sine came out at {hz} Hz instead of {expect_hz} Hz"
+            "{mode:?} music {music_rate} Hz rate {rate}: sine came out at {hz} Hz instead of {expect_hz} Hz"
         );
         let want = 10_000.0 * rate; // 10 s of real time
         assert!(
             (clock.now_ms() - want).abs() < CLOCK_BOUND_MS,
-            "{mode:?} rate {rate}: clock {} vs {want}",
+            "{mode:?} music {music_rate} Hz rate {rate}: clock {} vs {want}",
             clock.now_ms()
         );
+    }
+
+    fn pitch_case(rate: f64, mode: SpeedMode, expect_hz: f64) {
+        pitch_case_at(44_100, rate, mode, expect_hz);
     }
 
     #[test]
@@ -821,11 +825,203 @@
     }
 
     #[test]
+    fn resampler_unit_rate_direct_bypass_plays_the_music_frames_at_unit_time() {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig {
+                speed_mode: SpeedMode::Resample,
+                ..AudioConfig::default()
+            },
+            fake_cfg(0),
+        );
+        let frames: Vec<(f32, f32)> = (0..48_000)
+            .map(|i| {
+                let v = i as f32 / 1.0e6;
+                (v, -v)
+            })
+            .collect();
+        engine.load_music(make_wav_f32_stereo(48_000, &frames)).unwrap();
+        let clock = engine.clock();
+        engine.seek(0.0);
+        engine.play();
+        let out = dev.step();
+        let gain = crate::mixer::GLOBAL_TRACK_VOLUME_ADJUST;
+        for (i, f) in out.as_chunks::<2>().0.iter().enumerate() {
+            let want = i as f32 / 1.0e6 * gain;
+            assert!((f[0] - want).abs() < 1e-7, "frame {i}: left {} vs {want}", f[0]);
+            assert!((f[1] + want).abs() < 1e-7, "frame {i}: right {} vs {}", f[1], -want);
+        }
+        assert!(
+            (clock.now_ms() - 10.0).abs() < 1e-6,
+            "clock after one 10 ms callback: {}",
+            clock.now_ms()
+        );
+    }
+
+    #[test]
     fn pitch_shifted_mode_gives_the_pitch_at_any_speed_and_the_chosen_clock() {
         // lazer's Nightcore: pitch 1.5 at speeds 1.2 and 1.8, Daycore: pitch 0.75 at 0.6
         pitch_case(1.2, SpeedMode::pitch_shifted(1.5), 1500.0);
         pitch_case(1.8, SpeedMode::pitch_shifted(1.5), 1500.0);
         pitch_case(0.6, SpeedMode::pitch_shifted(0.75), 750.0);
+    }
+
+    #[test]
+    fn pitch_shifted_half_at_total_rate_one_plays_half_pitch_at_unit_time() {
+        // DT tempo 2.0 and replay user frequency 0.5 cancel to total rate 1.0, pitch 0.5.
+        pitch_case(1.0, SpeedMode::pitch_shifted(0.5), 500.0);
+    }
+
+    #[test]
+    fn pitch_shifted_half_at_unit_rate_equal_rates_does_not_take_the_direct_bypass() {
+        // Music and device at the same rate: the unit-rate direct bypass must stay off for pitch 0.5.
+        pitch_case_at(48_000, 1.0, SpeedMode::pitch_shifted(0.5), 500.0);
+    }
+
+    #[test]
+    fn pitch_shifted_half_live_transitions_to_and_from_unit_rate() {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig {
+                speed_mode: SpeedMode::pitch_shifted(0.5),
+                ..AudioConfig::default()
+            },
+            fake_cfg(15),
+        );
+        engine.load_music(sine_wav(44_100, 1000.0, 40)).unwrap();
+        engine.set_rate(1.0);
+        engine.seek(0.0);
+        engine.play();
+        fn segment(engine: &AudioEngine, dev: &mut FakeAudioDevice, what: &str, rate: f64, expect_hz: f64) {
+            for _ in 0..150 {
+                dev.step();
+            }
+            let clock = engine.clock();
+            let before = clock.now_ms();
+            let mut heard = Vec::new();
+            for _ in 0..150 {
+                heard.extend_from_slice(&dev.step());
+            }
+            let after = clock.now_ms();
+            let hz = measure_hz(&heard, 48_000);
+            assert!(
+                (hz / expect_hz - 1.0).abs() < 0.01,
+                "{what}: sine at {hz} Hz instead of {expect_hz} Hz"
+            );
+            let want = 150.0 * 10.0 * rate;
+            assert!(
+                (after - before - want).abs() < 3.0,
+                "{what}: clock moved {} ms in 1.5 s at rate {rate}, expected {want} ms",
+                after - before
+            );
+        }
+        segment(&engine, &mut dev, "at total rate 1.0", 1.0, 500.0);
+        engine.set_speed_mode(SpeedMode::PreservePitch).unwrap();
+        engine.set_rate(2.0);
+        assert_eq!(engine.speed_mode(), SpeedMode::PreservePitch);
+        segment(&engine, &mut dev, "live switch to 2.0 and PreservePitch", 2.0, 1000.0);
+        engine.set_rate(1.0);
+        engine.set_speed_mode(SpeedMode::pitch_shifted(0.5)).unwrap();
+        assert_eq!(engine.speed_mode(), SpeedMode::pitch_shifted(0.5));
+        segment(&engine, &mut dev, "live switch back to 1.0 and pitch 0.5", 1.0, 500.0);
+        engine.set_rate(2.0);
+        segment(&engine, &mut dev, "live rate 2.0 at pitch 0.5", 2.0, 500.0);
+        engine.set_rate(1.0);
+        segment(&engine, &mut dev, "live rate back to 1.0 at pitch 0.5", 1.0, 500.0);
+        engine.set_rate(0.5);
+        segment(&engine, &mut dev, "live rate 0.5 at pitch 0.5", 0.5, 500.0);
+        engine.set_rate(1.0);
+        segment(&engine, &mut dev, "live rate back to 1.0 from 0.5 at pitch 0.5", 1.0, 500.0);
+    }
+
+    #[test]
+    fn replay_rates_below_and_above_the_practice_range_advance_the_clock() {
+        for (rate, callbacks, want) in [(0.05, 100u32, 50.0), (3.5, 200u32, 7000.0)] {
+            let (engine, mut dev) = AudioEngine::new_fake(
+                AudioConfig {
+                    speed_mode: SpeedMode::Resample,
+                    ..AudioConfig::default()
+                },
+                FakeDeviceConfig::default(),
+            );
+            let clock = engine.clock();
+            engine.try_set_rate(rate).unwrap();
+            engine.seek(0.0);
+            engine.play();
+            for _ in 0..callbacks {
+                dev.step();
+            }
+            assert!(
+                (clock.now_ms() - want).abs() < 1e-6,
+                "rate {rate}: clock {} instead of {want}",
+                clock.now_ms()
+            );
+        }
+    }
+
+    #[test]
+    fn replay_pitch_shifted_plays_slow_pitch_and_high_total_rate() {
+        assert_eq!(SpeedMode::pitch_shifted(0.05), SpeedMode::PitchShifted(50));
+        // DT 1.5x with user 0.05x: total 0.075x, pitch 0.05x. (An 8 kHz tone keeps the stretched
+        // result at 400 Hz, inside the WSOLA splice search's periodic range.)
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig {
+                speed_mode: SpeedMode::pitch_shifted(0.05),
+                ..AudioConfig::default()
+            },
+            fake_cfg(15),
+        );
+        engine.load_music(sine_wav(44_100, 8000.0, 20)).unwrap();
+        engine.try_set_rate(0.075).unwrap();
+        engine.seek(0.0);
+        engine.play();
+        let mut heard = Vec::new();
+        for cb in 0..1000 {
+            let b = dev.step();
+            if cb >= 100 {
+                heard.extend_from_slice(&b);
+            }
+        }
+        let hz = measure_hz(&heard, 48_000);
+        assert!(
+            (hz / 400.0 - 1.0).abs() < 0.01,
+            "0.075x at pitch 0.05: 8 kHz sine came out at {hz} Hz instead of 400 Hz"
+        );
+        let want = 10_000.0 * 0.075;
+        assert!(
+            (engine.clock().now_ms() - want).abs() < CLOCK_BOUND_MS,
+            "0.075x: clock {} vs {want}",
+            engine.clock().now_ms()
+        );
+
+        // DT 1.75x with user 2x: total 3.5x, pitch 2x -> 1000 Hz comes out at 2000 Hz.
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig {
+                speed_mode: SpeedMode::pitch_shifted(2.0),
+                ..AudioConfig::default()
+            },
+            fake_cfg(15),
+        );
+        engine.load_music(sine_wav(44_100, 1000.0, 20)).unwrap();
+        engine.try_set_rate(3.5).unwrap();
+        engine.seek(0.0);
+        engine.play();
+        let mut heard = Vec::new();
+        for cb in 0..500 {
+            let b = dev.step();
+            if cb >= 100 {
+                heard.extend_from_slice(&b);
+            }
+        }
+        let hz = measure_hz(&heard, 48_000);
+        assert!(
+            (hz / 2000.0 - 1.0).abs() < 0.01,
+            "3.5x at pitch 2.0: sine came out at {hz} Hz instead of 2000 Hz"
+        );
+        let want = 5_000.0 * 3.5;
+        assert!(
+            (engine.clock().now_ms() - want).abs() < CLOCK_BOUND_MS,
+            "3.5x: clock {} vs {want}",
+            engine.clock().now_ms()
+        );
     }
 
     #[test]

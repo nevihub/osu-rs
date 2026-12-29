@@ -9,8 +9,8 @@
 //! The overlay lives in a tree of its own, under lazer's `ScalingContainer` (the host builds it, as `lazer_play` does). Frame order:
 //! the host feeds the pointer and keys to `InputManager::update`, calls [`ReplayOverlay::update`], runs `Tree::update`, then
 //! [`ReplayOverlay::update_after_children`], and takes the buttons' answers with [`ReplayOverlay::take_events`]. The playback speed
-//! is the [`ReplayOverlay::rate`] bindable: the host writes the clock's rate there ([`Num::set_silent`]) and reads user changes from the
-//! [`ReplayOverlayEvent::Rate`] events.
+//! is the [`ReplayOverlay::rate`] bindable (`PlaybackSettings.UserPlaybackRate`): the host writes the user's playback speed there
+//! ([`Num::set_silent`], layered as Frequency on top of the mods) and reads user changes from the [`ReplayOverlayEvent::Rate`] events.
 //!
 //! Not ported (shortcut): `VisualSettings` and `AudioSettings` of the drawer (the loader's own groups exist in `player_loader::settings`
 //! but need the loader's settings model), the settings drawer's scroll container (the drawer is clipped, not scrolled), the tooltips of
@@ -556,7 +556,7 @@ impl ReplayOverlay {
         self.config_visible.set(!self.config_visible.get());
     }
 
-    /// `UserPlaybackRate`, written by the host (the clock's rate) without an event.
+    /// `UserPlaybackRate`, written by the host without an event.
     pub fn set_rate(&self, rate: f64) {
         self.last_rate.set(rate);
         self.settings.playback.rate.set_silent(rate);

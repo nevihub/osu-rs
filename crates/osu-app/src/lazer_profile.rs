@@ -549,6 +549,8 @@ pub fn demo_profile(total_pp: f64) -> Profile {
         tail_hit: 0,
         tail_miss: 0,
         max_basic: 211,
+        max_tick: 0,
+        max_tail: 0,
         mods: vec!["HD".into(), "DT".into()],
         mod_specs: Vec::new(),
         rate: 1.5,

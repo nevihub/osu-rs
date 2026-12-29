@@ -107,6 +107,8 @@ impl App {
             self.holds.pause = crate::play_keys::RetryHold::default();
             // lazer: Player.Pause (`PauseCooldownActive` refuses a completed hold's pause too)
             if !self.pause_cooldown_active() {
+                // Judge reports queued before the hold completed before the pause snapshots held keys.
+                self.drain_input();
                 self.holds.confirm = Some(1.0);
                 self.open_pause();
             }
@@ -532,7 +534,7 @@ impl App {
         let valid = self.checks.valid;
         if let Some(target) = section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map) {
             let finished = self.judge.section_stats();
-            if self.seek_to(target) {
+            if self.seek_to_practice(target) {
                 let comparison = self.record_attempt(finished, valid);
                 self.checks.begin(&self.audio);
                 self.stats.loop_jumps += 1;

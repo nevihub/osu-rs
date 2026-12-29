@@ -40,6 +40,19 @@ use spinner::DrawableSpinner;
 use std::path::Path;
 use std::sync::Arc;
 
+/// One prior slider `Tracking` change to restore on a playfield rebuilt by a replay seek: the change
+/// `DrawableSlider.Tracking` made at `time` (lazer: `FollowCircle`'s `tracking.BindValueChanged` at
+/// `Math.Max(Time.Current, StartTime)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackingRestore {
+    /// The slider's index in the beatmap.
+    pub index: usize,
+    /// `DrawableSlider.Tracking.Value` after the change.
+    pub tracking: bool,
+    /// Map time of the change.
+    pub time: f64,
+}
+
 /// The pictures the playfield needs beyond the hit circle's: FontAwesome glyphs (`SpriteIcon`s) and lazer's resource textures.
 pub struct PlayfieldAssets {
     /// `FontAwesome.Solid.AngleRight` (the slider ball's icon)
@@ -606,6 +619,27 @@ impl Playfield {
         }
     }
 
+    /// Replays prior slider tracking transitions on the drawables that exist, in the order given
+    /// (see [`TrackingRestore`]). Used when a replay seek rebuilds the field: the follow circle's
+    /// press/release transforms start at their historical times, so at the seek target it is at
+    /// the stage straight playback reached there.
+    pub fn restore_tracking(&mut self, tree: &mut Tree, changes: &[TrackingRestore]) {
+        for r in changes {
+            let mut changed = false;
+            let mut tracking = None;
+            if let Some(Slot::Slider(s)) = self.slots.get_mut(r.index) {
+                changed = s.restore_tracking(tree, r.tracking, r.time);
+                tracking = Some(s.tracking());
+            }
+            if let Some(t) = tracking {
+                self.seen_tracking[r.index] = t;
+            }
+            if changed {
+                self.structure_pass = self.pass;
+            }
+        }
+    }
+
     /// Applies one judgement the judge raised in the pass at the current time.
     pub fn apply_judgement(&mut self, tree: &mut Tree, j: &Judgement) {
         self.apply_judgement_inner(tree, j);
@@ -730,6 +764,12 @@ impl Playfield {
     /// One pass at the clock's time. The caller has called `set_clock`; `judgements` are what `judge.update` raised in this pass.
     /// Runs the part of the frame that is the update thread's: after this, `finish_frame`, then emit.
     pub fn begin_frame(&mut self, tree: &mut Tree, judge: &Judge, judgements: &[Judgement]) {
+        self.begin_frame_with_restore(tree, judge, judgements, &[]);
+    }
+
+    /// [`Playfield::begin_frame`] that also restores prior slider tracking transitions on the freshly
+    /// created drawables before the pass's tracking update (a rebuilt replay field).
+    pub fn begin_frame_with_restore(&mut self, tree: &mut Tree, judge: &Judge, judgements: &[Judgement], tracking_restore: &[TrackingRestore]) {
         // lazer: FailAnimationContainer.Update runs before the playfield's: it drops the objects that came alive in the pass before
         self.apply_fail(tree, false);
         let time = self.time;
@@ -758,6 +798,9 @@ impl Playfield {
         self.judgements.start_pending(tree);
         self.judgements.update_animations(tree);
         self.create_due(tree);
+        if !tracking_restore.is_empty() {
+            self.restore_tracking(tree, tracking_restore);
+        }
         // lazer: PooledDrawableWithLifetimeContainer.CheckChildrenLife of the `FollowPointRenderer`, at the start of its update
         self.follow_points.update(tree, &self.map.objects, time);
         // lazer: SliderInputManager.PostProcessHeadJudgement: a head that is hit in the input phase of a pass updates the tracking at

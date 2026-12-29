@@ -96,7 +96,8 @@ pub struct Slider {
     pub repeat_count: i32,
     /// lazer: SliderVelocityMultiplier, taken from the difficulty control point.
     pub slider_velocity_multiplier: f64,
-    /// False when the map disables ticks for this slider (NaN beat length).
+    /// False when the map disables ticks for this slider (NaN beat length). Strict Tracking replaces the slider
+    /// with a `StrictTrackingSlider`, whose default is true even when the inherited control point has NaN beat length.
     pub generate_ticks: bool,
     /// Extra tick spacing factor; maps older than version 8 use `1 / slider velocity`.
     pub tick_distance_multiplier: f64,
@@ -484,6 +485,17 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
             samples,
             kind,
         });
+    }
+
+    // lazer: OsuModStrictTracking.ApplyToBeatmap. StrictTrackingSlider copies the slider's fields but not
+    // GenerateTicks: the new slider keeps Slider.GenerateTicks's default true, even when the inherited
+    // difficulty control point disabled ticks with a NaN beat length.
+    if mods.assist.strict_tracking {
+        for obj in objects.iter_mut() {
+            if let HitObjectKind::Slider(s) = &mut obj.kind {
+                s.generate_ticks = true;
+            }
+        }
     }
 
     // lazer: OsuBeatmapProcessor.PreProcess
@@ -1022,6 +1034,70 @@ SliderTickRate:1
         assert!((ticks[0].path_progress - 140.0 / 300.0).abs() < 1e-12);
         // 140 px along a straight 300 px path that starts at x = 200.
         assert!((ticks[0].position.x - 340.0).abs() < 1e-3 && (ticks[0].position.y - 100.0).abs() < 1e-3);
+    }
+
+    const NAN_TICK_SLIDER_MAP: &str = "osu file format v14
+
+[General]
+AudioFilename: a.mp3
+StackLeniency: 0.7
+
+[Metadata]
+Title:T
+Artist:A
+Creator:C
+Version:V
+
+[Difficulty]
+HPDrainRate:5
+CircleSize:4
+OverallDifficulty:8
+ApproachRate:9
+SliderMultiplier:1.4
+SliderTickRate:1
+
+[TimingPoints]
+0,500,4,1,0,100,1,0
+1000,NaN,4,1,0,100,0,0
+
+[HitObjects]
+100,100,1000,2,0,L|380:100,1,280
+";
+
+    fn nan_tick_slider(mods: &str) -> PlayableBeatmap {
+        load_playable(NAN_TICK_SLIDER_MAP.as_bytes(), &Mods::from_codes(mods).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn no_mod_keeps_ticks_disabled_on_nan_inherited_control_point() {
+        // lazer: LegacyBeatmapDecoder.handleTimingPoint sets GenerateTicks = !double.IsNaN(beatLength) on
+        // the difficulty control point; OsuBeatmapConverter copies it to the slider.
+        let b = nan_tick_slider("NM");
+        let s = b.objects[0].as_slider().unwrap();
+        assert!(!s.generate_ticks);
+        assert!(s.tick_distance.is_infinite());
+        assert_eq!(s.start_time, 1000.0);
+        assert!((s.end_time - 2000.0).abs() < 1e-9);
+        let kinds: Vec<_> = s.nested.iter().map(|n| n.kind).collect();
+        assert_eq!(kinds, vec![NestedKind::Head, NestedKind::Tail]);
+    }
+
+    #[test]
+    fn strict_tracking_resets_generate_ticks_to_default_true() {
+        // lazer: OsuModStrictTracking.StrictTrackingSlider copies the slider's fields but not GenerateTicks,
+        // so it stays at Slider.GenerateTicks's default true. On this 280 px line at 0.28 px/ms (500 ms beat,
+        // 1.4 multiplier, tick rate 1), tick distance is 140 px and the tick is at 1000 + 500 = 1500 ms.
+        let b = nan_tick_slider("ST");
+        let s = b.objects[0].as_slider().unwrap();
+        assert!(s.generate_ticks);
+        assert!((s.tick_distance - 140.0).abs() < 1e-9);
+        assert!((s.end_time - 2000.0).abs() < 1e-9);
+        let kinds: Vec<_> = s.nested.iter().map(|n| n.kind).collect();
+        assert_eq!(kinds, vec![NestedKind::Head, NestedKind::Tick, NestedKind::Tail]);
+        let tick = &s.nested[1];
+        assert!((tick.start_time - 1500.0).abs() < 1e-9);
+        assert!((tick.path_progress - 0.5).abs() < 1e-12);
+        assert!((tick.position.x - 240.0).abs() < 1e-3 && (tick.position.y - 100.0).abs() < 1e-3);
     }
 
     fn bookmarks_of(editor: &str) -> Vec<i32> {

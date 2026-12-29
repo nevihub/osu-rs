@@ -10,6 +10,7 @@ use crate::input::{
     Follow, HitErrorMark, HitSample, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerBonus, SpinnerLook, Summary,
 };
 use crate::skin::Judgement as Mark;
+use osu_lazer::playfield::TrackingRestore;
 use osu_lazer::spm::SpmCalculator;
 use crate::sounds::{Director, SoundPlan, TimedSound};
 use osu_core::{HitObjectKind, NestedKind as CoreNested, PlayableBeatmap, Vec2};
@@ -123,6 +124,12 @@ pub struct PlayMode {
     last_judgement_end_time: Option<f64>,
     /// Judgements raised since lazer's playfield last took them (only kept while `field_feed` is on).
     field_pending: Vec<Judgement>,
+    /// Nested judgements of objects still live at the target of a rebuilt replay: a fresh playfield applies
+    /// these to restore those drawables' state without showing them as new judgements.
+    field_restore: Vec<Judgement>,
+    /// Prior tracking transitions of sliders still live at the target of a rebuilt replay: the fresh
+    /// playfield restores the follow-circle animation at the original transition times.
+    field_restore_tracking: Vec<TrackingRestore>,
     field_feed: bool,
     /// Every judgement of the play so far, in order: the results' `HitEvents` come from them (reset by `clear`).
     played: Vec<Judgement>,
@@ -303,6 +310,8 @@ impl PlayMode {
             hud_feed: false,
             last_judgement_end_time: None,
             field_pending: Vec::with_capacity(64),
+            field_restore: Vec::with_capacity(64),
+            field_restore_tracking: Vec::with_capacity(16),
             played: Vec::with_capacity(judgements),
             // lazer records 60 frames a second plus one per button change (two per object at most).
             recorded: Vec::with_capacity((end_time.max(0.0) / (1000.0 / 60.0)) as usize + 2 * n + 64),
@@ -368,6 +377,8 @@ impl PlayMode {
         self.hud_pending.clear();
         self.last_judgement_end_time = None;
         self.field_pending.clear();
+        self.field_restore.clear();
+        self.field_restore_tracking.clear();
         self.played.clear();
         // a restart starts a new attempt: its replay holds only that attempt's frames
         self.recorded.clear();
@@ -766,6 +777,72 @@ impl Judging for PlayMode {
         }
     }
 
+    fn rebuild_replay(&mut self, passes: &[osu_judge::ReplayFrame]) {
+        use crate::sounds::SoundEvent;
+        // Replay the recorded passes into a fresh judge, then drop the effects of that history:
+        // only the state at the target stays, and later passes make only new effects.
+        let paused = self.paused;
+        self.paused = false;
+        self.reset();
+        self.sound_out.clear();
+        // A seek clears gameplay voices. Recreate just the loops still running at
+        // the target, using their latest parameters, without replaying one-shots.
+        let mut active = Vec::<SoundEvent>::new();
+        // Collect the history's raised judgements for the playfield's state restoration, but only the
+        // nested results of objects that are still live at the target: fully judged objects are left
+        // out of a rebuilt playfield and the rest must not be emitted as new effects.
+        let field_feed = self.field_feed;
+        self.field_feed = true;
+        for f in passes {
+            self.frame(f.time, &crate::offscreen::Replay::input_of(f));
+            for sound in self.sound_out.drain(..) {
+                match sound.event {
+                    SoundEvent::Shot { .. } => {}
+                    start @ SoundEvent::LoopStart { .. } => active.push(start),
+                    SoundEvent::LoopStop { key } => active.retain(|e| !matches!(e, SoundEvent::LoopStart { key: k, .. } if *k == key)),
+                    SoundEvent::LoopSet { key, volume, balance, ratio } => {
+                        if let Some(e) = active.iter_mut().find(|e| matches!(e, SoundEvent::LoopStart { key: k, .. } if *k == key))
+                            && let SoundEvent::LoopStart { cue, .. } = *e
+                        {
+                            *e = SoundEvent::LoopStart { key, cue, volume, balance, ratio };
+                        }
+                    }
+                }
+            }
+        }
+        self.field_feed = field_feed;
+        let mut history = std::mem::take(&mut self.field_pending);
+        history.retain(|j| j.nested.is_some() && self.judge.object_result(j.index).is_none() && !self.judge.is_skipped(j.index));
+        self.field_restore = history;
+        // Keep the follow-circle tracking transitions of live sliders at the pass times straight
+        // playback saw, for the rebuilt playfield to restore their animation progress.
+        self.field_restore_tracking.clear();
+        for &i in &self.sliders {
+            let i = i as usize;
+            if self.judge.object_result(i).is_some() || self.judge.is_skipped(i) {
+                continue;
+            }
+            for event in &self.follow[i] {
+                match *event {
+                    FollowEvent::Press(time) => self.field_restore_tracking.push(TrackingRestore { index: i, tracking: true, time }),
+                    FollowEvent::Release(time) => self.field_restore_tracking.push(TrackingRestore { index: i, tracking: false, time }),
+                    _ => {}
+                }
+            }
+        }
+        self.hud_pending.clear();
+        self.blocked_out.clear();
+        if paused {
+            if let Some(d) = self.director.as_mut() {
+                d.pause(self.last_time, &mut self.sound_out);
+                self.sound_out.clear();
+            }
+        } else {
+            self.sound_out.extend(active.into_iter().map(|event| TimedSound { time: self.last_time, event }));
+        }
+        self.paused = paused;
+    }
+
     fn recorded_frames(&self) -> Option<Vec<osu_judge::ReplayFrame>> {
         self.recording.then(|| self.recorded.clone())
     }
@@ -868,11 +945,21 @@ impl Judging for PlayMode {
         self.field_feed = on;
         if !on {
             self.field_pending.clear();
+            self.field_restore.clear();
+            self.field_restore_tracking.clear();
         }
     }
 
     fn take_field_judgements(&mut self, out: &mut Vec<Judgement>) {
         out.append(&mut self.field_pending);
+    }
+
+    fn take_field_restore(&mut self, out: &mut Vec<Judgement>) {
+        out.append(&mut self.field_restore);
+    }
+
+    fn take_field_restore_tracking(&mut self, out: &mut Vec<TrackingRestore>) {
+        out.append(&mut self.field_restore_tracking);
     }
 
     fn take_hud_judgements(&mut self, out: &mut Vec<osu_lazer::hud::HudJudgement>) {
@@ -983,6 +1070,9 @@ impl Judging for PlayMode {
         // are all zero, so the shown accuracy is 0 too, not the judge's vacuous 1 (lazer: `ScoreProcessor.Accuracy`
         // stays 1 until the first result, but a finished play with no results has no accuracy to show).
         let judged = great + ok + meh + miss + tick_hit + tick_miss + tail_hit + tail_miss;
+        // lazer: ScoreProcessor.PopulateScore writes MaximumStatistics from the map's simulated perfect play (full
+        // maximums), even when a failed play's Statistics holds only what was judged so far.
+        let setup = self.judge.score_setup();
         Some(Summary {
             accuracy: if judged == 0 { 0.0 } else { s.accuracy() },
             max_combo: s.max_combo,
@@ -996,11 +1086,13 @@ impl Judging for PlayMode {
             tail_miss,
             spinner: crate::scores::SpinnerCounts {
                 small_hit: s.count(HitResult::SmallBonus),
-                small_max: self.judge.score_setup().maximum_statistics[HitResult::SmallBonus.index()],
+                small_max: setup.maximum_statistics[HitResult::SmallBonus.index()],
                 large_hit: s.count(HitResult::LargeBonus),
-                large_max: self.judge.score_setup().maximum_statistics[HitResult::LargeBonus.index()],
+                large_max: setup.maximum_statistics[HitResult::LargeBonus.index()],
             },
-            max_basic: self.judge.score_setup().max_basic_judgements,
+            max_basic: setup.max_basic_judgements,
+            max_tick: setup.maximum_statistics[HitResult::LargeTickHit.index()],
+            max_tail: setup.maximum_statistics[HitResult::SliderTailHit.index()].saturating_add(setup.maximum_statistics[HitResult::SmallTickHit.index()]),
             mean_error_ms: (self.err_count > 0).then(|| self.err_sum / n),
             unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),
             total_score: s.total_score().max(0) as u64,
