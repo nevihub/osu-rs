@@ -204,11 +204,12 @@ impl Stretcher {
         let hole_len = pre + post;
         let cap_frames = 4 * (win + 2 * seek) + 1024 + lag_max + match_len;
         let mut rise = vec![0.0f32; hop];
-        let mut fall = vec![0.0f32; hop];
+        // One coefficient per interleaved sample keeps the tail multiply contiguous.
+        let mut fall = vec![0.0f32; hop * channels];
         for i in 0..hop {
             let r = 0.5 * (1.0 - (PI * i as f64 / hop as f64).cos());
             rise[i] = r as f32;
-            fall[i] = 1.0 - rise[i];
+            fall[i * channels..(i + 1) * channels].fill(1.0 - rise[i]);
         }
         let cand_len = 2 * seek + 1 + hop;
         Self {
@@ -443,9 +444,7 @@ impl Stretcher {
             self.ensure(win, 0, read);
             let c = 0usize;
             let b = self.index(c);
-            for i in 0..hop * ch {
-                self.out_q[i] = self.buf[b * ch + i];
-            }
+            self.out_q.copy_from_slice(&self.buf[b * ch..(b + hop) * ch]);
             self.store_tail(c);
             self.blk_first = true;
             self.blk_old = c as f64;
@@ -510,9 +509,7 @@ impl Stretcher {
             }
             if c == self.ref_pos {
                 // The continuation is contiguous: splice is the signal itself.
-                for i in 0..hop * ch {
-                    self.out_q[i] = self.buf[b * ch + i];
-                }
+                self.out_q.copy_from_slice(&self.buf[b * ch..(b + hop) * ch]);
             } else {
                 for i in 0..hop {
                     let r = self.rise[i];
@@ -898,11 +895,9 @@ impl Stretcher {
     fn store_tail(&mut self, c: usize) {
         let ch = self.channels;
         let b = self.index(c + self.hop);
-        for i in 0..self.hop {
-            let f = self.fall[i];
-            for k in 0..ch {
-                self.tail[i * ch + k] = f * self.buf[(b + i) * ch + k];
-            }
+        let src = &self.buf[b * ch..(b + self.hop) * ch];
+        for ((dst, &sample), &weight) in self.tail.iter_mut().zip(src).zip(&self.fall) {
+            *dst = weight * sample;
         }
     }
 

@@ -288,7 +288,7 @@ impl App {
                 hud.set_replay_timeline(0, None);
             }
         }
-        let frames = self.watch.replay.as_ref().map(|r| r.analysis_frames().to_vec());
+        let frames = self.watch.replay.as_ref().map(|r| r.analysis_frames());
         if let Some(field) = &mut self.lazer_field {
             field.begin_play();
             if let Some(frames) = frames { field.set_replay_frames(frames); }

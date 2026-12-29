@@ -44,11 +44,11 @@ pub struct Replay {
     /// The input source a marked recording carries (`crate::replay_source::source_of`); `None` for every replay that
     /// predates the mark, which each player keeps judging the way it always did.
     source: Option<osu_judge::InputSource>,
-    inputs: Vec<ReplayFrame>,
+    inputs: Box<[ReplayFrame]>,
     /// The file's own frames as recorded (`Score.Replay.Frames` in lazer), for the replay analysis overlay.
-    raw_frames: Vec<ReplayFrame>,
-    /// The times of the file's own frames (`StepFrame` seeks between them).
-    frame_times: Vec<f64>,
+    raw_frames: Arc<[ReplayFrame]>,
+    /// Some old recordings step backwards. Keep StepFrame's file-order search for these.
+    ordered: bool,
     next: usize,
     /// The replay played live, host frame by host frame ([`Replay::advance`]).
     stepper: osu_judge::ReplayStepper,
@@ -72,21 +72,21 @@ impl Replay {
     pub fn from_frames_with_source(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame], source: Option<osu_judge::InputSource>) -> Replay {
         // With Autopilot the judge follows lazer's auto player, as in live play (`play::new_judge`); without its frames it stops.
         let autopilot = map.mods.assist.autopilot.then(|| crate::autoplay::perfect_frames(map));
-        let passes = match source {
-            Some(source) => osu_judge::run_replay_with_source(Arc::clone(map), frames, autopilot.as_deref(), source).passes,
-            None => osu_judge::run_replay_autopilot(Arc::clone(map), frames, autopilot.as_deref(), &mut |_, _| {}).passes,
-        };
+        let frames: Arc<[ReplayFrame]> = Arc::from(frames);
+        let inputs = osu_judge::playback_inputs(
+            Arc::clone(map), Arc::clone(&frames), autopilot.as_deref(), source,
+        );
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
         Replay {
             recording: None,
             saved_score: None,
             source,
-            inputs: osu_judge::replay_inputs_at(frames, &passes),
-            raw_frames: frames.to_vec(),
-            frame_times: frames.iter().map(|f| f.time).collect(),
+            inputs,
+            ordered: frames.is_sorted_by(|a, b| a.time <= b.time),
+            raw_frames: Arc::clone(&frames),
             next: 0,
-            stepper: osu_judge::ReplayStepper::new(frames, gameplay_start),
+            stepper: osu_judge::ReplayStepper::from_shared(frames, gameplay_start),
             history: Vec::new(),
             history_full: true,
             gameplay_start,
@@ -99,8 +99,8 @@ impl Replay {
     }
 
     /// The replay's own frames as recorded (for lazers `ReplayAnalysisOverlay`, which reads `Score.Replay.Frames`).
-    pub(crate) fn analysis_frames(&self) -> &[ReplayFrame] {
-        &self.raw_frames
+    pub(crate) fn analysis_frames(&self) -> Arc<[ReplayFrame]> {
+        Arc::clone(&self.raw_frames)
     }
 
     /// One host frame of a live play at reference time `t`: `pass` is called for each update pass lazer's frame
@@ -136,7 +136,7 @@ impl Replay {
 
     /// A press at the jump still has to play. Only earlier frames can carry a held key across it.
     pub(crate) fn held_before(&self, t: f64) -> (bool, bool) {
-        let first = self.frame_times.partition_point(|&time| time < t);
+        let first = self.raw_frames.partition_point(|f| f.time < t);
         self.raw_frames[..first].last().map_or((false, false), |f| (f.left, f.right))
     }
 
@@ -158,7 +158,7 @@ impl Replay {
         if !t.is_finite() {
             return 0;
         }
-        self.frame_times.partition_point(|&time| time <= t) - self.frame_times.partition_point(|&time| time < t)
+        self.raw_frames.partition_point(|f| f.time <= t) - self.raw_frames.partition_point(|f| f.time < t)
     }
 
     /// Appends the precomputed passes at `t` that the live history has not applied yet. A host frame
@@ -240,11 +240,19 @@ impl Replay {
     /// lazer: `ReplayPlayer.StepFrame`: the time of the last frame before `t` (`direction < 0`, the first frame when none) or of the first frame
     /// after it (the last frame when none). `None` for a replay without frames.
     pub fn step_frame_time(&self, t: f64, direction: i32) -> Option<f64> {
-        if direction < 0 {
-            self.frame_times.iter().rev().find(|&&f| f < t).or(self.frame_times.first()).copied()
+        let frames = &self.raw_frames;
+        let frame = if !self.ordered || t.is_nan() {
+            if direction < 0 {
+                frames.iter().rev().find(|f| f.time < t).or(frames.first())
+            } else {
+                frames.iter().find(|f| f.time > t).or(frames.last())
+            }
+        } else if direction < 0 {
+            frames.get(frames.partition_point(|f| f.time < t).saturating_sub(1))
         } else {
-            self.frame_times.iter().find(|&&f| f > t).or(self.frame_times.last()).copied()
-        }
+            frames.get(frames.partition_point(|f| f.time <= t)).or(frames.last())
+        };
+        frame.map(|f| f.time)
     }
 
     /// The last pass's time.
@@ -779,6 +787,29 @@ mod replay_seek_tests {
             t += 4.0;
         }
         replay
+    }
+
+    #[test]
+    fn step_frame_uses_strict_neighbours_even_with_shared_times_or_backwards_frames() {
+        let map = Arc::new(load_playable(CIRCLE_MAP.as_bytes(), &Mods::none()).unwrap());
+        let mut frames = prefix_frames();
+        let mut replay = Replay::from_frames(&map, &[]);
+        assert_eq!(replay.step_frame_time(1000.0, -1), None);
+        assert_eq!(replay.step_frame_time(1000.0, 1), None);
+        frames.insert(1, frames[1]);
+        for ordered in [true, false] {
+            if !ordered {
+                frames.swap(2, 3);
+            }
+            replay = Replay::from_frames(&map, &frames);
+            assert_eq!(replay.ordered, ordered);
+            for t in [-901.0, -900.0, 999.75, 1000.0, 1000.25, 1050.0, 1051.0] {
+                let prev = frames.iter().rev().find(|f| f.time < t).or(frames.first());
+                let next = frames.iter().find(|f| f.time > t).or(frames.last());
+                assert_eq!(replay.step_frame_time(t, -1), prev.map(|f| f.time));
+                assert_eq!(replay.step_frame_time(t, 1), next.map(|f| f.time));
+            }
+        }
     }
 
     #[test]

@@ -221,6 +221,29 @@ fn clicks_land_at_stretched_times() {
 }
 
 #[test]
+fn overlap_fades_each_interleaved_channel_with_the_same_frame_weight() {
+    for channels in [1, 2, 3, 6] {
+        let mut st = Stretcher::new(44_100, channels);
+        let hop = st.hop_frames();
+        let input = (0..2 * hop * channels)
+            .map(|i| (i as f32 - 250.0) / 4096.0)
+            .collect::<Vec<_>>();
+        let mut out = vec![0.0; hop * channels];
+        let (first, second) = input.split_at(hop * channels);
+        let mut pos = 0;
+        st.process(&mut |buf| {
+            buf.copy_from_slice(&input[pos..pos + buf.len()]);
+            pos += buf.len();
+            buf.len() / channels
+        }, &mut out);
+        assert_eq!(out, first);
+        for (i, &sample) in second.iter().enumerate() {
+            assert_eq!(st.tail[i], (1.0 - st.rise[i / channels]) * sample);
+        }
+    }
+}
+
+#[test]
 fn mono_and_odd_block_sizes_work() {
     let input = sine(500.0, 4.0, 0.4);
     let mut st = Stretcher::new(SR, 1);

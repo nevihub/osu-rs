@@ -205,7 +205,11 @@ struct FrameCursor {
 
 impl FrameCursor {
     fn new(frames: &[ReplayFrame]) -> Self {
-        Self { frames: Arc::from(frames), index: -1, current_time: f64::NEG_INFINITY }
+        Self::from_shared(Arc::from(frames))
+    }
+
+    fn from_shared(frames: Arc<[ReplayFrame]>) -> Self {
+        Self { frames, index: -1, current_time: f64::NEG_INFINITY }
     }
 
     /// A practice seek skips only earlier frames. Leave the press at the jump for
@@ -312,7 +316,12 @@ pub struct ReplayStepper {
 impl ReplayStepper {
     /// `gameplay_start` is lazer's `GameplayStartTime`: the first object start minus the larger of 2000 ms and its preempt.
     pub fn new(frames: &[ReplayFrame], gameplay_start: f64) -> Self {
-        Self { cursor: FrameCursor::new(frames), manual: f64::NEG_INFINITY, first: true, gameplay_start }
+        Self::from_shared(Arc::from(frames), gameplay_start)
+    }
+
+    /// Live stepping over the same immutable frames as the replay analysis overlay.
+    pub fn from_shared(frames: Arc<[ReplayFrame]>, gameplay_start: f64) -> Self {
+        Self { cursor: FrameCursor::from_shared(frames), manual: f64::NEG_INFINITY, first: true, gameplay_start }
     }
 
     /// One host frame at reference time `reference`: calls `pass(frame)` for each update pass, the last one at
@@ -402,10 +411,17 @@ impl ReplayPasses {
     /// Replay a capture using its host's base audio offset, before rate adjustment.
     /// The oracle uses 0 ms on macOS/Linux and the default 15 ms on Windows.
     pub fn new_with_offset(frames: &[ReplayFrame], first_object_time: f64, first_object_preempt: f64, step: f64, rate: f64, offset: f64) -> Self {
-        let dummy = [ReplayFrame { time: first_object_time - first_object_preempt, x: 0.0, y: 0.0, left: false, right: false }];
-        let frames: &[ReplayFrame] = if frames.is_empty() { &dummy } else { frames };
+        Self::from_shared(Arc::from(frames), first_object_time, first_object_preempt, step, rate, offset)
+    }
+
+    fn from_shared(frames: Arc<[ReplayFrame]>, first_object_time: f64, first_object_preempt: f64, step: f64, rate: f64, offset: f64) -> Self {
+        let frames = if frames.is_empty() {
+            Arc::from([ReplayFrame { time: first_object_time - first_object_preempt, x: 0.0, y: 0.0, left: false, right: false }])
+        } else {
+            frames
+        };
         Self {
-            cursor: FrameCursor::new(frames),
+            cursor: FrameCursor::from_shared(frames),
             clock: ReferenceClock::with_offset(first_object_time - first_object_preempt.max(2000.0), step, rate, offset),
             gameplay_start: first_object_time - first_object_preempt.max(2000.0),
             reference: 0.0,
@@ -513,29 +529,54 @@ fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot:
     let mut out = Vec::with_capacity(map.objects.len() * 4);
     let mut passes = Vec::new();
     let mut pass_health = Vec::new();
-    let Some(first) = map.objects.first() else {
-        return outcome(&judge, out, true, passes, pass_health);
-    };
+    let finished = drive_replay(&map, Arc::from(frames), &mut judge, recorded_only, &mut out, |f, judge, _| {
+        passes.push(f.time);
+        pass_health.push(judge.health());
+        observer(f, judge);
+    });
+    outcome(&judge, out, finished, passes, pass_health)
+}
+
+/// Inputs for playback and rewind, ending at the same judgement as a full replay.
+/// The replay handler already interpolated and snapped each input. Retain it directly
+/// and reuse the judgement buffer after every pass.
+pub fn playback_inputs(
+    map: Arc<PlayableBeatmap>, frames: Arc<[ReplayFrame]>, autopilot: Option<&[ReplayFrame]>, source: Option<InputSource>,
+) -> Box<[ReplayFrame]> {
+    let mut judge = replay_judge(&map, autopilot, FailConditions::default(), source);
+    let mut inputs = Vec::new();
+    drive_replay(&map, frames, &mut judge, false, &mut Vec::new(), |f, _, out| {
+        inputs.push(*f);
+        out.clear();
+    });
+    inputs.into_boxed_slice()
+}
+
+fn drive_replay(
+    map: &PlayableBeatmap, frames: Arc<[ReplayFrame]>, judge: &mut Judge, recorded_only: bool,
+    out: &mut Vec<Judgement>, mut on_pass: impl FnMut(&ReplayFrame, &Judge, &mut Vec<Judgement>),
+) -> bool {
+    let Some(first) = map.objects.first() else { return true };
     let last_end = map.objects.iter().map(|o| o.end_time).fold(f64::NEG_INFINITY, f64::max);
     let input_end = if recorded_only { frames.last().map_or(f64::NEG_INFINITY, |f| f.time) } else { f64::INFINITY };
     // Share the player's frame stepping, including catch-up passes and playback rate.
-    let playback = ReplayPasses::new_with_rate(frames, first.start_time, first.time_preempt, HOST_STEP_MS, map.mods.rate);
+    let playback = ReplayPasses::from_shared(
+        frames, first.start_time, first.time_preempt, HOST_STEP_MS, map.mods.rate, ReferenceClock::WINDOWS_BASE_AUDIO_OFFSET,
+    );
     let mut finished = false;
     for pass in playback {
         if pass.time > input_end {
             break;
         }
         let f = pass.input;
-        judge.update(pass.time, Vec2::new(f.x, f.y), f.left, f.right, &mut out);
-        passes.push(pass.time);
-        pass_health.push(judge.health());
-        observer(&f, &judge);
+        judge.update(pass.time, Vec2::new(f.x, f.y), f.left, f.right, out);
+        on_pass(&f, judge, out);
         finished = judge.all_judged();
         if finished || pass.time > last_end + 60_000.0 || (recorded_only && !map.mods.no_fail && judge.would_have_failed().is_some()) {
             break;
         }
     }
-    outcome(&judge, out, finished, passes, pass_health)
+    finished
 }
 
 /// Plays `frames` with a pass at exactly each of `passes` (lazer's own `Time.Current` values, as a judge file

@@ -90,22 +90,19 @@ impl AnalysisFrameEntry {
 /// frame's position with that one button.
 pub fn click_entries(frames: &[ReplayFrame], display_length: f64) -> Vec<AnalysisFrameEntry> {
     let mut out = Vec::new();
-    let (mut left_held, mut right_held) = (false, false);
-    for frame in frames {
-        if left_held && !frame.left {
-            left_held = false;
-        } else if !left_held && frame.left {
-            left_held = true;
-            out.push(AnalysisFrameEntry::of_frame(frame, display_length, true, false));
-        }
-        if right_held && !frame.right {
-            right_held = false;
-        } else if !right_held && frame.right {
-            right_held = true;
-            out.push(AnalysisFrameEntry::of_frame(frame, display_length, false, true));
-        }
+    for (i, frame) in frames.iter().enumerate() {
+        append_clicks(&mut out, frame, frames[..i].last(), display_length);
     }
     out
+}
+
+fn append_clicks(out: &mut Vec<AnalysisFrameEntry>, frame: &ReplayFrame, previous: Option<&ReplayFrame>, length: f64) {
+    if frame.left && !previous.is_some_and(|p| p.left) {
+        out.push(AnalysisFrameEntry::of_frame(frame, length, true, false));
+    }
+    if frame.right && !previous.is_some_and(|p| p.right) {
+        out.push(AnalysisFrameEntry::of_frame(frame, length, false, true));
+    }
 }
 
 /// lazer: ReplayAnalysisOverlay.initialise: one entry per replay frame, with the frame's own actions (the frame markers and,
@@ -236,9 +233,9 @@ fn build_frame_marker(tree: &mut Tree, parent: NodeId) -> FrameMarkerNodes {
 /// lazer: ReplayAnalysisOverlay (a `CompositeDrawable` with `RelativeSizeAxes = Both`).
 pub struct ReplayAnalysisOverlay {
     pub root: NodeId,
-    frames: Vec<ReplayFrame>,
+    frames: Arc<[ReplayFrame]>,
     pub bind: AnalysisBindables,
-    loaded_length: Option<f64>,
+    ordered: bool,
     cursor_path: Option<NodeId>,
     click_container: Option<NodeId>,
     frame_container: Option<NodeId>,
@@ -255,7 +252,9 @@ pub struct ReplayAnalysisOverlay {
 impl ReplayAnalysisOverlay {
     /// `new ReplayAnalysisOverlay(replay)` under `parent` (the playfield adjustment container in lazer). `mesh_id_base` keeps the
     /// cursor path's renderer mesh ids clear of the slider bodies' (the host's slider id base plus its objects).
-    pub fn new(tree: &mut Tree, parent: NodeId, frames: Vec<ReplayFrame>, bind: AnalysisBindables, mesh_id_base: u64) -> ReplayAnalysisOverlay {
+    pub fn new(tree: &mut Tree, parent: NodeId, frames: impl Into<Arc<[ReplayFrame]>>, bind: AnalysisBindables, mesh_id_base: u64) -> ReplayAnalysisOverlay {
+        let frames = frames.into();
+        let ordered = frames.is_sorted_by(|a, b| a.time <= b.time);
         let root = named(tree, parent, "ReplayAnalysisOverlay");
         tree.set_relative_size_axes(root, Axes::BOTH);
         tree.set_size(root, v2(1.0, 1.0));
@@ -263,7 +262,7 @@ impl ReplayAnalysisOverlay {
             root,
             frames,
             bind,
-            loaded_length: None,
+            ordered,
             cursor_path: None,
             click_container: None,
             frame_container: None,
@@ -281,8 +280,8 @@ impl ReplayAnalysisOverlay {
     /// One frame at gameplay time `now` (ms): lazily build the entries, then show the alive ones (`Update`).
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         let length = self.bind.display_length.get();
-        if self.bind.require_display() && self.loaded_length != Some(length) {
-            self.initialise(tree, length);
+        if self.bind.require_display() && self.cursor_path.is_none() {
+            self.initialise(tree);
         }
         let Some((path, clicks_at, frames_at)) = self.containers() else { return };
         tree.set_alpha(path, if self.bind.cursor_path.get() { 1.0 } else { 0.0 });
@@ -292,23 +291,41 @@ impl ReplayAnalysisOverlay {
         if !self.bind.require_display() {
             return;
         }
-        self.assign_clicks(tree, now);
-        self.assign_frames(tree, now);
-        let _ = path;
+        self.collect_visible(now, length);
+        self.assign_clicks(tree);
+        self.assign_frames(tree);
     }
 
     fn containers(&self) -> Option<(NodeId, NodeId, NodeId)> {
         Some((self.cursor_path?, self.click_container?, self.frame_container?))
     }
 
-    /// lazer: ReplayAnalysisOverlay.initialise (the entry scan; the container stack is built once, as `LoadComponentsAsync` builds it).
-    fn initialise(&mut self, tree: &mut Tree, display_length: f64) {
-        self.clicks = click_entries(&self.frames, display_length);
-        self.frame_list = frame_entries(&self.frames, display_length);
-        self.loaded_length = Some(display_length);
-        if self.cursor_path.is_some() {
-            return;
+    /// lazer: AnalysisFrameEntry.LifetimeEnd is exclusive. Add the length to each
+    /// frame time as the framework does, since subtracting it from now can round differently.
+    fn collect_visible(&mut self, now: f64, length: f64) {
+        self.clicks.clear();
+        self.frame_list.clear();
+        let range = if self.ordered {
+            let start = self.frames.partition_point(|f| f.time + length <= now);
+            let end = self.frames.partition_point(|f| f.time <= now);
+            start..end
+        } else {
+            0..self.frames.len()
+        };
+        for i in range {
+            let f = &self.frames[i];
+            let entry = AnalysisFrameEntry::of_frame(f, length, f.left, f.right);
+            if entry.is_alive(now) {
+                // The preceding frame may already be outside the window. Its held
+                // buttons still suppress a second marker on the first visible frame.
+                append_clicks(&mut self.clicks, f, self.frames[..i].last(), length);
+                self.frame_list.push(entry);
+            }
         }
+    }
+
+    /// lazer: ReplayAnalysisOverlay.initialise builds the containers on first display.
+    fn initialise(&mut self, tree: &mut Tree) {
         // `newDrawables = { CursorPath, ClickMarkers, FrameMarkers }` in that order.
         let path = tree.add(self.root, Kind::Path);
         tree.set_type_name(path, "CursorPathContainer");
@@ -346,11 +363,11 @@ impl ReplayAnalysisOverlay {
 
     /// lazer: `PooledDrawableWithLifetimeContainer` + `AnalysisMarker.OnApply` for the click markers alive at `now`:
     /// taken markers join the container, returned ones go back to the pool.
-    fn assign_clicks(&mut self, tree: &mut Tree, now: f64) {
+    fn assign_clicks(&mut self, tree: &mut Tree) {
         let container = self.click_container.expect("loaded");
         let pool = self.click_pool_node.expect("loaded");
         let mut slot = 0;
-        for entry in self.clicks.iter().filter(|e| e.is_alive(now)) {
+        for entry in &self.clicks {
             if slot == self.click_pool.len() {
                 let m = build_click_marker(tree, pool);
                 tree.set_alpha(m.root, 0.0);
@@ -374,11 +391,11 @@ impl ReplayAnalysisOverlay {
     }
 
     /// As [`ReplayAnalysisOverlay::assign_clicks`], for the frame markers and their circles' colour and size.
-    fn assign_frames(&mut self, tree: &mut Tree, now: f64) {
+    fn assign_frames(&mut self, tree: &mut Tree) {
         let container = self.frame_container.expect("loaded");
         let pool = self.frame_pool_node.expect("loaded");
         let mut slot = 0;
-        for entry in self.frame_list.iter().filter(|e| e.is_alive(now)) {
+        for entry in &self.frame_list {
             if slot == self.frame_pool.len() {
                 let m = build_frame_marker(tree, pool);
                 tree.set_alpha(m.root, 0.0);
@@ -404,23 +421,24 @@ impl ReplayAnalysisOverlay {
                 tree.reparent(m.root, pool);
             }
         }
-        self.update_path(tree, now);
+        self.update_path(tree);
     }
 
     /// lazer: CursorPathContainer.Update + updateVertices: the alive entries' positions in time order.
     /// shortcut: osu-ui's `vertex_bounds` excludes the origin point where framework's includes it, so this node sits at the
     /// vertices' own bounds minimum (its emit subtracts that minimum) instead of at (0,0) with a custom origin; the line still
     /// lands on the same playfield points. SmoothPath's smoothing is the polyline through the dense frame points.
-    fn update_path(&mut self, tree: &mut Tree, now: f64) {
+    fn update_path(&mut self, tree: &mut Tree) {
         let Some(path) = self.cursor_path else { return };
-        let verts: Vec<Vec2> = self.frame_list.iter().filter(|e| e.is_alive(now)).map(|e| e.position).collect();
-        if verts == self.path_cache {
+        let vertices = self.frame_list.iter().map(|e| e.position);
+        if vertices.clone().eq(self.path_cache.iter().copied()) {
             return;
         }
-        self.path_cache.clone_from(&verts);
-        tree.set_path_vertices(path, &verts);
+        self.path_cache.clear();
+        self.path_cache.extend(vertices);
+        tree.set_path_vertices(path, &self.path_cache);
         self.path_mesh_id = self.path_mesh_id.wrapping_add(1).max(1);
-        tree.set_path_render(path, Arc::from(verts.as_slice()), self.path_mesh_id);
+        tree.set_path_render(path, Arc::from(self.path_cache.as_slice()), self.path_mesh_id);
         match tree.path(path) {
             Some(state) => {
                 let b = state.vertex_bounds();
@@ -463,6 +481,40 @@ mod tests {
 
     fn frame(time: f64, x: f32, y: f32, left: bool, right: bool) -> ReplayFrame {
         ReplayFrame { time, x, y, left, right }
+    }
+
+    #[test]
+    fn visible_entries_equal_a_full_scan_through_seeks_and_length_changes() {
+        let mut frames = vec![
+            frame(-1.1, 1.0, 2.0, false, false),
+            frame(0.1, 2.0, 2.0, true, false),
+            frame(2.1, 3.0, 2.0, true, true),
+            frame(2.1, 4.0, 2.0, false, false),
+            frame(2.1, 5.0, 2.0, true, true),
+            frame(8.1, 6.0, 2.0, true, true),
+        ];
+        for ordered in [true, false] {
+            if !ordered {
+                frames.swap(1, 5);
+            }
+            let mut tree = Tree::new();
+            let root = tree.root();
+            let mut overlay = ReplayAnalysisOverlay::new(&mut tree, root, frames.clone(), AnalysisBindables::new(), 1);
+            assert_eq!(overlay.ordered, ordered);
+            for (now, length) in [(2.1, 2.0), (2.1, 4.0), (4.1, 2.0), (8.1, 1.0), (0.1, 0.2), (-5.0, 1.0), (0.3, 0.2)] {
+                overlay.collect_visible(now, length);
+                let all = frame_entries(&frames, length);
+                let clicks = click_entries(&frames, length);
+                let alive = |v: Vec<AnalysisFrameEntry>| v.into_iter().filter(|e| e.is_alive(now)).collect::<Vec<_>>();
+                assert_eq!(overlay.frame_list, alive(all));
+                assert_eq!(overlay.clicks, alive(clicks));
+                if ordered && now == 2.1 && length == 2.0 {
+                    // Left was pressed on the expired frame. Only right has a rising edge here.
+                    assert_eq!(overlay.clicks.len(), 3);
+                    assert!(!overlay.clicks[0].left && overlay.clicks[0].right);
+                }
+            }
+        }
     }
 
     #[test]

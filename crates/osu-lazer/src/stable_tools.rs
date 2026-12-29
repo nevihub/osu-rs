@@ -39,7 +39,7 @@ impl StableTools {
     }
 
     /// `DrawableOsuRuleset.load` with a `ReplayPlayer`: the analysis overlay of this replay.
-    pub fn set_replay_frames(&mut self, frames: Vec<ReplayFrame>) {
+    pub fn set_replay_frames(&mut self, frames: impl Into<std::sync::Arc<[ReplayFrame]>>) {
         self.analysis = Some(ReplayAnalysisOverlay::new(&mut self.play, self.play_parent, frames, AnalysisBindables::new(), self.mesh_id_base));
     }
 

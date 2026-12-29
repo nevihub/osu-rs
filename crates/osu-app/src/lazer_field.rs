@@ -207,7 +207,7 @@ pub struct LazerField {
     prewarm_images: Vec<UiImage>,
     triangles_prewarmed: bool,
     /// The watched replay's own frames (`Score.Replay.Frames` in lazer), for the analysis overlay; `None` in a live play.
-    replay_frames: Option<Vec<osu_judge::ReplayFrame>>,
+    replay_frames: Option<Arc<[osu_judge::ReplayFrame]>>,
 }
 
 impl LazerField {
@@ -350,8 +350,8 @@ impl LazerField {
     }
 
     /// The watched replay's frames, for the analysis overlay (`Score.Replay.Frames`): set once the play begins as a replay.
-    pub fn set_replay_frames(&mut self, frames: Vec<osu_judge::ReplayFrame>) {
-        self.replay_frames = Some(frames);
+    pub fn set_replay_frames(&mut self, frames: impl Into<Arc<[osu_judge::ReplayFrame]>>) {
+        self.replay_frames = Some(frames.into());
     }
 
     /// An instant restart: lazer makes a new `Player`, so the Flashlight starts again (at 0, 0, full size) while the other drawables are
@@ -709,7 +709,7 @@ impl LazerField {
             let parent = playfield.playfield_node();
             let bind = osu_lazer::replay_analysis::AnalysisBindables::new();
             let mesh_base = v.mesh_id_base + v.map.objects.len() as u64 + 1024;
-            osu_lazer::replay_analysis::ReplayAnalysisOverlay::new(&mut self.tree, parent, frames.clone(), bind, mesh_base)
+            osu_lazer::replay_analysis::ReplayAnalysisOverlay::new(&mut self.tree, parent, Arc::clone(frames), bind, mesh_base)
         });
         playfield.set_slider_dev(&mut self.tree, cfg.slider_dev || crate::settings::slider_dev());
         // DrawableRuleset.Overlays: the flashlight over the playfield, the cursor drawn above it (a proxy)

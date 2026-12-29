@@ -376,7 +376,7 @@ impl Playfield {
 
     /// A watched replay, for the stable look's analysis overlay (`DrawableOsuRuleset.load` with a
     /// `ReplayPlayer`, as `lazer_field`'s). Set once at the play's start.
-    pub fn set_stable_replay(&mut self, frames: Vec<osu_judge::ReplayFrame>) {
+    pub fn set_stable_replay(&mut self, frames: impl Into<Arc<[osu_judge::ReplayFrame]>>) {
         self.stable_tools().set_replay_frames(frames);
     }
 

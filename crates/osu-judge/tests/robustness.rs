@@ -435,6 +435,44 @@ fn note_lock_run(first: (f32, f32)) -> Vec<(usize, HitResult, f64)> {
 }
 
 #[test]
+fn streamed_playback_inputs_equal_resampling_the_full_recorded_passes() {
+    use osu_judge::{playback_inputs, run_replay_autopilot, run_replay_with_source, InputSource};
+
+    let objects = "100,192,3000,1,0\n400,192,3000,1,0\n260,192,3125,1,0\n100,192,6000,2,0,L|380:192,3,280\n118,192,6500,1,0";
+    let f = |time, x, left, right| ReplayFrame { time, x, y: 192.0, left, right };
+    let frames = [
+        f(500.0, 100.0, false, false),
+        f(3010.0, 260.0, true, false),
+        f(3010.0, 260.0, false, false),
+        f(3010.0, 260.0, false, true),
+        f(3020.5, 260.0, false, false),
+        f(6000.0, 100.0, true, false),
+        f(6010.0, 100.0, false, false),
+        f(6500.0, 118.0, false, true),
+        f(6504.5, 118.0, false, false),
+    ];
+    for code in ["NM", "CL", "DT", "HT", "RX", "AP"] {
+        let mods = Mods::from_codes(code).unwrap();
+        let map = Arc::new(load_playable(map_text(2, 8, objects).as_bytes(), &mods).unwrap());
+        let auto = map.mods.assist.autopilot.then_some(frames.as_slice());
+        for raw in [frames.as_slice(), &[]] {
+            for source in [None, Some(InputSource::LegacyReplay), Some(InputSource::Replay)] {
+                let full = match source {
+                    Some(src) => run_replay_with_source(Arc::clone(&map), raw, auto, src),
+                    None => run_replay_autopilot(Arc::clone(&map), raw, auto, &mut |_, _| {}),
+                };
+                let expected = replay_inputs_at(raw, &full.passes);
+                let got = playback_inputs(Arc::clone(&map), Arc::from(raw), auto, source);
+                assert_eq!(got.len(), expected.len());
+                for (i, (a, b)) in got.iter().zip(expected).enumerate() {
+                    assert_eq!(*a, b, "mods={code} source={source:?} pass={i}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn note_lock_with_simultaneous_circles_matches_lazer() {
     use HitResult::{Great, Miss};
     let want1 = [(1, Great, -5.0), (0, Miss, -2.0), (2, Great, -12.0), (3, Great, -5.0)];
