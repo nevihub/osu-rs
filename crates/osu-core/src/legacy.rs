@@ -55,6 +55,14 @@ fn err<T>(msg: impl Into<String>) -> Result<T, LineError> {
     Err(LineError(msg.into()))
 }
 
+// Keep the decoded lines together until the mode and timing points are known. rosu-map
+// reuses its input buffer, so only offsets into our own text survive between callbacks.
+#[derive(Default)]
+struct ObjectLines {
+    text: String,
+    ends: Vec<usize>,
+}
+
 /// Raw sections, as rosu-map reads them, plus the unparsed timing point and hit object lines.
 pub(crate) struct RawBeatmap {
     pub format_version: i32,
@@ -69,7 +77,7 @@ pub(crate) struct RawBeatmap {
     /// The `[General]` `SampleSet` (as a `LegacySampleBank` number) and `SampleVolume` in force when each
     /// timing line was read; same length as `timing_lines`.
     pub timing_defaults: Vec<(i32, i32)>,
-    pub object_lines: Vec<String>,
+    object_lines: ObjectLines,
 }
 
 pub(crate) struct RawState {
@@ -82,7 +90,7 @@ pub(crate) struct RawState {
     bookmarks: Vec<i32>,
     timing_lines: Vec<String>,
     timing_defaults: Vec<(i32, i32)>,
-    object_lines: Vec<String>,
+    object_lines: ObjectLines,
     default_sample_set: i32,
     default_sample_volume: i32,
 }
@@ -99,7 +107,7 @@ impl DecodeState for RawState {
             bookmarks: Vec::new(),
             timing_lines: Vec::new(),
             timing_defaults: Vec::new(),
-            object_lines: Vec::new(),
+            object_lines: ObjectLines::default(),
             // lazer: LegacyBeatmapDecoder.defaultSampleBank (None) and defaultSampleVolume.
             default_sample_set: 0,
             default_sample_volume: 100,
@@ -199,7 +207,8 @@ impl DecodeBeatmap for RawBeatmap {
     }
 
     fn parse_hit_objects(state: &mut RawState, line: &str) -> Result<(), LineError> {
-        state.object_lines.push(line.to_owned());
+        state.object_lines.text.push_str(line);
+        state.object_lines.ends.push(state.object_lines.text.len());
         Ok(())
     }
 
@@ -380,10 +389,12 @@ pub(crate) fn decode(raw: RawBeatmap) -> Result<LegacyBeatmap, String> {
     d.slider_tick_rate = d.slider_tick_rate.clamp(0.5, 8.0);
 
     // [HitObjects]
-    let mut parser = ObjectParser { version, offset, first_object: true, last_was_spinner: false };
-    let mut objects = Vec::with_capacity(raw.object_lines.len());
-    for line in &raw.object_lines {
-        let line = strip_comments(line);
+    let mut parser = ObjectParser::new(version, offset);
+    let mut objects = Vec::with_capacity(raw.object_lines.ends.len());
+    let mut start = 0;
+    for end in raw.object_lines.ends {
+        let line = strip_comments(&raw.object_lines.text[start..end]);
+        start = end;
         if let Ok(Some(o)) = parser.parse(line) {
             objects.push(o);
         }
@@ -434,53 +445,39 @@ pub(crate) fn decode(raw: RawBeatmap) -> Result<LegacyBeatmap, String> {
 
 /// lazer: LegacyBeatmapDecoder.handleTimingPoint.
 fn parse_timing_line(cp: &mut ControlPointBuilder, line: &str, offset: f64, default_set: i32, default_volume: i32) -> Result<(), LineError> {
-    let split: Vec<&str> = line.split(',').collect();
-    if split.len() < 2 {
+    let mut fields = line.split(',');
+    let (Some(time), Some(beat_length)) = (fields.next(), fields.next()) else {
         return err("timing point needs a time and a beat length");
-    }
-
-    let time = parse_f64(split[0].trim())? + offset;
+    };
+    let time = parse_f64(time.trim())? + offset;
 
     // beatLength is allowed to be NaN to disable slider tick generation.
-    let beat_length = parse_f64_limit(split[1].trim(), MAX_PARSE_VALUE, true)?;
+    let beat_length = parse_f64_limit(beat_length.trim(), MAX_PARSE_VALUE, true)?;
 
     let mut time_signature = 4;
-    if split.len() >= 3 {
-        let first = split[2].chars().next().ok_or_else(|| LineError("empty time signature".into()))?;
+    if let Some(signature) = fields.next() {
+        let first = signature.chars().next().ok_or_else(|| LineError("empty time signature".into()))?;
         if first != '0' {
-            time_signature = parse_i32(split[2])?;
+            time_signature = parse_i32(signature)?;
             if time_signature <= 0 {
                 return err("time signature must be positive");
             }
         }
     }
 
-    let mut sample_set = default_set;
-    if split.len() >= 4 {
-        sample_set = parse_i32(split[3])?;
-    }
-    let mut custom_sample_bank = 0;
-    if split.len() >= 5 {
-        custom_sample_bank = parse_i32(split[4])?;
-    }
-    let mut sample_volume = default_volume;
-    if split.len() >= 6 {
-        sample_volume = parse_i32(split[5])?;
-    }
+    let sample_set = fields.next().map(parse_i32).transpose()?.unwrap_or(default_set);
+    let custom_sample_bank = fields.next().map(parse_i32).transpose()?.unwrap_or(0);
+    let sample_volume = fields.next().map(parse_i32).transpose()?.unwrap_or(default_volume);
 
     let mut timing_change = true;
-    if split.len() >= 7 {
-        let first = split[6].chars().next().ok_or_else(|| LineError("empty timing change flag".into()))?;
+    if let Some(change) = fields.next() {
+        let first = change.chars().next().ok_or_else(|| LineError("empty timing change flag".into()))?;
         timing_change = first == '1';
     }
 
-    let mut kiai = false;
-    let mut omit_first_bar_line = false;
-    if split.len() >= 8 {
-        let flags = parse_i32(split[7])?;
-        kiai = flags & 1 != 0;
-        omit_first_bar_line = flags & 8 != 0;
-    }
+    let flags = fields.next().map(parse_i32).transpose()?.unwrap_or(0);
+    let kiai = flags & 1 != 0;
+    let omit_first_bar_line = flags & 8 != 0;
 
     // lazer: LegacySampleControlPoint. The volume bindable holds 0 to 100; `time` is filled in by the builder.
     let sample = SamplePoint {
@@ -503,7 +500,9 @@ fn apply_samples(o: &mut LegacyObject, cp: &ControlPoints, slider_multiplier: f6
     match &o.kind {
         LegacyKind::Slider { repeat_count, .. } => {
             let point = cp.sample_point_at(start + CONTROL_POINT_LENIENCY + 1.0);
-            o.samples = o.samples.iter().map(|s| s.applied(&point)).collect();
+            for sample in &mut o.samples {
+                *sample = sample.applied(&point);
+            }
 
             // lazer: ConvertSlider.Velocity and .Duration, as they stand when the decoder applies samples.
             let timing = cp.timing_point_at(start);
@@ -515,7 +514,9 @@ fn apply_samples(o: &mut LegacyObject, cp: &ControlPoints, slider_multiplier: f6
             for (i, node) in o.node_samples.iter_mut().enumerate() {
                 let time = start + i as f64 * duration / span_count + CONTROL_POINT_LENIENCY;
                 let point = cp.sample_point_at(time);
-                *node = node.iter().map(|s| s.applied(&point)).collect();
+                for sample in node {
+                    *sample = sample.applied(&point);
+                }
             }
         }
         kind => {
@@ -524,7 +525,9 @@ fn apply_samples(o: &mut LegacyObject, cp: &ControlPoints, slider_multiplier: f6
                 _ => start,
             };
             let point = cp.sample_point_at(end_time + CONTROL_POINT_LENIENCY);
-            o.samples = o.samples.iter().map(|s| s.applied(&point)).collect();
+            for sample in &mut o.samples {
+                *sample = sample.applied(&point);
+            }
         }
     }
 }
@@ -534,9 +537,14 @@ struct ObjectParser {
     offset: f64,
     first_object: bool,
     last_was_spinner: bool,
+    path: PathBuffers,
 }
 
 impl ObjectParser {
+    fn new(version: i32, offset: f64) -> Self {
+        Self { version, offset, first_object: true, last_was_spinner: false, path: PathBuffers::default() }
+    }
+
     /// lazer: ConvertHitObjectParser.Parse. `Ok(None)` for hold notes, which the osu! ruleset ignores.
     fn parse(&mut self, text: &str) -> Result<Option<LegacyObject>, LineError> {
         // lazer: `text.Split(',')`, indexed unchecked. Only fields 0..=10 are ever read, so they are pulled
@@ -625,31 +633,24 @@ impl ObjectParser {
 
             // One node for each repeat, plus the start and end nodes.
             let nodes = repeat_count as usize + 2;
-            let mut node_infos: Vec<SampleBankInfo> = vec![info.clone(); nodes];
-
-            if let Some(node_banks) = f9
-                && !node_banks.is_empty()
-            {
-                for (node, sets) in node_infos.iter_mut().zip(node_banks.split('|')) {
-                    read_custom_sample_banks(sets, node, false)?;
+            // An empty list inherits the slider defaults. An empty entry inside a list
+            // still consumes a node. Ignore any entries beyond the last node.
+            let mut banks = f9.filter(|s| !s.is_empty()).into_iter().flat_map(|s| s.split('|'));
+            let mut sounds = f8.filter(|s| !s.is_empty()).into_iter().flat_map(|s| s.split('|'));
+            let mut node_samples = Vec::with_capacity(nodes);
+            for _ in 0..nodes {
+                // int.TryParse: a bad number is sound type 0.
+                let sound = sounds.next().map_or(sound_type, |s| s.trim().parse::<i32>().unwrap_or(0));
+                if let Some(sets) = banks.next() {
+                    let mut node = info.clone();
+                    read_custom_sample_banks(sets, &mut node, false)?;
+                    node_samples.push(convert_sound_type(sound, &node));
+                } else {
+                    node_samples.push(convert_sound_type(sound, &info));
                 }
             }
 
-            let mut node_sounds = vec![sound_type; nodes];
-
-            if let Some(node_sounds_str) = f8
-                && !node_sounds_str.is_empty()
-            {
-                for (node, adds) in node_sounds.iter_mut().zip(node_sounds_str.split('|')) {
-                    // int.TryParse: a bad number is sound type 0.
-                    *node = adds.trim().parse::<i32>().unwrap_or(0);
-                }
-            }
-
-            let mut node_samples: Vec<Vec<HitSample>> =
-                node_sounds.iter().zip(&node_infos).map(|(&sound, node)| convert_sound_type(sound, node)).collect();
-
-            let control_points = convert_path_string(path_str, pos, self.version)?;
+            let control_points = convert_path_string(path_str, pos, self.version, &mut self.path)?;
 
             // Build the path the way lazer's ConvertSlider holds it (no catmull optimisation) to read its
             // distance; the final slider path uses the optimised one. Only a Catmull slider needs both
@@ -739,10 +740,19 @@ fn convert_path_type(input: &str) -> PathType {
     }
 }
 
+// Reuse the temporary coordinates and segment boundaries across sliders, including
+// when the preceding line failed partway through. Only the final path owns its points.
+#[derive(Default)]
+struct PathBuffers {
+    points: Vec<Vec2>,
+    segments: Vec<(PathType, usize)>,
+}
+
 /// lazer: ConvertHitObjectParser.convertPathString.
-fn convert_path_string(point_string: &str, offset: Vec2, version: i32) -> Result<Vec<PathControlPoint>, LineError> {
-    let mut points: Vec<Vec2> = Vec::new();
-    let mut segments: Vec<(PathType, usize)> = Vec::new();
+fn convert_path_string(point_string: &str, offset: Vec2, version: i32, buffers: &mut PathBuffers) -> Result<Vec<PathControlPoint>, LineError> {
+    let PathBuffers { points, segments } = buffers;
+    points.clear();
+    segments.clear();
 
     for s in point_string.split('|') {
         let first = s.chars().next().ok_or_else(|| LineError("empty path point".into()))?;
@@ -801,64 +811,33 @@ fn read_point(value: &str, start_pos: Vec2, version: i32) -> Result<Vec2, LineEr
 
 /// lazer: ConvertHitObjectParser.convertPoints. Appends one or more implicit segments to `out`.
 fn convert_points(mut ty: PathType, points: &[Vec2], end_point: Option<Vec2>, version: i32, out: &mut Vec<PathControlPoint>) {
-    let mut vertices: Vec<PathControlPoint> = points.iter().map(|&p| PathControlPoint::new(p, None)).collect();
-
     // Edge-case rules (to match stable).
     if ty == PathType::PerfectCurve {
         let end_point_length = usize::from(end_point.is_some());
 
         if version < FIRST_LAZER_VERSION {
-            if vertices.len() + end_point_length != 3 {
+            if points.len() + end_point_length != 3 {
                 ty = PathType::Bezier;
-            } else if is_linear(points[0], points[1], end_point.unwrap_or(points[2])) {
+            } else if is_linear(points[0], points[1], end_point.unwrap_or_else(|| points[2])) {
                 // osu-stable special-cased colinear perfect curves to a linear path.
                 ty = PathType::Linear;
             }
-        } else if vertices.len() + end_point_length > 3 {
+        } else if points.len() + end_point_length > 3 {
             // Lazer supports perfect curves with less than 3 points and colinear points.
             ty = PathType::Bezier;
         }
     }
 
-    // The first control point must have a definite type.
-    vertices[0].path_type = Some(ty);
-
-    // A path can have multiple implicit segments of the same type if there are two sequential control
-    // points with the same position; the final control point in each segment gets a non-null type.
-    let mut start_index = 0usize;
-    let mut end_index = 0usize;
-
-    loop {
-        end_index += 1;
-        if end_index >= vertices.len() {
-            break;
+    out.push(PathControlPoint::new(points[0], Some(ty)));
+    for i in 1..points.len() {
+        // A repeated point starts an implicit segment at the previous point, except at the
+        // very end or within a legacy Catmull segment. The first point is already typed.
+        let legacy_catmull = ty == PathType::Catmull && i > 1 && version < FIRST_LAZER_VERSION;
+        if points[i] == points[i - 1] && i + 1 < points.len() && !legacy_catmull {
+            out.last_mut().unwrap().path_type = Some(ty);
+        } else {
+            out.push(PathControlPoint::new(points[i], None));
         }
-
-        // Keep incrementing while an implicit segment doesn't need to be started.
-        if vertices[end_index].position != vertices[end_index - 1].position {
-            continue;
-        }
-
-        // Legacy CATMULL sliders don't support multiple segments, so adjacent CATMULL segments are one.
-        if ty == PathType::Catmull && end_index > 1 && version < FIRST_LAZER_VERSION {
-            continue;
-        }
-
-        // The last control point of each segment is not allowed to start a new implicit segment.
-        if end_index == vertices.len() - 1 {
-            continue;
-        }
-
-        // Force a type on the last point, and emit the current control point set as a segment.
-        vertices[end_index - 1].path_type = Some(ty);
-        out.extend_from_slice(&vertices[start_index..end_index]);
-
-        // Skip the current control point: it's the same as the one that was just emitted.
-        start_index = end_index + 1;
-    }
-
-    if start_index < end_index {
-        out.extend_from_slice(&vertices[start_index..end_index]);
     }
 }
 
@@ -870,6 +849,10 @@ fn is_linear(p0: Vec2, p1: Vec2, p2: Vec2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn convert_path_string(path: &str, offset: Vec2, version: i32) -> Result<Vec<PathControlPoint>, LineError> {
+        super::convert_path_string(path, offset, version, &mut PathBuffers::default())
+    }
 
     fn v(x: f32, y: f32) -> Vec2 {
         Vec2::new(x, y)
@@ -932,6 +915,20 @@ mod tests {
     }
 
     #[test]
+    fn old_perfect_curve_uses_the_next_segments_first_point() {
+        // lazer: ConvertHitObjectParser.convertPoints uses endPoint when the third point is shared.
+        for (path, expected) in [
+            ("P|10:0|L|20:0|30:10", PathType::Linear),
+            ("P|10:0|L|20:5|30:10", PathType::PerfectCurve),
+        ] {
+            let cps = convert_path_string(path, Vec2::ZERO, 14).unwrap();
+            assert_eq!(cps.len(), 4);
+            assert_eq!(cps[0].path_type, Some(expected));
+            assert_eq!(cps[2].path_type, Some(PathType::Linear));
+        }
+    }
+
+    #[test]
     fn perfect_curve_rules_for_old_versions() {
         // 4 points on a perfect curve segment become a bezier before v128.
         let cps = convert_path_string("P|1:1|2:3|3:1", v(0.0, 0.0), 14).unwrap();
@@ -962,7 +959,21 @@ mod tests {
     }
 
     fn parser(version: i32, offset: f64) -> ObjectParser {
-        ObjectParser { version, offset, first_object: true, last_was_spinner: false }
+        ObjectParser::new(version, offset)
+    }
+
+    #[test]
+    fn decoded_object_lines_preserve_multibyte_names_and_tie_order() {
+        let raw: RawBeatmap = rosu_map::from_str(concat!(
+            "osu file format v14\r\n[HitObjects]\r\n",
+            "40,50,1000,1,0,0:0:0:80:太鼓.wav\r\n",
+            "malformed\r\n",
+            "10,20,1000,1,0\r\n",
+        )).unwrap();
+        let map = decode(raw).unwrap();
+        assert_eq!(map.objects.len(), 2);
+        assert_eq!(map.objects[0].samples[0].filename.as_deref(), Some("太鼓.wav"));
+        assert_eq!(map.objects[1].position, v(10.0, 20.0));
     }
 
     #[test]
@@ -1173,6 +1184,47 @@ mod tests {
         let o = p.parse("100,100,1000,2,2,L|200:100,2,100,x|8").unwrap().unwrap();
         assert_eq!(o.node_samples[0].len(), 1);
         assert_eq!(o.node_samples[1][1].name.as_str(), "hitclap");
+    }
+
+    #[test]
+    fn a_bad_path_cannot_leave_points_in_the_next_slider() {
+        let mut p = parser(14, 0.0);
+        assert!(p.parse("100,100,1000,2,0,B|150:110|L|10:,1,100").is_err());
+        let o = p.parse("100,100,2000,2,0,L|200:100,1,100").unwrap().unwrap();
+        let LegacyKind::Slider { path, .. } = o.kind else { panic!() };
+        assert_eq!(path.control_points().len(), 2);
+        assert_eq!(path.position_at(1.0), v(100.0, 0.0));
+    }
+
+    #[test]
+    fn slider_node_bank_segments_past_last_node_are_not_parsed() {
+        let mut p = parser(14, 0.0);
+        // 2 spans -> 3 nodes. The fourth bank segment is malformed (one part) but is never reached.
+        let o = p.parse("100,100,1000,2,0,L|200:100,2,100,0,1:2|3:3|2:2|3").unwrap().unwrap();
+        assert_eq!(o.node_samples.len(), 3);
+        // The same malformed segment inside the node range drops the line.
+        assert!(p.parse("100,100,2000,2,0,L|200:100,2,100,0,1:2|3|2:2").is_err());
+    }
+
+    #[test]
+    fn zero_length_slider_still_rejects_malformed_middle_node_banks() {
+        let mut p = parser(14, 0.0);
+        // Zero-length path, 5 spans -> 6 nodes; node 2's bank segment has one part. The line is
+        // dropped even though that node's samples would be discarded for a zero-length slider.
+        assert!(p.parse("100,100,1000,2,0,L|100:100,5,100,2,1:2|3:3|3|2:2").is_err());
+    }
+
+    #[test]
+    fn empty_node_lists_inherit_the_slider_sound_and_banks() {
+        let mut p = parser(14, 0.0);
+        // Present-but-empty edge-sound and sample-set lists: every node keeps the slider's sound
+        // type (whistle here), rather than node 0 falling back to sound type 0.
+        let o = p.parse("100,100,1000,2,2,L|200:100,2,100,,").unwrap().unwrap();
+        assert_eq!(o.node_samples.len(), 3);
+        for node in &o.node_samples {
+            let names: Vec<_> = node.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, ["hitnormal", "hitwhistle"]);
+        }
     }
 
     #[test]

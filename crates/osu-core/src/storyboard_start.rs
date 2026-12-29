@@ -226,6 +226,10 @@ impl Decoder {
     fn decode(&mut self, text: &str) {
         let mut section = Section::General;
         for raw in text.split(['\r', '\n']) {
+            // Ignore object and timing data, but keep looking for later section headers.
+            if section == Section::Other && !raw.starts_with('[') {
+                continue;
+            }
             let trimmed = raw.trim_start();
             if trimmed.is_empty() || trimmed.starts_with("//") {
                 continue;

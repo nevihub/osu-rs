@@ -143,9 +143,9 @@ impl HitSample {
     }
 
     /// lazer: `new FileHitSampleInfo(filename, volume)`.
-    pub(crate) fn file(filename: &str, volume: i32) -> HitSample {
+    pub(crate) fn file(filename: impl Into<Arc<str>>, volume: i32) -> HitSample {
         HitSample {
-            filename: Some(Arc::from(filename)),
+            filename: Some(filename.into()),
             // lazer forces custom sample bank 1 "to make sure that the LegacyBeatmapSkin does not fall back to the user skin".
             ..HitSample::legacy(SampleName::HitNormal, Some(Bank::Normal), volume, false, 1, false)
         }
@@ -212,7 +212,7 @@ impl HitSample {
         let bank = if self.bank_specified { self.bank } else { point.bank };
 
         match self.class {
-            SampleClass::File => HitSample::file(self.filename.as_deref().unwrap_or_default(), volume),
+            SampleClass::File => HitSample::file(self.filename.clone().unwrap_or_default(), volume),
             SampleClass::Legacy => HitSample::legacy(self.name, Some(bank), volume, self.editor_auto_bank, custom_bank, self.layered),
             SampleClass::Plain => HitSample { volume, ..self.clone() },
         }
@@ -395,12 +395,12 @@ pub(crate) fn read_custom_sample_banks(
         return Ok(());
     }
 
-    let split: Vec<&str> = text.split(':').collect();
+    let mut split = text.split(':');
 
-    let bank = parse_i32(split[0])?;
+    let bank = parse_i32(split.next().unwrap_or_default())?;
     let bank = if (0..=3).contains(&bank) { bank } else { 1 };
 
-    let add_bank = parse_i32(split.get(1).ok_or_else(|| LineError("sample string has one part".into()))?)?;
+    let add_bank = parse_i32(split.next().ok_or_else(|| LineError("sample string has one part".into()))?)?;
     let add_bank = if (0..=3).contains(&add_bank) { add_bank } else { 1 };
 
     let bank_name = legacy_bank(bank);
@@ -414,21 +414,24 @@ pub(crate) fn read_custom_sample_banks(
         return Ok(());
     }
 
-    if split.len() > 2 {
-        info.custom_sample_bank = parse_i32(split[2])?;
+    if let Some(custom) = split.next() {
+        info.custom_sample_bank = parse_i32(custom)?;
     }
 
-    if split.len() > 3 {
-        info.volume = parse_i32(split[3])?.max(0);
+    if let Some(volume) = split.next() {
+        info.volume = parse_i32(volume)?.max(0);
     }
 
-    info.filename = split.get(4).map(|s| (*s).to_owned());
+    info.filename = split.next().map(|s| s.to_owned());
     Ok(())
 }
 
 /// lazer: ConvertHitObjectParser.convertSoundType.
 pub(crate) fn convert_sound_type(sound_type: i32, info: &SampleBankInfo) -> Vec<HitSample> {
-    let mut out = Vec::with_capacity(4);
+    // Exact capacity: the normal (or file) sample plus one per addition flag actually set. Most
+    // objects carry only the normal sample, so this avoids reserving room for all three additions.
+    let additions = sound_type & (SOUND_FINISH | SOUND_WHISTLE | SOUND_CLAP);
+    let mut out = Vec::with_capacity(1 + additions.count_ones() as usize);
 
     match info.filename.as_deref() {
         None | Some("") => out.push(HitSample::legacy(
@@ -604,6 +607,20 @@ mod tests {
         let s = HitSample::file("x.wav", 0).applied(&SamplePoint { time: 0.0, bank: Bank::Drum, volume: 55, custom_bank: 4 });
         assert_eq!((s.volume, s.bank, s.custom_bank()), (55, Bank::Normal, Some(1)));
         assert_eq!(s.with_name(SampleName::SliderTick).name, SampleName::HitNormal);
+    }
+
+    #[test]
+    fn sample_bank_fields_distinguish_absent_empty_and_ignored_values() {
+        let mut info = SampleBankInfo { custom_sample_bank: 7, volume: 42, filename: Some("keep.wav".into()), ..Default::default() };
+        read_custom_sample_banks("2:3:bad:bad:other.wav", &mut info, true).unwrap();
+        assert_eq!((info.bank_for_normal, info.bank_for_additions), (Some(Bank::Soft), Some(Bank::Drum)));
+        assert_eq!((info.custom_sample_bank, info.volume, info.filename.as_deref()), (7, 42, Some("keep.wav")));
+        read_custom_sample_banks("3:0", &mut info, false).unwrap();
+        assert_eq!((info.custom_sample_bank, info.volume, info.filename.as_deref()), (7, 42, None));
+        read_custom_sample_banks("1:2:5:60::extra", &mut info, false).unwrap();
+        assert_eq!((info.custom_sample_bank, info.volume, info.filename.as_deref()), (5, 60, Some("")));
+        assert!(read_custom_sample_banks("2:3:bad", &mut info, false).is_err());
+        assert!(read_custom_sample_banks("2:3:5:bad", &mut info, false).is_err());
     }
 
     #[test]

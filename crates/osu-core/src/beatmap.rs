@@ -693,20 +693,21 @@ fn generate_slider_events(start_time: f64, span_duration: f64, velocity: f64, ti
 
     let min_distance_from_end = velocity * 10.0;
 
-    let mut events = vec![SliderEvent {
+    let mut events = Vec::with_capacity(span_count as usize + 1);
+    events.push(SliderEvent {
         kind: SliderEventType::Head,
         time: start_time,
         span_index: 0,
         span_start_time: start_time,
         path_progress: 0.0,
-    }];
+    });
 
     for span in 0..span_count {
         let span_start_time = start_time + span as f64 * span_duration;
         let reversed = span % 2 == 1;
 
         if tick_distance != 0.0 {
-            let mut ticks = Vec::new();
+            let first_tick = events.len();
             let mut d = tick_distance;
             while d <= length {
                 if d >= length - min_distance_from_end {
@@ -718,7 +719,7 @@ fn generate_slider_events(start_time: f64, span_duration: f64, velocity: f64, ti
                 let path_progress = d / length;
                 let time_progress = if reversed { 1.0 - path_progress } else { path_progress };
 
-                ticks.push(SliderEvent {
+                events.push(SliderEvent {
                     kind: SliderEventType::Tick,
                     time: span_start_time + time_progress * span_duration,
                     span_index: span,
@@ -731,9 +732,8 @@ fn generate_slider_events(start_time: f64, span_duration: f64, velocity: f64, ti
 
             if reversed {
                 // For repeat spans, ticks are returned in reverse-StartTime order.
-                ticks.reverse();
+                events[first_tick..].reverse();
             }
-            events.extend(ticks);
         }
 
         if span < span_count - 1 {

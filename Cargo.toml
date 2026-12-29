@@ -51,3 +51,14 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
+
+# Downloads and update checks run outside gameplay. Optimise their HTTP and
+# listing code for size while keeping the play loop at full optimisation.
+[profile.release.package.ureq]
+opt-level = "s"
+
+[profile.release.package.osu-update]
+opt-level = "s"
+
+[profile.release.package.osu-mirror]
+opt-level = "s"

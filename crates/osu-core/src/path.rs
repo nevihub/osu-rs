@@ -6,7 +6,7 @@
 
 use crate::approx::{
     almost_equals_f64, b_spline_to_piecewise_linear, catmull_to_piecewise_linear,
-    circular_arc_to_piecewise_linear, linear_to_piecewise_linear, CircularArcProperties,
+    circular_arc_point_count, circular_arc_vertices, linear_to_piecewise_linear, CircularArcProperties,
 };
 use crate::vec2::Vec2;
 use std::sync::Arc;
@@ -240,9 +240,7 @@ impl SliderPathInner {
                     && !sub_path.is_empty()
                     && *self.calculated_path.last().unwrap() == sub_path[0];
 
-                for p in sub_path.iter().skip(usize::from(skip_first)) {
-                    self.calculated_path.push(*p);
-                }
+                self.calculated_path.extend_from_slice(&sub_path[usize::from(skip_first)..]);
             }
 
             if i > 0 {
@@ -261,6 +259,7 @@ impl SliderPathInner {
         // `calculated_length` holds the optimised (removed catmull) length from calculate_path.
         let mut calculated_length = self.calculated_length;
         self.cumulative_length.clear();
+        self.cumulative_length.reserve(self.calculated_path.len());
         self.cumulative_length.push(0.0);
 
         for i in 0..self.calculated_path.len().saturating_sub(1) {
@@ -335,24 +334,13 @@ fn calculate_sub_path(sub_control_points: &[Vec2], path_type: PathType, optimise
             }
 
             // 1000 subpoints requires an arc length of at least ~120 thousand.
-            let sub_points = if 2.0f32 * props.radius <= 0.1f32 {
-                2
-            } else {
-                let acos_arg = 1.0f32 - (0.1f32 / props.radius);
-                ((props.theta_range / (2.0 * (acos_arg as f64).acos())).ceil() as i32).max(2)
-            };
+            let sub_points = circular_arc_point_count(&props);
             if sub_points >= 1000 {
                 break 'perfect;
             }
 
-            let sub_path = circular_arc_to_piecewise_linear(sub_control_points);
-
-            // If a circular arc could not be fit, fall back to a numerically stable bezier approximation.
-            if sub_path.is_empty() {
-                break 'perfect;
-            }
-
-            return sub_path;
+            // The properties and vertex count are already known from the fallback check.
+            return circular_arc_vertices(&props, sub_points);
         },
 
         PathType::Catmull => {

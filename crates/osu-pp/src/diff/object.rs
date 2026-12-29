@@ -174,16 +174,12 @@ fn compute_slider_cursor_position(o: &mut Dho, base: &HitObject) {
     let duration = slider.duration();
     let mut tracking_end_time = mmax(slider.start_time + duration + TAIL_LENIENCY, slider.start_time + duration / 2.0);
 
-    // Nested objects in lazer's order; the last tick may move to the end.
-    let mut nested: Vec<usize> = (0..slider.nested.len()).collect();
+    // A real tick after the tracking end goes last. Walk this order without copying
+    // the nested objects or allocating an index list for each slider.
     let last_real_tick = slider.nested.iter().rposition(|n| n.kind == NestedKind::Tick);
-    if let Some(t) = last_real_tick
-        && slider.nested[t].start_time > tracking_end_time
-    {
+    let moved_tick = last_real_tick.filter(|&t| slider.nested[t].start_time > tracking_end_time);
+    if let Some(t) = moved_tick {
         tracking_end_time = slider.nested[t].start_time;
-        // When the last tick falls after the tracking end time, the nested objects are re-sorted: the tick goes last.
-        nested.retain(|&k| k != t);
-        nested.push(t);
     }
 
     o.lazy_travel_time = tracking_end_time - slider.start_time;
@@ -203,15 +199,16 @@ fn compute_slider_cursor_position(o: &mut Dho, base: &HitObject) {
     // lazySliderDistance is coded to be sensitive to scaling, this makes the maths easier with the thresholds being used.
     let scaling_factor = NORMALISED_RADIUS as f64 / base.radius();
 
-    for i in 1..nested.len() {
-        let n = &slider.nested[nested[i]];
+    let order = (0..slider.nested.len()).filter(|&i| Some(i) != moved_tick).chain(moved_tick);
+    for (i, index) in order.enumerate().skip(1) {
+        let n = &slider.nested[index];
         let mut curr_movement = nested_stacked(base, n) - curr_cursor_position;
         let mut curr_movement_length = scaling_factor * curr_movement.length() as f64;
 
         // Amount of movement required so that the cursor position needs to be updated.
         let mut required_movement = ASSUMED_SLIDER_RADIUS as f64;
 
-        if i == nested.len() - 1 {
+        if i + 1 == slider.nested.len() {
             // The end of a slider has special aim rules due to the relaxed time constraint on position.
             let lazy_movement = lazy_end - curr_cursor_position;
             if lazy_movement.length() < curr_movement.length() {
@@ -230,7 +227,7 @@ fn compute_slider_cursor_position(o: &mut Dho, base: &HitObject) {
             o.lazy_travel_distance += curr_movement_length;
         }
 
-        if i == nested.len() - 1 {
+        if i + 1 == slider.nested.len() {
             lazy_end = curr_cursor_position;
         }
     }

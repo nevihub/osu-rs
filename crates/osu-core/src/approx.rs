@@ -130,6 +130,10 @@ pub fn circular_arc_to_piecewise_linear(control_points: &[Vec2]) -> Vec<Vec2> {
     if amount_points > MAX_ARC_POINTS {
         return bezier_to_piecewise_linear(control_points);
     }
+    circular_arc_vertices(&pr, amount_points)
+}
+
+pub(crate) fn circular_arc_vertices(pr: &CircularArcProperties, amount_points: i32) -> Vec<Vec2> {
     let mut output = Vec::with_capacity(amount_points as usize);
 
     for i in 0..amount_points {
@@ -212,20 +216,21 @@ pub fn b_spline_to_piecewise_linear(control_points: &[Vec2], degree: i32) -> Vec
 
     let count = degree as usize + 1;
     let mut subdivision_buffer1 = vec![Vec2::ZERO; count];
-    let mut left_child = vec![Vec2::ZERO; count];
+    // The same workspace holds both halves when approximating a flat leaf.
+    let mut children = vec![Vec2::ZERO; 2 * count];
 
     while let Some(mut parent) = to_flatten.pop() {
         if bezier_is_flat_enough(&parent) {
-            bezier_approximate(&parent, &mut output, count);
+            bezier_approximate(&parent, &mut output, &mut children, &mut subdivision_buffer1);
             free_buffers.push(parent);
             continue;
         }
 
         let mut right_child = free_buffers.pop().unwrap_or_else(|| vec![Vec2::ZERO; count]);
-        bezier_subdivide(&parent, &mut left_child, &mut right_child, &mut subdivision_buffer1, count);
+        bezier_subdivide(&parent, &mut children[..count], &mut right_child, &mut subdivision_buffer1, count);
 
         // Re-use the parent's buffer for the left child.
-        parent[..count].copy_from_slice(&left_child[..count]);
+        parent[..count].copy_from_slice(&children[..count]);
 
         to_flatten.push(right_child);
         to_flatten.push(parent);
@@ -321,20 +326,18 @@ fn bezier_subdivide(control_points: &[Vec2], l: &mut [Vec2], r: &mut [Vec2], mid
 }
 
 /// lazer: PathApproximator.bezierApproximate.
-fn bezier_approximate(control_points: &[Vec2], output: &mut Vec<Vec2>, count: usize) {
-    let mut l = vec![Vec2::ZERO; count * 2 - 1];
-    let mut r = vec![Vec2::ZERO; count];
-    let mut mid = vec![Vec2::ZERO; count];
-
-    bezier_subdivide(control_points, &mut l, &mut r, &mut mid, count);
-
-    l[count..2 * count - 1].copy_from_slice(&r[1..count]);
+fn bezier_approximate(control_points: &[Vec2], output: &mut Vec<Vec2>, children: &mut [Vec2], mid: &mut [Vec2]) {
+    let count = control_points.len();
+    let (left, right) = children.split_at_mut(count);
+    bezier_subdivide(control_points, left, right, mid, count);
+    // The two halves share their midpoint.
+    children.copy_within(count + 1.., count);
 
     output.push(control_points[0]);
 
     for i in 1..(count - 1) {
         let index = 2 * i;
-        let p = 0.25f32 * (l[index - 1] + 2.0f32 * l[index] + l[index + 1]);
+        let p = 0.25f32 * (children[index - 1] + 2.0f32 * children[index] + children[index + 1]);
         output.push(p);
     }
 }
