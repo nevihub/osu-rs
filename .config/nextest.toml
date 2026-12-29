@@ -55,3 +55,8 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'test(retry_sync)'
 threads-required = "num-cpus"
+
+# Software adapters share CPU time with other tests. Keep the GPU timestamp bound unchanged.
+[[profile.default.overrides]]
+filter = 'test(gpu_time_arrives_a_frame_or_two_later_and_only_when_on)'
+threads-required = "num-cpus"

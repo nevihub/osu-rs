@@ -12,11 +12,206 @@ A stats object is {n, median, p25, p75, min, max}. A scenario is complete only w
 and every run reached the requested window mode and cap; otherwise `complete` is false and the reasons are listed.
 """
 import csv
+import json
 import math
+import os
 import statistics
+import sys
+from pathlib import Path
 
 MIN_ROUNDS = 8
 NOT_MEASURED = "not measured"
+
+
+# ---------------------------------------------------------------------------------------------- isolated child environment
+def _platform_key(platform=None):
+    p = str(platform if platform is not None else sys.platform).lower()
+    if p.startswith("win") or p == "windows":
+        return "windows"
+    if p.startswith("darwin") or p in ("mac", "macos"):
+        return "macos"
+    return "linux"
+
+
+def isolated_app_data_env(root, platform=None):
+    """Environment overrides and the two app-data folders under a run-private `root`.
+
+    osu-pure ignores OSU_RS_SETTINGS and reads/writes app_data_dir()/settings.json under HOME/APPDATA/XDG,
+    so every benchmark child gets these roots redirected under its own run directory. Returning the bases
+    lets callers seed the editions' actual app-data settings files as well as OSU_RS_SETTINGS.
+    """
+    root = os.path.abspath(os.fspath(root))
+    home = os.path.join(root, "home")
+    overrides = {
+        "HOME": home,
+        "USERPROFILE": home,
+        "APPDATA": os.path.join(root, "appdata", "roaming"),
+        "LOCALAPPDATA": os.path.join(root, "appdata", "local"),
+        "XDG_DATA_HOME": os.path.join(home, "data"),
+        "XDG_CACHE_HOME": os.path.join(home, "cache"),
+        "XDG_CONFIG_HOME": os.path.join(home, "config"),
+    }
+    plat = _platform_key(platform)
+    if plat == "windows":
+        app_base = overrides["APPDATA"]
+    elif plat == "macos":
+        app_base = os.path.join(home, "Library", "Application Support")
+    else:
+        app_base = overrides["XDG_DATA_HOME"]
+    return overrides, {name: os.path.join(app_base, name) for name in ("osu-rs", "osu-rs-pure")}
+
+
+def isolate_app_data(env, root, platform=None):
+    """Redirect every app-data environment root in `env` under `root`; returns the settings paths to seed."""
+    overrides, bases = isolated_app_data_env(root, platform)
+    env.update(overrides)
+    return {name: os.path.join(base, "settings.json") for name, base in bases.items()}
+
+
+def app_data_settings_paths(env, platform=None):
+    """The settings.json paths both editions read from an already isolated child environment.
+
+    Fails closed (ValueError) if the required isolated root variable is missing rather than letting a
+    Pure run fall back to the player's real app-data folder.
+    """
+    plat = _platform_key(platform)
+    if plat == "windows":
+        base = env.get("APPDATA")
+        if not base:
+            raise ValueError("isolated APPDATA is not set; refusing to touch the real settings")
+        app_base = Path(base)
+    elif plat == "macos":
+        home = env.get("HOME")
+        if not home:
+            raise ValueError("isolated HOME is not set; refusing to touch the real settings")
+        app_base = Path(home) / "Library" / "Application Support"
+    else:
+        xdg = env.get("XDG_DATA_HOME")
+        if xdg:
+            app_base = Path(xdg)
+        else:
+            home = env.get("HOME")
+            if not home:
+                raise ValueError("isolated HOME/XDG_DATA_HOME is not set; refusing to touch the real settings")
+            app_base = Path(home) / ".local" / "share"
+    return {name: app_base / name / "settings.json" for name in ("osu-rs", "osu-rs-pure")}
+
+
+def _write_json(path, value):
+    path = os.fspath(path)
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(value, f, indent=2)
+    os.replace(tmp, path)
+
+
+def write_benchmark_settings(settings_path, config, env, platform=None):
+    """Write the run's settings to OSU_RS_SETTINGS and to both editions' isolated app-data settings files.
+
+    Pure ignores OSU_RS_SETTINGS, so without the app-data copies it would use the real profile. Raises on any
+    write failure instead of starting the game with partial/default settings.
+    """
+    paths = [os.fspath(settings_path)]
+    for path in app_data_settings_paths(env, platform).values():
+        path = os.fspath(path)
+        if path not in paths:
+            paths.append(path)
+    for path in paths:
+        _write_json(path, config)
+    return paths
+
+
+def strip_private_env(env, prefixes=("OSU_RS_", "OSU_RENDER_", "WGPU_")):
+    """Remove inherited osu-rs and renderer overrides so a child uses only the benchmark's pinned values."""
+    for key in [k for k in env if k.startswith(tuple(prefixes))]:
+        env.pop(key, None)
+    return env
+
+
+def is_pure_binary(exe):
+    """True for the Pure executable name (osu-pure, osu-pure.exe, osu-pure.app) on every platform."""
+    name = os.fspath(exe).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    for suffix in (".app", ".exe"):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    return name == "osu-pure"
+
+
+def _link_dir(link, target):
+    link, target = os.path.abspath(link), os.path.abspath(target)
+    if link == target or os.path.lexists(link) or not os.path.isdir(target):
+        return False
+    os.makedirs(os.path.dirname(link), exist_ok=True)
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        if os.name == "nt":
+            try:
+                import _winapi
+                _winapi.CreateJunction(target, link)
+                return True
+            except Exception:
+                pass
+        return False
+
+
+def preserve_lazer_readonly(env, base, platform=None):
+    """Expose the real read-only lazer data, install and extracted resources inside isolated app-data roots.
+
+    Redirecting HOME/XDG/APPDATA/LOCALAPPDATA for Pure and Practice also moves the paths Rust uses to find
+    lazer's library, install and resource cache. Links point at the user's existing directories without
+    changing them; OSU_RS_NO_LAZER or an explicit existing OSU_RS_ASSETS keeps its meaning. Returns the links
+    or asset directory added, keyed by name.
+    """
+    hidden = env.get("OSU_RS_NO_LAZER", "")
+    if hidden not in ("", "0"):
+        return {}
+    plat = _platform_key(platform)
+    app_link = app_target = None
+    if plat == "windows":
+        real_app, iso_app = base.get("APPDATA") or "", env.get("APPDATA") or ""
+        real_local, iso_local = base.get("LOCALAPPDATA") or "", env.get("LOCALAPPDATA") or ""
+        data_link = os.path.join(iso_app, "osu") if iso_app else None
+        data_target = os.path.join(real_app, "osu") if real_app else None
+        install_link = os.path.join(iso_local, "osulazer") if iso_local else None
+        install_target = os.path.join(real_local, "osulazer") if real_local else None
+        assets_target = os.path.join(real_local, "osu-rs", "lazer-resources", "lazer") if real_local else None
+    else:
+        real_home, iso_home = base.get("HOME") or "", env.get("HOME") or ""
+        if plat == "macos":
+            data_link = os.path.join(iso_home, "Library", "Application Support", "osu") if iso_home else None
+            data_target = os.path.join(real_home, "Library", "Application Support", "osu") if real_home else None
+            app_link = os.path.join(iso_home, "Applications", "osu!.app") if iso_home else None
+            app_target = os.path.join(real_home, "Applications", "osu!.app") if real_home else None
+        else:
+            data_link = data_target = None
+        def local_data(home, xdg):
+            if xdg and os.path.isabs(xdg):
+                return xdg
+            return os.path.join(home, ".local", "share") if home else None
+        real_data = local_data(real_home, base.get("XDG_DATA_HOME") or "")
+        iso_data = local_data(iso_home, env.get("XDG_DATA_HOME") or "")
+        if plat == "linux" and iso_data and real_data:
+            data_link = os.path.join(iso_data, "osu")
+            data_target = os.path.join(real_data, "osu")
+        install_link = os.path.join(iso_data, "osulazer") if iso_data else None
+        install_target = os.path.join(real_data, "osulazer") if real_data else None
+        assets_target = os.path.join(real_data, "osu-rs", "lazer-resources", "lazer") if real_data else None
+    added = {}
+    for name, link, target in (("lazer_data", data_link, data_target),
+                               ("lazer_install", install_link, install_target),
+                               ("lazer_app", app_link, app_target)):
+        if link and target and _link_dir(link, target):
+            added[name] = link
+    current_assets = env.get("OSU_RS_ASSETS")
+    if assets_target and os.path.isdir(assets_target) and not (current_assets and os.path.isdir(current_assets)):
+        env["OSU_RS_ASSETS"] = assets_target
+        added["lazer_assets"] = assets_target
+    return added
 
 # Metrics of a summary, as (key, dotted path in a run record). Chart and README use the keys.
 PLAY_METRICS = [

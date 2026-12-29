@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_core as shared  # noqa: E402
 from diag_metrics import SUMMARY_METRICS, numeric, play_metrics, stats, summarize_runs
 
 # ---------------------------------------------------------------------------------------------- request -> game inputs
@@ -59,6 +60,16 @@ def check_request(req):
         errs.append("--pick counts from 1")
     if not (isinstance(req.get("seconds"), (int, float)) and math.isfinite(req["seconds"]) and req["seconds"] >= 5):
         errs.append("--seconds is the measured play length after attach; give at least 5")
+    if req.get("pure"):
+        if req.get("pick") != 1:
+            errs.append("osu-pure supports only --pick 1")
+        if req.get("display_mode") != "windowed":
+            errs.append("osu-pure only supports --display-mode windowed with --exit-after (Pure rejects --display)")
+        if req.get("start_at_ms") is not None:
+            errs.append("--start-at is unavailable in osu-pure")
+        fl = req.get("frame_limit")
+        if fl not in ("unlimited", "vsync", 1000):
+            errs.append("osu-pure only supports 1000 fps, unlimited or vsync in this bench")
     return errs
 
 
@@ -66,6 +77,7 @@ def build_settings(req):
     """The temp settings file for one run (schema 2, the keys osu-app reads; see Settings::from_json).
     Volumes are irrelevant under --mute but pinned anyway so nothing depends on the user's file."""
     out = {"schema": 2, "display_mode": req["display_mode"], "frame_limit": req["frame_limit"],
+           "skin": req.get("skin") or "argon",
            "volume_master": 0.2, "volume_music": 0.28, "volume_hitsound": 1.0, "volume_sample": 1.0,
            "check_for_updates": False, "fullscreen_tip_seen": True}
     if req.get("size"):
@@ -78,17 +90,28 @@ def build_settings(req):
 
 
 def build_command(req, exe):
-    """The muted autoplay command. --display is always passed: --exit-after alone forces a windowed window
-    (crates/osu-app/src/game.rs `resumed`), so without it borderless/fullscreen would silently not happen."""
+    """The muted autoplay command. --display is always passed for Practice: --exit-after alone forces a windowed
+    window (crates/osu-app/src/game.rs `resumed`), so without it borderless/fullscreen would silently not happen.
+    Pure rejects --pick/--skin/--display/--backend/--size; its window mode, size and skin come from settings, and
+    --benchmark-uncapped lifts its saved limiter for an unlimited request."""
+    pure = shared.is_pure_binary(exe) or bool(req.get("pure"))
     cmd = [exe]
     cmd += ["--osz", req["osz"]] if req.get("osz") else req["map_words"].split()
-    cmd += ["--pick", str(req["pick"]), "--auto", "--mute", "--skin", req.get("skin") or "argon",
-            "--display", req["display_mode"], "--exit-after", str(req["seconds"])]
+    if pure:
+        if req.get("frame_limit") == "unlimited":
+            cmd.append("--benchmark-uncapped")
+        cmd += ["--auto", "--mute"]
+    else:
+        cmd += ["--pick", str(req["pick"]), "--auto", "--mute", "--skin", req.get("skin") or "argon",
+                "--display", req["display_mode"]]
+    cmd += ["--exit-after", str(req["seconds"])]
     # The game accepts Metal via WGPU_BACKEND, not as a CLI preference.
-    if req["backend"] not in ("auto", "metal"):
-        cmd += ["--backend", req["backend"]]
-    if req.get("size"):
-        cmd += ["--size", req["size"]]
+    if not pure:
+        if req["backend"] not in ("auto", "metal"):
+            cmd += ["--backend", req["backend"]]
+        if req.get("size"):
+            cmd += ["--size", req["size"]]
+    # Pure rejects --start-at at startup; keeping it makes an unsupported request fail loudly, not silently.
     if req.get("start_at_ms") is not None:
         cmd += ["--start-at", str(req["start_at_ms"])]
     if req.get("mods"):
@@ -98,18 +121,23 @@ def build_command(req, exe):
 
 def build_env(req, base, diag_dir, settings_path):
     """Session/backend environment for the child. Returns (env, errors): a Wayland run without
-    WAYLAND_DISPLAY (and an X11 run without DISPLAY) is an error, never a silent fallback."""
+    WAYLAND_DISPLAY (and an X11 run without DISPLAY) is an error, never a silent fallback.
+
+    App-data roots (HOME/XDG/APPDATA/LOCALAPPDATA) are always redirected into a run-private tree:
+    Pure ignores OSU_RS_SETTINGS and reads/writes its profile from app_data_dir(), so a temp settings
+    file alone would still expose the player's real profile."""
     env = dict(base)
-    # This override takes priority over WGPU_BACKEND inside the renderer.
-    env.pop("OSU_RENDER_BACKENDS", None)
+    # Drop inherited private/renderer overrides for every run (the backend is selected below); this also
+    # prevents a shell OSU_RENDER_BACKENDS from overriding WGPU_BACKEND or an inherited OSU_RS_* path from
+    # pointing the child at the player's real data.
+    shared.strip_private_env(env)
+    platform = "macos" if req.get("session") == "cocoa" else "linux"
+    overrides, _ = shared.isolated_app_data_env(Path(settings_path).parent, platform=platform)
+    env.update(overrides)
+    home = Path(overrides["HOME"])
     if req.get("osz"):
-        # --osz imports its set into the configured songs folder. Isolate all
-        # writes and prevent picking up a private index from the parent repo.
-        env = {k: v for k, v in env.items() if not k.startswith(("OSU_RS_", "OSU_RENDER_", "WGPU_"))}
-        home = Path(settings_path).parent / "home"
-        env.update(HOME=str(home), XDG_DATA_HOME=str(home / "data"), XDG_CACHE_HOME=str(home / "cache"),
-                   XDG_CONFIG_HOME=str(home / "config"), OSU_RS_SONGS=str(home / "songs"),
-                   OSU_RS_STABLE_SONGS="", OSU_RS_NO_LAZER="1", OSU_RS_ASSETS=req["assets"])
+        env.update(OSU_RS_SONGS=str(home / "songs"), OSU_RS_STABLE_SONGS="", OSU_RS_NO_LAZER="1",
+                   OSU_RS_ASSETS=req["assets"])
     env["OSU_RS_SETTINGS"] = settings_path
     env["OSU_RS_DIAG_DIR"] = diag_dir
     if req.get("gpu_timing"):
@@ -213,7 +241,17 @@ def validate_run(metrics, markers, req):
         return f"display mode mismatch: requested {want_display}, the game ran {got_display}"
     got_limit = settings.get("frame_limit")
     limit = req["frame_limit"]
-    want = {"unlimited": "Unlimited", "vsync": "VSync"}.get(limit, f"{limit} fps")
+    if req.get("pure"):
+        # edition::constrain maps Pure's 1000 fps setting to Unlimited ("Basically unlimited", 1000 Hz ceiling);
+        # smaller numeric caps become 2x refresh and are refused, while --frame-limit unlimited uses the bypass.
+        if limit == "vsync":
+            want = "VSync"
+        elif limit in ("unlimited", 1000):
+            want = "Basically unlimited"
+        else:
+            return f"frame limit mismatch: osu-pure cannot run {limit} fps (only 1000 or unlimited)"
+    else:
+        want = {"unlimited": "Unlimited", "vsync": "VSync"}.get(limit, f"{limit} fps")
     if got_limit != want:
         return f"frame limit mismatch: requested {want!r}, the game ran {got_limit!r}"
     beatmap = metrics.get("map")

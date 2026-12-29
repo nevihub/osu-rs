@@ -24,6 +24,9 @@ import threading
 import time
 from ctypes import wintypes
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_core as core  # noqa: E402
+
 
 class MouseInput(ctypes.Structure):
     _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("data", wintypes.DWORD), ("flags", wintypes.DWORD),
@@ -140,10 +143,18 @@ def find(node, key):
 def run(args, exe, kind, hz, out):
     out.mkdir(parents=True)
     settings = out / "settings.json"
-    settings.write_text(json.dumps({"schema": 2, "display_mode": args.display, "frame_limit": int(args.cap) if args.cap.isdigit() else args.cap,
-                                    "size_fullscreen": [1920, 1080], "fullscreen_tip_seen": True, "raw_input": not args.window_mouse,
-                                    "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}))
-    env = dict(os.environ, OSU_RS_SETTINGS=str(settings), OSU_RS_DIAG_DIR=str(out / "diag"))
+    config = {"schema": 2, "display_mode": args.display, "frame_limit": int(args.cap) if args.cap.isdigit() else args.cap,
+              "size_fullscreen": [1920, 1080], "fullscreen_tip_seen": True, "raw_input": not args.window_mouse,
+              "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}
+    base_env = dict(os.environ)
+    env = dict(os.environ)
+    # Pure ignores OSU_RS_SETTINGS: isolate every app-data root and seed the editions' actual profile paths too.
+    core.strip_private_env(env, ("OSU_RS_", "OSU_RENDER_"))
+    core.isolate_app_data(env, out / "osu-rs-env", platform="windows")
+    core.preserve_lazer_readonly(env, base_env, platform="windows")
+    core.write_benchmark_settings(settings, config, env, platform="windows")
+    env["OSU_RS_SETTINGS"] = str(settings)
+    env["OSU_RS_DIAG_DIR"] = str(out / "diag")
     cmd = [str(exe), "--osz", str(args.osz), "--mute", "--no-fail-practice", "--display", args.display, "--exit-after", str(args.seconds + 2)]
     if args.backend:
         cmd += ["--backend", args.backend]

@@ -101,7 +101,34 @@ class Builders(unittest.TestCase):
         self.assertEqual(s["schema"], 2)
         self.assertEqual(s["windowed_size"], [1280, 720])
         self.assertEqual(s["frame_limit"], 1000)
+        self.assertEqual(s["skin"], "argon")
         self.assertFalse(s["check_for_updates"])
+
+    def test_pure_command_and_settings_follow_edition_rules(self):
+        r = req(size="1280x720", display_mode="windowed")
+        pure = core.build_command(r, "/opt/osu-pure")
+        self.assertEqual(pure[0], "/opt/osu-pure")
+        self.assertIn("--auto", pure)
+        self.assertIn("--mute", pure)
+        self.assertIn("--exit-after", pure)
+        for flag in ("--pick", "--skin", "--display", "--backend", "--size"):
+            self.assertNotIn(flag, pure)
+        practice = core.build_command(r, "/opt/osu-app")
+        for flag in ("--pick", "--skin", "--display"):
+            self.assertIn(flag, practice)
+        unlimited = core.build_command(req(frame_limit="unlimited"), "/opt/osu-pure")
+        self.assertIn("--benchmark-uncapped", unlimited)
+        self.assertNotIn("--benchmark-uncapped", core.build_command(req(), "/opt/osu-app"))
+        parsed = drv.request_from_args(drv.build_parser().parse_args(
+            ["--exe", "/opt/osu-pure", "--session", "x11", "--map-words", "gaster blaster"]))
+        self.assertTrue(parsed["pure"])
+        self.assertIn("osu-pure", " ".join(core.check_request(parsed)))
+        parsed.update(display_mode="windowed", frame_limit=1000)
+        self.assertIn("--pick 1", " ".join(core.check_request(dict(parsed, pick=2))))
+        self.assertEqual(core.check_request(parsed), [])
+        self.assertTrue(any("--start-at is unavailable" in e for e in core.check_request(req(pure=True, start_at_ms=5))))
+        self.assertFalse(drv.request_from_args(drv.build_parser().parse_args(
+            ["--exe", "/opt/osu-app", "--session", "x11", "--map-words", "gaster blaster"]))["pure"])
 
     def test_wayland_env(self):
         env, errs = core.build_env(req(session="wayland"), {"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":0"}, "/d", "/s")
@@ -110,6 +137,65 @@ class Builders(unittest.TestCase):
         self.assertNotIn("DISPLAY", env)
         self.assertEqual(env["WGPU_BACKEND"], "vulkan")
         self.assertEqual((env["OSU_RS_SETTINGS"], env["OSU_RS_DIAG_DIR"]), ("/s", "/d"))
+
+    def test_non_archive_env_isolates_appdata_and_seeds_pure_profile(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real-user")
+            os.makedirs(real)
+            inherited = {"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":0",
+                         "HOME": real, "XDG_DATA_HOME": os.path.join(real, "data"),
+                         "XDG_CACHE_HOME": os.path.join(real, "cache"), "XDG_CONFIG_HOME": os.path.join(real, "config"),
+                         "APPDATA": os.path.join(real, "appdata"), "LOCALAPPDATA": os.path.join(real, "local"),
+                         "OSU_RS_SETTINGS": os.path.join(real, "settings.json"),
+                         "OSU_RS_SONGS": os.path.join(real, "songs"), "OSU_RS_ASSETS": os.path.join(real, "assets"),
+                         "OSU_RS_NO_LAZER": "1", "OSU_RS_MEM_LOG": "1", "OSU_RENDER_BACKENDS": "none"}
+            settings = os.path.join(d, "run01", "osu-rs-settings.json")
+            env, errs = core.build_env(req(session="wayland"), inherited, os.path.join(d, "run01", "diag"), settings)
+            self.assertEqual(errs, [])
+            root = os.path.join(d, "run01")
+            self.assertEqual(env["HOME"], os.path.join(root, "home"))
+            self.assertEqual(env["XDG_DATA_HOME"], os.path.join(root, "home", "data"))
+            self.assertEqual(env["XDG_CACHE_HOME"], os.path.join(root, "home", "cache"))
+            self.assertEqual(env["XDG_CONFIG_HOME"], os.path.join(root, "home", "config"))
+            for key in ("HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"):
+                self.assertNotEqual(env[key], inherited[key], key)
+                self.assertEqual(os.path.commonpath([env[key], root]), root, key)
+            for key in ("OSU_RS_SONGS", "OSU_RS_ASSETS", "OSU_RS_NO_LAZER", "OSU_RS_MEM_LOG", "OSU_RENDER_BACKENDS"):
+                self.assertNotIn(key, env)
+            config = {"schema": 2, "frame_limit": 1000, "skin": "argon"}
+            core.shared.write_benchmark_settings(settings, config, env, platform="linux")
+            pure = os.path.join(root, "home", "data", "osu-rs-pure", "settings.json")
+            self.assertEqual(json.loads(Path(settings).read_text()), config)
+            self.assertEqual(json.loads(Path(pure).read_text()), config)
+            self.assertEqual(os.listdir(real), [], "the simulated real profile must stay untouched")
+
+    def test_non_archive_run_keeps_readonly_lazer_data_reachable(self):
+        script = """
+import json, os, pathlib, sys
+p = pathlib.Path
+assert p(os.environ["XDG_DATA_HOME"], "osu", "marker.txt").read_text() == "real"
+assert "OSU_RS_SONGS" not in os.environ and "OSU_RS_ASSETS" not in os.environ
+assert "OSU_RENDER_BACKENDS" not in os.environ
+assert json.loads(p(os.environ["XDG_DATA_HOME"], "osu-rs-pure", "settings.json").read_text())["frame_limit"] == 1000
+(p(os.environ["OSU_RS_DIAG_DIR"]) / "run-20261213-010203.json").write_text(sys.argv[1])
+print(sys.argv[2])
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "real-user")
+            data = os.path.join(real, ".local", "share", "osu")
+            os.makedirs(data)
+            Path(data, "marker.txt").write_text("real")
+            command = [sys.executable, "-I", "-c", script, json.dumps(diag()), STDOUT]
+            inherited = {"HOME": real, "WAYLAND_DISPLAY": "wayland-1",
+                         "OSU_RS_SONGS": os.path.join(real, "songs"), "OSU_RS_ASSETS": os.path.join(real, "assets"),
+                         "OSU_RENDER_BACKENDS": "none"}
+            with mock.patch.dict(os.environ, inherited), \
+                    mock.patch.object(core, "build_command", return_value=command), \
+                    mock.patch.object(drv, "log"):
+                result = drv.run_one(req(session="wayland"), sys.executable, os.path.join(tmp, "out"), 1, 15)
+            self.assertEqual(result["metrics"]["startup_ms"], 1800)
+            self.assertEqual(Path(data, "marker.txt").read_text(), "real")
+            self.assertFalse(Path(real, ".local", "share", "osu-rs-pure").exists())
 
     def test_wayland_without_display_fails(self):
         _env, errs = core.build_env(req(session="wayland"), {}, "/d", "/s")
@@ -200,6 +286,16 @@ class Validation(unittest.TestCase):
     def test_frame_limit_mismatch_fails(self):
         self.assertIn("frame limit mismatch", core.validate_run(self.metrics(), {}, req(frame_limit="unlimited")))
 
+    def test_pure_frame_limit_labels_match_the_constrained_profile(self):
+        d = diag()
+        d["session"]["settings"]["frame_limit"] = "Basically unlimited"
+        m, _ = core.play_metrics(d)
+        markers = core.parse_stdout(STDOUT)
+        self.assertIsNone(core.validate_run(m, markers, req(pure=True, frame_limit=1000)))
+        self.assertIsNone(core.validate_run(m, markers, req(pure=True, frame_limit="unlimited")))
+        self.assertIn("frame limit mismatch", core.validate_run(m, markers, req(pure=True, frame_limit=480)))
+        self.assertIn("frame limit mismatch", core.validate_run(m, markers, req(frame_limit=1000)))
+
     def test_fullscreen_fallback_fails(self):
         m = core.parse_stdout("gfx: exclusive fullscreen failed (x); falling back to borderless\n")
         self.assertTrue(m["fell_back_to_borderless"])
@@ -284,6 +380,8 @@ print(sys.argv[2])
             self.assertEqual(result["metrics"]["startup_ms"], 1800)
             self.assertEqual(result["metrics"]["frame_interval"]["p99_ms"], 1.8)
             self.assertIn("exit reason", (Path(out) / "run01/stdout.txt").read_text())
+            pure = Path(out) / "run01" / "home" / "data" / "osu-rs-pure" / "settings.json"
+            self.assertEqual(json.loads(pure.read_text())["frame_limit"], 1000)
             with self.assertRaises(SystemExit):
                 drv.resolve_out(out)
             with self.assertRaises(FileExistsError):

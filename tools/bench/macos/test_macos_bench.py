@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shlex
 import sys
@@ -68,6 +69,18 @@ class MacTests(unittest.TestCase):
         self.assertIsNone(request("--pick", "2")["map_md5"])
         self.assertIsNone(request("--osz", "/tmp/a.osz")["map_md5"])
 
+    def test_pure_bundle_dry_run_uses_only_supported_flags_and_bypass(self):
+        output = io.StringIO()
+        argv = ["--dry-run", "--exe", "/tmp/osu-pure.app/", "--display-mode", "windowed",
+                "--frame-limit", "unlimited"]
+        with mock.patch.object(driver, "run_one", side_effect=AssertionError), contextlib.redirect_stdout(output):
+            self.assertEqual(driver.main(argv, "macos"), 0)
+        cmd = shlex.split(next(line for line in output.getvalue().splitlines() if " --auto " in line))
+        self.assertEqual(cmd[0], "/tmp/osu-pure.app/Contents/MacOS/osu-pure")
+        self.assertIn("--benchmark-uncapped", cmd)
+        for flag in ("--pick", "--skin", "--display", "--backend"):
+            self.assertNotIn(flag, cmd)
+
     def test_environment_isolated_from_user_and_renderer_overrides(self):
         inherited = {"HOME": "/separate", "OSU_RS_SONGS": "/real", "WGPU_BACKEND": "vulkan",
                      "OSU_RS_MEM_LOG": "1", "OSU_RENDER_BACKENDS": "none", "PATH": "/usr/bin"}
@@ -82,6 +95,63 @@ class MacTests(unittest.TestCase):
         self.assertNotIn("OSU_RENDER_BACKENDS", env)
         self.assertNotIn("OSU_RS_MEM_LOG", env)
         self.assertEqual(inherited["HOME"], "/separate")
+
+    def test_non_archive_env_isolates_home_and_seeds_pure_profile(self):
+        r = dict(request(), osz=None, assets=None, map_words="gaster blaster")
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real-user")
+            os.makedirs(real)
+            inherited = {"HOME": real, "XDG_DATA_HOME": os.path.join(real, "data"),
+                         "XDG_CACHE_HOME": os.path.join(real, "cache"), "XDG_CONFIG_HOME": os.path.join(real, "config"),
+                         "APPDATA": os.path.join(real, "appdata"), "LOCALAPPDATA": os.path.join(real, "local"),
+                         "OSU_RS_SETTINGS": os.path.join(real, "settings.json"),
+                         "OSU_RS_SONGS": os.path.join(real, "songs"), "OSU_RS_ASSETS": os.path.join(real, "assets"),
+                         "OSU_RS_NO_LAZER": "1", "OSU_RS_MEM_LOG": "1", "OSU_RENDER_BACKENDS": "none"}
+            settings = os.path.join(d, "run01", "osu-rs-settings.json")
+            env, errors = core.build_env(r, inherited, os.path.join(d, "run01", "diag"), settings)
+            self.assertEqual(errors, [])
+            root = os.path.join(d, "run01")
+            self.assertEqual(env["HOME"], os.path.join(root, "home"))
+            for key in ("HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"):
+                self.assertNotEqual(env[key], inherited[key], key)
+                self.assertEqual(os.path.commonpath([env[key], root]), root, key)
+            for key in ("OSU_RS_SONGS", "OSU_RS_ASSETS", "OSU_RS_NO_LAZER", "OSU_RS_MEM_LOG", "OSU_RENDER_BACKENDS"):
+                self.assertNotIn(key, env)
+            cfg = {"schema": 2, "frame_limit": 1000, "skin": "argon"}
+            core.shared.write_benchmark_settings(settings, cfg, env, platform="macos")
+            pure = os.path.join(root, "home", "Library", "Application Support", "osu-rs-pure", "settings.json")
+            self.assertEqual(json.loads(Path(pure).read_text()), cfg)
+            self.assertEqual(json.loads(Path(settings).read_text()), cfg)
+            self.assertEqual(os.listdir(real), [], "the simulated real profile must stay untouched")
+
+    def test_non_archive_run_keeps_readonly_lazer_data_reachable(self):
+        script = """
+import json, os, pathlib, sys
+p = pathlib.Path
+assert p(os.environ["HOME"], "Library", "Application Support", "osu", "marker.txt").read_text() == "real"
+assert "OSU_RS_SONGS" not in os.environ and "OSU_RS_ASSETS" not in os.environ
+assert "OSU_RENDER_BACKENDS" not in os.environ
+assert json.loads(p(os.environ["HOME"], "Library", "Application Support", "osu-rs-pure", "settings.json").read_text())["frame_limit"] == 1000
+(p(os.environ["OSU_RS_DIAG_DIR"]) / "run-20261213-010203.json").write_text(sys.argv[1])
+print(sys.argv[2])
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "real-user")
+            data = os.path.join(real, "Library", "Application Support", "osu")
+            os.makedirs(data)
+            Path(data, "marker.txt").write_text("real")
+            command = [sys.executable, "-I", "-c", script, json.dumps(diagnostics()), MARKERS]
+            inherited = {"HOME": real, "XDG_DATA_HOME": os.path.join(real, "data"),
+                         "OSU_RS_SONGS": os.path.join(real, "songs"), "OSU_RS_ASSETS": os.path.join(real, "assets"),
+                         "OSU_RENDER_BACKENDS": "none"}
+            req = dict(request(), osz=None, assets=None, map_words="gaster blaster")
+            with mock.patch.dict(os.environ, inherited), \
+                    mock.patch.object(core, "build_command", return_value=command), \
+                    mock.patch.object(driver, "log"):
+                result = driver.run_one(req, sys.executable, os.path.join(tmp, "out"), 1, 15)
+            self.assertEqual(result["metrics"]["startup_ms"], 644)
+            self.assertEqual(Path(data, "marker.txt").read_text(), "real")
+            self.assertFalse(Path(real, "Library", "Application Support", "osu-rs-pure").exists())
 
     def test_display_duration_backend_and_real_memory_required(self):
         req = request()
@@ -141,6 +211,7 @@ assert p.cwd().resolve() == p(os.environ["HOME"]).resolve()
 assert p(os.environ["OSU_RS_SONGS"]).parent == p(os.environ["HOME"])
 assert os.environ["WGPU_BACKEND"] == "metal"
 assert json.loads(p(os.environ["OSU_RS_SETTINGS"]).read_text())["frame_limit"] == 1000
+assert json.loads(p(os.environ["HOME"], "Library", "Application Support", "osu-rs-pure", "settings.json").read_text())["frame_limit"] == 1000
 (p(os.environ["OSU_RS_DIAG_DIR"]) / "run-20261213-010203.json").write_text(sys.argv[1])
 print(sys.argv[2])
 """

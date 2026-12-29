@@ -293,7 +293,7 @@ def registry_leftovers(registry):
     return found
 
 
-OSU_EXES = ("osu!.exe", "osu-rs.exe", "osu-app.exe")
+OSU_EXES = ("osu!.exe", "osu-rs.exe", "osu-app.exe", "osu-pure.exe")
 
 
 def foreign_osu_processes(table=None):

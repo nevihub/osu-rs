@@ -122,8 +122,9 @@ class JobOwnership(unittest.TestCase):
                 p.wait(timeout=10)
 
     def test_foreign_osu_processes_are_found_by_exe_name_only_to_be_reported(self):
-        table = {10: (1, "osu!.exe"), 11: (1, "OSU-RS.EXE"), 12: (1, "osu-app.exe"), 13: (1, "notepad.exe"), 14: (1, "osu-rs-helper.exe")}
-        self.assertEqual([p for p, _ in proctree.foreign_osu_processes(table)], [10, 11, 12])
+        table = {10: (1, "osu!.exe"), 11: (1, "OSU-RS.EXE"), 12: (1, "osu-app.exe"), 13: (1, "notepad.exe"),
+                 14: (1, "osu-rs-helper.exe"), 15: (1, "osu-pure.exe")}
+        self.assertEqual([p for p, _ in proctree.foreign_osu_processes(table)], [10, 11, 12, 15])
 
 
 class FullscreenPair(unittest.TestCase):
@@ -146,19 +147,83 @@ class FullscreenPair(unittest.TestCase):
             exe = os.path.join(d, "osu-pure.exe")
             open(exe, "wb").close()
             args = rb.build_parser().parse_args(["--osu-rs", exe, "--backend", "dx12"])
-            cmd, _, env, _, _ = rb.prepare_client("osu-rs", args, sc, d)
+            real = os.path.join(d, "real-profile")
+            os.makedirs(real)
+            inherited = {"APPDATA": os.path.join(real, "appdata"), "LOCALAPPDATA": os.path.join(real, "local"),
+                         "HOME": os.path.join(real, "home"), "USERPROFILE": os.path.join(real, "user")}
+            with mock.patch.dict(os.environ, inherited):
+                cmd, _, env, _, _ = rb.prepare_client("osu-rs", args, sc, d)
             self.assertEqual(cmd, [exe, *args.map_search.split(), "--auto", "--mute"])
             self.assertEqual(env["WGPU_BACKEND"], "dx12")
+            self.assertEqual(env["APPDATA"], os.path.join(d, "osu-rs-env", "appdata", "roaming"))
+            self.assertEqual(env["LOCALAPPDATA"], os.path.join(d, "osu-rs-env", "appdata", "local"))
+            for key, value in inherited.items():
+                self.assertNotEqual(env[key], value, key)
             with open(env["OSU_RS_SETTINGS"]) as settings:
                 self.assertEqual(json.load(settings)["skin"], "argon")
+            with open(os.path.join(env["APPDATA"], "osu-rs-pure", "settings.json")) as settings:
+                self.assertEqual(json.load(settings)["skin"], "argon")
+            self.assertEqual(os.listdir(real), [], "the simulated real profile must stay untouched")
             args.osu_rs_pick = 2
             with self.assertRaises(rb.Skip):
                 rb.prepare_client("osu-rs", args, sc, d)
+            launch = {"window_mode": "borderless", "cap": "1000", "kind": "launch"}
+            cmd, _, _, _, _ = rb.prepare_client("osu-rs", args, launch, d)
+            self.assertEqual(cmd, [exe, "--mute"])
+            args.osu_rs_pick = 1
+            args.uncapped_pair = True
+            with tempfile.TemporaryDirectory() as other:
+                practice = os.path.join(other, "osu-rs.exe")
+                open(practice, "wb").close()
+                args.osu_rs = practice
+                with self.assertRaises(rb.Skip):
+                    rb.prepare_client("osu-rs", args, sc, d)
+
+    def test_unpaired_pure_uses_uncapped_bypass_and_probes_the_launched_image(self):
+        import run_bench as rb
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "osu-pure.exe")
+            open(exe, "wb").close()
+            args = rb.build_parser().parse_args(["--osu-rs", exe, "--cap", "unlimited"])
+            args._registry = None
+            args._pm = mock.Mock()
+            with mock.patch.object(rb, "Client") as client, mock.patch.object(rb, "wait_window"), \
+                    mock.patch.object(rb.time, "sleep"), mock.patch.object(rb, "finish_capture", return_value=""), \
+                    mock.patch.object(rb, "log"):
+                client.return_value.pid = 4242
+                rb.pm_check(args, d)
+            self.assertIn("--benchmark-uncapped", client.call_args.args[0])
+            self.assertEqual([c.args[2] for c in args._pm.start.call_args_list],
+                             [("pid", 4242), ("name", "osu-pure.exe")])
+
+    def test_pure_uncapped_pair_uses_bypass_and_seeds_both_profiles(self):
+        import json
+        import run_bench as rb
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "osu-pure.exe")
+            open(exe, "wb").close()
+            args = rb.build_parser().parse_args([
+                "--uncapped-pair", "--cap", "unlimited", "--scenario", "borderless",
+                "--clients", "osu-rs,lazer", "--backend", "dx12", "--osu-rs", exe, "--lazer-dir", d])
+            self.assertEqual(rb.validate(args), [])
+            sc = {"window_mode": "borderless", "cap": "unlimited", "kind": "play"}
+            cmd, _, env, _, _ = rb.prepare_client("osu-rs", args, sc, d)
+            self.assertIn("--benchmark-uncapped", cmd)
+            self.assertNotIn("--backend", cmd)
+            self.assertNotIn("--pick", cmd)
+            self.assertNotIn("--skin", cmd)
+            self.assertEqual(env["WGPU_BACKEND"], "dx12")
+            for path in (env["OSU_RS_SETTINGS"], os.path.join(env["APPDATA"], "osu-rs-pure", "settings.json"),
+                         os.path.join(env["APPDATA"], "osu-rs", "settings.json")):
+                with open(path) as f:
+                    settings = json.load(f)
+                self.assertEqual(settings["frame_limit"], "unlimited")
+                self.assertEqual(settings["skin"], "argon")
 
     def test_borderless_backend_is_applied_only_to_the_game(self):
         import run_bench as rb
         sc = {"window_mode": "borderless", "cap": "1000", "kind": "play"}
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, WGPU_BACKEND="vulkan"):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, WGPU_BACKEND="vulkan", OSU_RENDER_BACKENDS="none"):
             for backend in ("dx12", "auto", None):
                 args = rb.build_parser().parse_args(["--osu-rs", sys.executable] +
                                                     (["--backend", backend] if backend else []))
@@ -170,6 +235,7 @@ class FullscreenPair(unittest.TestCase):
                 else:
                     self.assertNotIn("--backend", cmd)
                 self.assertEqual(env.get("WGPU_BACKEND"), None if backend == "auto" else backend or "vulkan")
+                self.assertNotIn("OSU_RENDER_BACKENDS", env)
                 self.assertEqual(os.environ["WGPU_BACKEND"], "vulkan")
 
     def test_mismatched_borderless_stops_after_the_first_pair(self):
@@ -194,6 +260,9 @@ class FullscreenPair(unittest.TestCase):
             cmd, _, env, _, _ = rb.prepare_client("osu-rs", args, sc, d)
             self.assertIn("--mute", cmd)
             self.assertEqual(json.loads(Path(env["OSU_RS_SETTINGS"]).read_text())["frame_limit"], 1000)
+            self.assertEqual(env["APPDATA"], os.path.join(d, "osu-rs-env", "appdata", "roaming"))
+            pure_settings = Path(env["APPDATA"]) / "osu-rs-pure" / "settings.json"
+            self.assertEqual(json.loads(pure_settings.read_text())["frame_limit"], 1000)
             (Path(d) / "osu!.exe").touch()
             ini = Path(d) / "framework.ini"
             original = b"\xef\xbb\xbfVolumeUniversal = 1\r\nFrameSync = VSync"
@@ -257,6 +326,13 @@ class ResolveOut(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with mock.patch.object(rb, "REPO", "Z:\\no-such-repo"):
                 self.assertEqual(rb.resolve_out(os.path.join(d, "o"), lambda: d), os.path.abspath(os.path.join(d, "o")))
+
+    def test_workloads_reject_pure_before_creating_a_session(self):
+        import bench_ab
+        for pair in (None, ["osu-rs.exe", "osu-pure.exe"], ["osu-pure.exe", "osu-rs.exe"]):
+            args = mock.Mock(workload="menu-idle", exe="osu-pure.exe", ab=pair)
+            with self.assertRaisesRegex(SystemExit, "require Practice"):
+                bench_ab.run_session(args)
 
     def test_every_entry_point_uses_it(self):
         import inspect

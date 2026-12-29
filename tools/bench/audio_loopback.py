@@ -923,13 +923,15 @@ def run_osu_rs_round(args, run_dir, circles_ms, jitter_ms, session_env, map_info
     if not os.path.isfile(exe):
         raise RuntimeError(f"osu-rs exe not found: {exe}")
     settings = os.path.join(run_dir, "osu-rs-settings.json")
-    with open(settings, "w") as f:
-        json.dump({"schema": 2, "display_mode": "borderless", "frame_limit": "unlimited",
-                   "volume_master": 1.0, "volume_music": 0.28, "volume_hitsound": 1.0, "volume_effects": 1.0,
-                   "exclusive_audio": False}, f)
+    config = {"schema": 2, "display_mode": "borderless", "frame_limit": "unlimited",
+              "volume_master": 1.0, "volume_music": 0.28, "volume_hitsound": 1.0, "volume_effects": 1.0,
+              "exclusive_audio": False}
     diag_dir = os.path.join(run_dir, "osu-rs-diag")
     os.makedirs(diag_dir, exist_ok=True)
     env = dict(session_env)
+    # Pure ignores OSU_RS_SETTINGS: isolate every app-data root per round and seed both editions' settings files.
+    core.isolate_app_data(env, os.path.join(run_dir, "osu-rs-env"), platform="windows")
+    core.write_benchmark_settings(settings, config, env, platform="windows")
     env["OSU_RS_SETTINGS"] = settings
     env["OSU_RS_DIAG_DIR"] = diag_dir
     cmd = [exe, "loopback", "--pick", "1", "--osz", stage_os(map_info, run_dir),
@@ -1193,12 +1195,12 @@ def main():
     os.makedirs(out, exist_ok=True)
     tmp_root = tempfile.mkdtemp(prefix="osurs-loopback-env-")
     session_env = os.environ.copy()
+    core.strip_private_env(session_env, ("OSU_RS_", "OSU_RENDER_"))
+    core.isolate_app_data(session_env, tmp_root, platform="windows")
     session_env.update({
         "OSU_RS_NO_LAZER": "1",
         "OSU_RS_SONGS": os.path.join(tmp_root, "songs"),
         "OSU_RS_ASSETS": os.path.join(REPO, ".assets", "lazer"),
-        "APPDATA": os.path.join(tmp_root, "appdata"),
-        "LOCALAPPDATA": os.path.join(tmp_root, "localappdata"),
     })
     os.makedirs(session_env["OSU_RS_SONGS"], exist_ok=True)
     os.makedirs(session_env["APPDATA"], exist_ok=True)

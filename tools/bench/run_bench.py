@@ -549,6 +549,7 @@ def stable_layout(args):
 def prepare_client(name, args, sc, run_dir):
     """Command, cwd, env, notes, key plan for one client in one scenario. Raises Skip when the client cannot run it fairly."""
     env = os.environ.copy()
+    base_env = os.environ.copy()
     notes = {}
     exe = client_exe(name, args)
     mode, cap = sc["window_mode"], sc["cap"]
@@ -556,9 +557,9 @@ def prepare_client(name, args, sc, run_dir):
         if not os.path.isfile(exe):
             raise Skip(f"osu-rs exe not found: {exe} (build with cargo build --release -p osu-app, or pass --osu-rs)")
         settings = os.path.join(run_dir, "osu-rs-settings.json")
-        pure = os.path.basename(exe).lower() == "osu-pure.exe"
-        if pure and args.osu_rs_pick != 1:
-            raise Skip("Pure only supports the first search result")
+        pure = core.is_pure_binary(exe)
+        if args.uncapped_pair and not pure:
+            raise Skip("--benchmark-uncapped is only available in osu-pure")
         config = {"schema": 2, "display_mode": "fullscreen" if mode == "exclusive" else "borderless",
                   "frame_limit": cap, "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}
         if cap == "1000" or args.uncapped_pair:
@@ -567,14 +568,20 @@ def prepare_client(name, args, sc, run_dir):
                 config["frame_limit"] = "unlimited"
         if pure and args.osu_rs_skin:
             config["skin"] = args.osu_rs_skin
-        with open(settings, "w") as f:
-            json.dump(config, f)
+        # Pure ignores OSU_RS_SETTINGS and reads app_data_dir() under APPDATA/HOME/XDG. Keep every app-data
+        # root inside this run and seed both editions' actual settings files as well as OSU_RS_SETTINGS.
+        core.strip_private_env(env, ("OSU_RS_", "OSU_RENDER_"))
+        core.isolate_app_data(env, os.path.join(run_dir, "osu-rs-env"), platform="windows")
+        core.preserve_lazer_readonly(env, base_env, platform="windows")
+        core.write_benchmark_settings(settings, config, env, platform="windows")
         env["OSU_RS_SETTINGS"] = settings
         env["OSU_RS_DIAG_DIR"] = os.path.join(run_dir, "osu-rs-diag")
         cmd = [exe]
-        if args.uncapped_pair:
+        if pure and (cap == "unlimited" or args.uncapped_pair):
             cmd.append("--benchmark-uncapped")
         if sc["kind"] == "play":
+            if pure and args.osu_rs_pick != 1:
+                raise Skip("Pure only supports the first search result")
             cmd += args.map_search.split()
             if not pure:
                 cmd += ["--pick", str(args.osu_rs_pick)]
@@ -592,7 +599,7 @@ def prepare_client(name, args, sc, run_dir):
             cmd += ["--skin", args.osu_rs_skin]
         if not args.osu_rs_sound:
             cmd.append("--mute")
-        notes["settings"] = f"temp settings file ({mode}, cap {cap}); the user's settings.json is untouched"
+        notes["settings"] = f"temp settings file ({mode}, cap {cap}) with isolated appdata; the user's settings.json is untouched"
         return cmd, os.path.dirname(os.path.abspath(exe)), env, notes, None
     if name == "lazer":
         if not os.path.isfile(exe):
@@ -1282,7 +1289,7 @@ def pm_check(args, out):
         log(f"osu-rs started pid {client.pid}; waiting {args.osu_rs_load:.0f} s for the map")
         wait_window(client, 60)
         time.sleep(args.osu_rs_load)
-        for label, target in (("by-pid", ("pid", client.pid)), ("by-name", ("name", "osu-rs.exe"))):
+        for label, target in (("by-pid", ("pid", client.pid)), ("by-name", ("name", os.path.basename(cmd[0])))):
             csv_path = os.path.join(work, f"pm-check-{label}.csv")
             if os.path.isfile(csv_path):
                 os.remove(csv_path)

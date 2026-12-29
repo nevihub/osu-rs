@@ -14,7 +14,7 @@ The default executable is the release build under `CARGO_TARGET_DIR` or `target`
 
 The default map is the Hard difficulty in the pinned osu! test archive `241526 Soleily - Renatus.osz`. Its MD5 must match the expected map. Use `--osz PATH --pick N` for a different archive. The first successful run pins its map hash unless `--map-md5` supplies it. Use `--assets PATH` to point to the extracted lazer resources if they are outside `.assets/lazer`. The directory should contain `Textures.Cursor.menu-cursor.png`.
 
-Each run has a fresh home, songs directory, settings and diagnostics. The archive is imported there. Library discovery is disabled. A new temporary output directory is the default. To keep the results elsewhere, pass `--out` with a new or empty directory outside the repository. Keep raw logs private as they may contain local paths or device names.
+Each run has a fresh home, songs directory, settings and diagnostics; both editions' settings files are seeded under that home (Pure's at `HOME/Library/Application Support/osu-rs-pure`). The archive is imported there. Library discovery is disabled. The existing read-only lazer data, app and extracted resources are linked into the isolated home so they stay readable without touching the player's profile. A new temporary output directory is the default. To keep the results elsewhere, pass `--out` with a new or empty directory outside the repository. Keep raw logs private as they may contain local paths or device names.
 
 ## Reading the results
 

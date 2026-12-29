@@ -20,6 +20,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_core as shared  # noqa: E402
 import desktop_bench_core as core  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -131,16 +132,20 @@ def run_one(req, exe, out_dir, index, startup_timeout):
     diag_dir = os.path.join(run_dir, "diag")
     os.makedirs(diag_dir)
     settings_path = os.path.join(run_dir, "osu-rs-settings.json")
-    with open(settings_path, "w") as f:
-        json.dump(core.build_settings(req), f, indent=2)
     cmd = core.build_command(req, os.path.abspath(exe))
-    env, errs = core.build_env(req, os.environ.copy(), diag_dir, settings_path)
+    base_env = os.environ.copy()
+    env, errs = core.build_env(req, base_env, diag_dir, settings_path)
     if errs:
         raise RunFailure("; ".join(errs))
+    # Seed OSU_RS_SETTINGS and both editions' actual settings files inside the isolated app-data tree:
+    # Pure ignores OSU_RS_SETTINGS and reads app_data_dir()/settings.json instead.
+    platform = "macos" if req["session"] == "cocoa" else "linux"
+    shared.preserve_lazer_readonly(env, base_env, platform=platform)
+    shared.write_benchmark_settings(settings_path, core.build_settings(req), env, platform=platform)
     if req.get("osz"):
-        os.makedirs(env["HOME"])
+        os.makedirs(env["HOME"], exist_ok=True)
     res = {"run": index, "cmd": cmd[1:], "settings": "temp settings file "
-             f"({req['display_mode']}, limit {req['frame_limit']}); the user's settings.json is untouched"}
+             f"({req['display_mode']}, limit {req['frame_limit']}) in isolated appdata; the user's settings.json is untouched"}
     log(f"run {index}: {shlex.join(cmd)}")
     t_spawn = time.perf_counter()
     cwd = env["HOME"] if req.get("osz") else os.path.dirname(cmd[0])
@@ -288,7 +293,8 @@ def request_from_args(args):
             "frame_limit": frame_limit, "size": args.size, "fullscreen_size": args.fullscreen_size,
             "map_md5": map_md5, "map_words": None if archive else args.map_words,
             "osz": archive, "assets": os.path.abspath(args.assets) if archive else None, "pick": args.pick, "seconds": args.seconds,
-            "start_at_ms": args.start_at_ms, "mods": args.mods, "skin": args.skin, "gpu_timing": args.gpu_timing}
+            "start_at_ms": args.start_at_ms, "mods": args.mods, "skin": args.skin, "gpu_timing": args.gpu_timing,
+            "pure": shared.is_pure_binary(args.exe)}
 
 
 def build_parser(platform_name="linux"):
@@ -357,7 +363,8 @@ def main(argv=None, platform_name="linux"):
     mac = platform_name == "macos"
     args = build_parser(platform_name).parse_args(argv)
     if mac and args.exe.rstrip("/").endswith(".app"):
-        args.exe = os.path.join(args.exe, "Contents", "MacOS", "osu-rs")
+        bundle = args.exe.rstrip("/")
+        args.exe = os.path.join(bundle, "Contents", "MacOS", os.path.basename(bundle)[:-4])
     req = request_from_args(args)
     errs = preflight(req, args.exe, args.dry_run)
     if not math.isfinite(args.startup_timeout) or args.startup_timeout <= 0:
@@ -380,11 +387,12 @@ def main(argv=None, platform_name="linux"):
         print("temp settings (osu-rs-settings.json):")
         print(json.dumps(settings, indent=2))
         print("relevant env differences in the child:")
-        keys = ["WGPU_BACKEND", "OSU_RS_SETTINGS", "OSU_RS_DIAG_DIR", "OSU_RS_GPU_TIMING"]
+        keys = ["WGPU_BACKEND", "OSU_RS_SETTINGS", "OSU_RS_DIAG_DIR", "OSU_RS_GPU_TIMING",
+                "HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"]
         if not mac:
             keys += ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
         if req["osz"]:
-            keys += ["HOME", "OSU_RS_SONGS", "OSU_RS_NO_LAZER", "OSU_RS_ASSETS"]
+            keys += ["OSU_RS_SONGS", "OSU_RS_NO_LAZER", "OSU_RS_ASSETS"]
         for k in keys:
             print(f"  {k}={env.get(k, '<unset>')}")
         print(f"preflight errors: {errs or 'none'}")

@@ -278,8 +278,10 @@ are in the cache.
 ## What each client needs
 
 - osu-rs: started with `<search words> --pick N --auto --skin argon`, with `OSU_RS_SETTINGS` pointing at a temp file
-  (window mode and cap of the scenario, volumes as lazer's). Your `%APPDATA%\osu-rs\settings.json` is not touched. No
-  `--exit-after` (that flag forces a window); the script ends osu-rs through its job object.
+  (window mode and cap of the scenario, volumes as lazer's). `APPDATA`/`LOCALAPPDATA`/`HOME`/XDG roots are redirected
+  into the run folder and both `osu-rs` and `osu-rs-pure` profile files are seeded there, so neither edition reads or
+  writes your real profile; the real read-only lazer data and install are linked in. No `--exit-after` (that flag
+  forces a window); the script ends osu-rs through its job object.
 - lazer: only the portable copy `--lazer-dir` (default `V:/lazer-bench/pkg/lib/app`). It keeps all its data in that
   folder because a `framework.ini` sits next to `osu!.exe` (osu-framework `DesktopGameHost`), so `%APPDATA%\osu` is never
   opened. The script sets `WindowMode` (Fullscreen or Borderless) and `FrameSync` (Unlimited or VSync) in that folder's
@@ -314,7 +316,7 @@ nothing is matched by parent link or by name (the first version, a 50 ms process
 unrelated new process that reused a dead member's pid). The job is set to kill its members when its last handle closes, so a driver
 that is killed takes its clients with it. Every member is also appended to `<out>\started-processes.jsonl`, but that file is a
 diagnostic record only: it is writable by anyone, so it is never a reason to end a process. At start the script reports what the
-file lists as still running and **refuses to start while any `osu!.exe`, `osu-rs.exe` or `osu-app.exe` is alive** (it ends only what it
+file lists as still running and **refuses to start while any `osu!.exe`, `osu-rs.exe`, `osu-app.exe` or `osu-pure.exe` is alive** (it ends only what it
 started; close those yourself). Each `run.json` has the members (`lineage`) and what was still running at cleanup
 (`ended_at_cleanup`). PresentMon follows lazer and stable by exe name (`osu!.exe`), osu-rs by pid (in a launch run by exe name too, because PresentMon is started before the client exists).
 
@@ -351,7 +353,7 @@ python tools/bench/input_latency.py --exe before.exe --exe after.exe --osz map.o
 
 # Paired A/B rig: osu-rs build A against build B
 
-`run_bench.py --ab` (and `--workload`) is the rig that decides performance experiments. It runs only osu-rs, always
+`run_bench.py --ab` (and `--workload`) is the rig that decides performance experiments. It requires Practice builds. Use `--scenario` for Pure. It runs only osu-rs, always
 with `--mute`, always with PresentMon on the game's process, and compares two builds pair by pair. The code is in
 `bench_ab.py`; the lazer and stable comparison above is unchanged.
 
@@ -363,7 +365,8 @@ python tools/bench/run_bench.py --workload menu-idle --exe B/osu-app.exe --runs 
 Output: `<out>\session-<time>-<workload>.json` (every run, per-metric comparison, environment, order of runs) and a
 `.txt` with the same table that is printed. `--out` defaults to `%TEMP%\osu-rs-bench`; per-run folders (PresentMon CSV,
 the game's stdout, its diagnostics file, the temp settings) are next to them in `<time>-<workload>\runN-A|B`. The
-user's `settings.json` is never used (`OSU_RS_SETTINGS` points at a temp file: borderless, `--frame-limit unlimited`).
+user's `settings.json` is never used: `OSU_RS_SETTINGS` and both editions' files under the run's isolated app-data roots
+hold the temp profile (borderless, `--frame-limit unlimited`). The real read-only lazer data and install stay reachable.
 
 ## Pairs, interval, verdict
 

@@ -18,6 +18,147 @@ import bench_chart  # noqa: E402
 SAMPLE = os.path.join(HERE, "sample", "SAMPLE-bench-results.json")
 
 
+class IsolatedSettings(unittest.TestCase):
+    """Pure ignores OSU_RS_SETTINGS, so benchmarks must redirect app-data roots and seed both editions' files."""
+
+    def test_each_platforms_pure_profile_is_seeded_under_isolated_appdata(self):
+        cases = [
+            ("windows", ("appdata", "roaming", "osu-rs-pure", "settings.json")),
+            ("linux", ("home", "data", "osu-rs-pure", "settings.json")),
+            ("macos", ("home", "Library", "Application Support", "osu-rs-pure", "settings.json")),
+        ]
+        for platform, pure_rel in cases:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as d:
+                real = os.path.join(d, "real-user")
+                os.makedirs(real)
+                inherited = {
+                    "HOME": os.path.join(real, "home"),
+                    "APPDATA": os.path.join(real, "appdata"),
+                    "LOCALAPPDATA": os.path.join(real, "localappdata"),
+                    "XDG_DATA_HOME": os.path.join(real, "data"),
+                    "XDG_CACHE_HOME": os.path.join(real, "cache"),
+                    "XDG_CONFIG_HOME": os.path.join(real, "config"),
+                    "OSU_RS_SETTINGS": os.path.join(real, "settings.json"),
+                }
+                env = dict(inherited)
+                root = os.path.join(d, "run-env")
+                settings = os.path.join(d, "run", "osu-rs-settings.json")
+                config = {"schema": 2, "frame_limit": 1000, "skin": "argon"}
+                core.isolate_app_data(env, root, platform=platform)
+                written = core.write_benchmark_settings(settings, config, env, platform=platform)
+                self.assertIn(os.path.abspath(settings), written)
+                pure = os.path.join(root, *pure_rel)
+                written_abs = [os.path.abspath(p) for p in written]
+                self.assertIn(os.path.abspath(pure), written_abs)
+                normal = os.path.join(os.path.dirname(os.path.dirname(pure)), "osu-rs", "settings.json")
+                self.assertIn(os.path.abspath(normal), written_abs)
+                for key in ("HOME", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
+                    self.assertNotEqual(env[key], inherited[key], key)
+                    self.assertEqual(os.path.commonpath([env[key], root]), root, key)
+                for path in written:
+                    with open(path, encoding="utf-8") as f:
+                        self.assertEqual(json.load(f), config)
+                self.assertEqual(os.listdir(real), [], "the simulated real profile must stay untouched")
+
+    def test_refuses_to_seed_settings_without_isolated_roots(self):
+        with tempfile.TemporaryDirectory() as d:
+            settings = os.path.join(d, "osu-rs-settings.json")
+            with self.assertRaises(ValueError):
+                core.write_benchmark_settings(settings, {"schema": 2}, {}, platform="windows")
+            with self.assertRaises(ValueError):
+                core.write_benchmark_settings(settings, {"schema": 2}, {"HOME": ""}, platform="linux")
+            with self.assertRaises(ValueError):
+                core.write_benchmark_settings(settings, {"schema": 2}, {}, platform="macos")
+            self.assertFalse(os.path.exists(settings))
+
+    def test_settings_paths_match_rust_platform_precedence(self):
+        # Rust paths.rs: Windows APPDATA; macOS HOME/Library/Application Support; Linux XDG_DATA_HOME
+        # only when non-empty, else HOME/.local/share. Practice uses OSU_RS_SETTINGS; Pure uses this path.
+        win = core.app_data_settings_paths({"APPDATA": "/a", "HOME": "/h", "XDG_DATA_HOME": "/x"}, platform="win32")
+        self.assertEqual(win["osu-rs-pure"], core.Path("/a/osu-rs-pure/settings.json"))
+        mac = core.app_data_settings_paths({"HOME": "/h", "XDG_DATA_HOME": "/x"}, platform="darwin")
+        self.assertEqual(mac["osu-rs"], core.Path("/h/Library/Application Support/osu-rs/settings.json"))
+        self.assertEqual(mac["osu-rs-pure"], core.Path("/h/Library/Application Support/osu-rs-pure/settings.json"))
+        xdg = core.app_data_settings_paths({"HOME": "/h", "XDG_DATA_HOME": "/x"}, platform="linux")
+        self.assertEqual(xdg["osu-rs-pure"], core.Path("/x/osu-rs-pure/settings.json"))
+        for value in (None, ""):
+            env = {"HOME": "/h"}
+            if value is not None:
+                env["XDG_DATA_HOME"] = value
+            fallback = core.app_data_settings_paths(env, platform="linux")
+            self.assertEqual(fallback["osu-rs"], core.Path("/h/.local/share/osu-rs/settings.json"))
+
+    def test_strip_private_env_removes_inherited_overrides(self):
+        env = {"PATH": "/bin", "OSU_RS_SONGS": "/real/songs", "OSU_RS_SETTINGS": "/real/s.json",
+               "OSU_RS_NO_LAZER": "1", "OSU_RENDER_BACKENDS": "vulkan", "OSU_RENDER_ADAPTER": "x",
+               "WGPU_BACKEND": "dx12"}
+        self.assertEqual(core.strip_private_env(env, ("OSU_RS_", "OSU_RENDER_")), {"PATH": "/bin", "WGPU_BACKEND": "dx12"})
+        self.assertEqual(core.strip_private_env(env), {"PATH": "/bin"})
+        for name in ("osu-pure", "osu-pure.exe", "OSU-PURE.EXE", "/x/osu-pure.app"):
+            self.assertTrue(core.is_pure_binary(name), name)
+        for name in ("osu-pure-helper.exe", "osu-rs.exe", "osu-app", "not-it"):
+            self.assertFalse(core.is_pure_binary(name), name)
+
+    def test_readonly_lazer_is_preserved_under_isolated_roots_on_each_platform(self):
+        def tree(root):
+            return sorted(os.path.relpath(os.path.join(base, name), root)
+                          for base, dirs, files in os.walk(root) for name in dirs + files)
+
+        cases = ("windows", "linux", "macos")
+        for platform in cases:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as d:
+                real = os.path.join(d, "real-user")
+                if platform == "windows":
+                    base = {"APPDATA": os.path.join(real, "appdata"),
+                            "LOCALAPPDATA": os.path.join(real, "local")}
+                    targets = {
+                        "data": os.path.join(base["APPDATA"], "osu"),
+                        "install": os.path.join(base["LOCALAPPDATA"], "osulazer"),
+                        "assets": os.path.join(base["LOCALAPPDATA"], "osu-rs", "lazer-resources", "lazer"),
+                    }
+                elif platform == "macos":
+                    base = {"HOME": real}
+                    targets = {
+                        "data": os.path.join(real, "Library", "Application Support", "osu"),
+                        "app": os.path.join(real, "Applications", "osu!.app"),
+                        "install": os.path.join(real, ".local", "share", "osulazer"),
+                        "assets": os.path.join(real, ".local", "share", "osu-rs", "lazer-resources", "lazer"),
+                    }
+                else:
+                    base = {"HOME": real}
+                    targets = {
+                        "data": os.path.join(real, ".local", "share", "osu"),
+                        "install": os.path.join(real, ".local", "share", "osulazer"),
+                        "assets": os.path.join(real, ".local", "share", "osu-rs", "lazer-resources", "lazer"),
+                    }
+                for path in targets.values():
+                    os.makedirs(path)
+                    with open(os.path.join(path, "marker.txt"), "w", encoding="utf-8") as f:
+                        f.write("read only")
+                before = tree(real)
+                env = dict(base)
+                root = os.path.join(d, "run-env")
+                core.isolate_app_data(env, root, platform=platform)
+                added = core.preserve_lazer_readonly(env, base, platform=platform)
+                self.assertIn("lazer_data", added)
+                self.assertIn("lazer_install", added)
+                self.assertIn("lazer_assets", added)
+                data = added["lazer_data"]
+                self.assertTrue(os.path.samefile(data, targets["data"]))
+                self.assertTrue(os.path.samefile(os.path.join(env["OSU_RS_ASSETS"]), targets["assets"]))
+                self.assertEqual(os.path.commonpath([data, root]), root)
+                if platform == "macos":
+                    self.assertTrue(os.path.samefile(added["lazer_app"], targets["app"]))
+                config = {"schema": 2, "skin": "argon"}
+                written = core.write_benchmark_settings(os.path.join(root, "run", "settings.json"), config, env, platform=platform)
+                self.assertTrue(all(os.path.commonpath([os.path.abspath(p), root]) == root for p in written))
+                self.assertEqual(tree(real), before, "the real lazer folders must stay untouched")
+                hidden_env = dict(base)
+                core.isolate_app_data(hidden_env, os.path.join(d, "hidden"), platform=platform)
+                hidden_env["OSU_RS_NO_LAZER"] = "1"
+                self.assertEqual(core.preserve_lazer_readonly(hidden_env, base, platform=platform), {})
+
+
 class Order(unittest.TestCase):
     def test_rotates_each_round(self):
         o = core.round_orders(["osu-rs", "lazer", "stable"], 4)
@@ -322,6 +463,7 @@ class Chart(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "run_bench is Windows-only")
     def test_parser_and_validation(self):
         import run_bench
         ap = run_bench.build_parser()

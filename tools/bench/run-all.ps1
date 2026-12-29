@@ -141,7 +141,7 @@ foreach ($need in @(@($PresentMon, 'PresentMon (.tools\presentmon\PresentMon.exe
         @($Lazer, 'portable lazer'), @($Stable, 'osu! stable'))) {
     if (-not (Test-Path -LiteralPath $need[0] -PathType Leaf)) { Stop-Run "missing: $($need[1]) at $($need[0])" }
 }
-$running = @(Get-Process -Name 'osu!', 'osu-rs', 'osu-app' -ErrorAction SilentlyContinue)
+$running = @(Get-Process -Name 'osu!', 'osu-rs', 'osu-app', 'osu-pure' -ErrorAction SilentlyContinue)
 if ($running.Count -gt 0) {
     Stop-Run ('osu is running (' + (($running | ForEach-Object { "$($_.ProcessName) pid $($_.Id)" }) -join ', ') + '). Close it; this script ends only what it started.')
 }

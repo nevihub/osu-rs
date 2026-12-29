@@ -28,7 +28,7 @@ The table also includes CPU present return gaps, acquire waits, submit and prese
 
 **The in-app p99 cannot be compared to a Windows PresentMon p99.** It includes frame pacing and says nothing about scan-out or dropped frames. For comparisons to lazer, collect present timings with the same external Vulkan tool in both clients and use the same presentation path. Keep those timings separate from the game's own measurements.
 
-To repeat the [macOS workload](../macos/README.md) without a local library, use the same pinned archive and a directory of extracted assets. Each run gets its own home directory and songs folder. The default assets path is `.assets/lazer`. Use `--assets` for another location. The runner verifies the Hard difficulty by MD5 for this archive at pick 1.
+Each run gets its own home directory and songs folder, with both editions' settings files seeded there (Pure's at `$XDG_DATA_HOME/osu-rs-pure`) and the player's real lazer data, install and extracted resources linked read-only into that tree so local-library runs and assets work without touching the real profile. To repeat the [macOS workload](../macos/README.md) without a local library, use the same pinned archive and a directory of extracted assets. The default assets path is `.assets/lazer`. Use `--assets` for another location. The runner verifies the Hard difficulty by MD5 for this archive at pick 1.
 
 ```sh
 python3 -BI tools/bench/linux/run_linux_bench.py --session wayland --backend vulkan \

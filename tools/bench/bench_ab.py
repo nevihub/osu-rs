@@ -520,10 +520,16 @@ def run_osurs(exe, workload, args, run_dir, label, cpu_limit, refresh):
     if not os.path.isfile(exe):
         raise rb.Skip(f"exe not found: {exe}")
     settings = os.path.join(run_dir, "osu-rs-settings.json")
-    with open(settings, "w") as f:
-        json.dump({"schema": 2, "display_mode": "borderless", "frame_limit": args.frame_limit, "volume_master": 0.2,
-                   "volume_music": 0.28, "volume_effects": 1.0}, f)
+    config = {"schema": 2, "display_mode": "borderless", "frame_limit": args.frame_limit, "volume_master": 0.2,
+              "volume_music": 0.28, "volume_effects": 1.0}
+    base_env = os.environ.copy()
     env = os.environ.copy()
+    # Pure ignores OSU_RS_SETTINGS and reads its profile under APPDATA/HOME/XDG: redirect every app-data root
+    # into this run and seed both editions' actual settings files too, never the player's real profile.
+    rb.core.strip_private_env(env, ("OSU_RS_", "OSU_RENDER_"))
+    rb.core.isolate_app_data(env, os.path.join(run_dir, "osu-rs-env"), platform="windows")
+    rb.core.preserve_lazer_readonly(env, base_env, platform="windows")
+    rb.core.write_benchmark_settings(settings, config, env, platform="windows")
     env["OSU_RS_SETTINGS"] = settings
     env["OSU_RS_DIAG_DIR"] = os.path.join(run_dir, "diag")
     cmd, extra_env, marker = workload_cmd(workload, args, exe)
@@ -703,6 +709,8 @@ def run_session(args):
         raise SystemExit(f"--workload: one of {', '.join(WORKLOADS)}")
     ab = bool(args.ab)
     exes = {"A": args.ab[0], "B": args.ab[1]} if ab else {"A": args.exe or args.osu_rs}
+    if any(rb.core.is_pure_binary(exe) for exe in exes.values()):
+        raise SystemExit("--workload and --ab require Practice builds. Use --scenario for osu-pure.")
     out = rb.resolve_out(args.out, lambda: os.path.join(tempfile.gettempdir(), "osu-rs-bench"))
     stamp = time.strftime("%Y%m%d-%H%M%S")
     sess_dir = os.path.join(out, f"{stamp}-{args.workload}")
