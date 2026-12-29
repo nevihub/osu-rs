@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::skin::Judgement;
 use crate::sounds::TimedSound;
 use osu_core::{HitObjectKind, NestedKind, PlayableBeatmap};
-use osu_lazer::playfield::TrackingRestore;
+use osu_lazer::playfield::{SpinnerStep, TrackingRestore};
 
 /// Everything the judge needs from the player for one frame. Collected by the window loop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -405,10 +405,13 @@ pub trait Judging {
     /// emitting the rebuilt history's transient effects or sounds.
     fn take_field_restore(&mut self, _out: &mut Vec<osu_judge::Judgement>) {}
 
-    /// Appends the prior tracking transitions of sliders still live at the target of a rebuilt replay
-    /// ([`Judging::rebuild_replay`]): a newly built playfield restores their follow-circle animations at
-    /// the original transition times without emitting the rebuilt history's HUD or sound effects.
+    /// Appends slider tracking transitions from catch-up passes or a rebuilt replay.
+    /// Use the original transition times for follow-circle animations without
+    /// re-emitting past HUD or sound effects.
     fn take_field_restore_tracking(&mut self, _out: &mut Vec<TrackingRestore>) {}
+
+    /// Drains spinner motion from the catch-up passes before a draw.
+    fn take_field_spinner_steps(&mut self, _out: &mut Vec<SpinnerStep>) {}
 
     /// Non-consuming view for the optional input trace. Does not depend on HUD/skin feeds.
     fn played_judgements(&self) -> &[osu_judge::Judgement] {

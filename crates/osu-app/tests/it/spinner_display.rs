@@ -151,3 +151,45 @@ fn spinner_rotation_and_spm_match_lazer() {
         assert_eq!(look.spm.trunc(), spm_text, "at {at}: spins per minute {}", look.spm);
     }
 }
+
+/// A frame stall still updates the body and the rate sampler at each pass of FrameStabilityContainer.
+/// Compare the whole look, including the one-pass delay and the frozen rate after the end.
+#[test]
+fn a_stalled_spinner_frame_matches_drawing_each_judge_pass() {
+    use osu_app::input::InputFrame;
+    use osu_core::Vec2;
+    use osu_judge::Judge;
+
+    let bytes = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,8,0,3000\n";
+    for mods in ["SO", "NM"] {
+        let map = Arc::new(load_playable(bytes, &Mods::from_codes(mods).unwrap()).unwrap());
+        let mut stalled = PlayMode::new(Arc::clone(&map));
+        let mut stepped = PlayMode::new(Arc::clone(&map));
+        let mut clock = Judge::new(map);
+        let mut results = Vec::new();
+        for time in [500.0, 997.0, 1050.0, 1180.0, 1180.0, 1190.0, 1410.0, 2110.0, 2988.0, 3090.0] {
+            let (s, c) = (time as f32 * 0.01).sin_cos();
+            let cursor = Vec2::new(256.0 + c * 80.0, 192.0 + s * 80.0);
+            let input = InputFrame { cursor: [cursor.x, cursor.y], z: true, ..InputFrame::default() };
+            clock.update_stepped_with(time, cursor, true, false, &mut results, |_, at, _| stepped.frame(at, &input));
+            stalled.frame(time, &input);
+            assert_eq!(stalled.spinner(0).unwrap(), stepped.spinner(0).unwrap(), "{mods} at {time}");
+        }
+    }
+}
+
+/// DrawableSpinner.CheckForResult waits for the start even when no turns are required.
+#[test]
+fn a_short_spinner_cannot_light_up_as_complete_during_preempt() {
+    let bytes = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nOverallDifficulty:5\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,8,0,1100\n";
+    let map = Arc::new(load_playable(bytes, &Mods::none()).unwrap());
+    let HitObjectKind::Spinner(s) = &map.objects[0].kind else { panic!("spinner") };
+    assert_eq!(s.spins_required, 0);
+    let mut play = PlayMode::new(map);
+    for t in [500.0, 900.0, 999.0, 1000.0] {
+        play.frame(t, &Default::default());
+        assert_eq!(play.spinner(0).unwrap().completed_at, None, "body at {t}");
+    }
+    play.frame(1016.0, &Default::default());
+    assert_eq!(play.spinner(0).unwrap().completed_at, Some(1016.0));
+}

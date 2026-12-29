@@ -465,14 +465,25 @@ impl DrawableSpinner {
         self.ticks[k].start_time
     }
 
+    /// The next update reads the previous progress and tracker rotation. Restoring
+    /// the bonus counter directly avoids replaying the old bonus flashes and sounds.
+    pub(super) fn restore_motion(&mut self, tree: &mut Tree, view: &SpinnerView, state: &super::SpinnerRestore) {
+        tree.set_rotation(self.tracker, state.disc);
+        self.prev_view = *view;
+        self.time_started = state.time_started;
+        self.time_completed = state.time_completed;
+        self.completed_spins = view.completed_spins;
+        self.spm.clone_from(&state.spm);
+        self.piece.set_spins_per_minute(tree, self.spm.result());
+    }
+
     // lazer: Playfield.GamefieldToScreenSpace and SpinnerRotationTracker.OnMouseMove / Update.
     // The screen round trip changes the last bits of the angle. They accumulate enough to
     // move the rotating DefaultSpinner icon across a pixel edge. Never feed them into scoring.
-    pub(super) fn project_rotation(&mut self, tree: &Tree, field: NodeId, judge: &osu_judge::Judge, index: usize, view: &mut SpinnerView) {
+    pub(super) fn project_rotation(&mut self, tree: &Tree, field: NodeId, judge: &osu_judge::Judge, index: usize, cursor: osu_core::Vec2, view: &mut SpinnerView) {
         if !matches!(self.piece, SpinnerPiece::Default(_)) || judge.map().mods.assist.spun_out {
             return;
         }
-        let cursor = judge.cursor();
         let screen = tree.to_screen_space(field, v2(cursor.x, cursor.y));
         let local = tree.to_local_space(self.aspect, screen) - tree.draw_size(self.tracker) * 0.5;
         let offset = cursor - judge.map().objects[index].position;

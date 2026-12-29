@@ -82,3 +82,23 @@ fn speed_reaches_the_judge_and_the_unstable_rate() {
     let p = practice::fresh_play(Arc::clone(&map), None, 0.0, 0.8, (false, Default::default()), None, None);
     assert_eq!(p.judge().rate(), 0.8);
 }
+
+/// The follow circle must see both entering and leaving the ball between host frames.
+/// Hold a fixed cursor across each gap so the only change is the ball's position.
+#[test]
+fn a_stalled_slider_keeps_the_same_follow_events_as_its_individual_passes() {
+    use osu_core::Vec2;
+    use osu_judge::Judge;
+    let bytes = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:4\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,192,1000,2,0,L|380:192,2,280\n";
+    let map = Arc::new(load_playable(bytes, &Mods::none()).unwrap());
+    let mut stalled = PlayMode::new(Arc::clone(&map));
+    let mut stepped = PlayMode::new(Arc::clone(&map));
+    let mut clock = Judge::new(map);
+    let mut results = Vec::new();
+    for (time, x) in [(900.0, 100.0), (1000.0, 100.0), (1450.0, 100.0), (2450.0, 320.0), (3020.0, 100.0)] {
+        let input = InputFrame { cursor: [x, 192.0], z: time >= 1000.0, ..InputFrame::default() };
+        clock.update_stepped_with(time, Vec2::new(x, 192.0), input.z, false, &mut results, |_, at, _| stepped.frame(at, &input));
+        stalled.frame(time, &input);
+        assert_eq!(stalled.follow_events(0).unwrap(), stepped.follow_events(0).unwrap(), "at {time}");
+    }
+}

@@ -53,6 +53,37 @@ pub struct TrackingRestore {
     pub time: f64,
 }
 
+/// A spinner update between two drawn frames. The body sees the tracker's
+/// previous rotation, so a single update with a larger elapsed time will not do.
+#[derive(Clone, Debug)]
+pub struct SpinnerStep {
+    /// The spinner's index in the beatmap.
+    pub index: usize,
+    /// Time and elapsed time of the judge pass, in map milliseconds.
+    pub time: f64,
+    /// The length of this pass.
+    pub elapsed: f64,
+    /// Position for the Default skin's round trip through screen coordinates.
+    pub cursor: osu_core::Vec2,
+    /// Rotation and progress just after this pass.
+    pub view: osu_judge::SpinnerView,
+    /// On a replay seek, restore the state just after this pass instead of advancing.
+    pub restore: Option<Box<SpinnerRestore>>,
+}
+
+/// Persisted motion of a live spinner, without transient tick or bonus effects.
+#[derive(Clone, Debug)]
+pub struct SpinnerRestore {
+    /// Damped tracker rotation in degrees.
+    pub disc: f32,
+    /// Rate samples immediately before the seek target.
+    pub spm: crate::spm::SpmCalculator,
+    /// The first pass the spinner turned.
+    pub time_started: Option<f64>,
+    /// The first pass at full progress.
+    pub time_completed: Option<f64>,
+}
+
 /// The pictures the playfield needs beyond the hit circle's: FontAwesome glyphs (`SpriteIcon`s) and lazer's resource textures.
 pub struct PlayfieldAssets {
     /// `FontAwesome.Solid.AngleRight` (the slider ball's icon)
@@ -770,6 +801,15 @@ impl Playfield {
     /// [`Playfield::begin_frame`] that also restores prior slider tracking transitions on the freshly
     /// created drawables before the pass's tracking update (a rebuilt replay field).
     pub fn begin_frame_with_restore(&mut self, tree: &mut Tree, judge: &Judge, judgements: &[Judgement], tracking_restore: &[TrackingRestore]) {
+        self.begin_frame_with_steps(tree, judge, judgements, tracking_restore, &[]);
+    }
+
+    /// Include spinner rotations and slider tracking changes from intermediate
+    /// passes. Results still go through the normal judgement path exactly once.
+    pub fn begin_frame_with_steps(
+        &mut self, tree: &mut Tree, judge: &Judge, judgements: &[Judgement],
+        tracking_restore: &[TrackingRestore], spinner_steps: &[SpinnerStep],
+    ) {
         // lazer: FailAnimationContainer.Update runs before the playfield's: it drops the objects that came alive in the pass before
         self.apply_fail(tree, false);
         let time = self.time;
@@ -810,6 +850,9 @@ impl Playfield {
             if let HitObjectKind::Slider(sl) = &self.map.objects[j.index].kind
                 && sl.nested[k].kind == CoreNested::Head
                 && j.result.is_hit()
+                // A batch can also contain a later release. When the head pass
+                // was replayed above, preserve its tracking until the next pass.
+                && !tracking_restore.iter().any(|r| r.index == j.index)
                 && let Some(t) = judge.slider_tracking(j.index)
             {
                 self.seen_tracking[j.index] = t;
@@ -840,8 +883,24 @@ impl Playfield {
                 Slot::Slider(s) => s.load_complete_nested(tree),
                 Slot::Spinner(s) => {
                     if let Some(mut view) = judge.spinner_view(i) {
-                        s.project_rotation(tree, self.stage.hit_object_container, judge, i, &mut view);
-                        s.update(tree, time, elapsed, &view);
+                        // lazer: FrameStabilityContainer.cs FrameStabilityContainer.UpdateSubTree
+                        // Each pass advances the damped disc and SPM sampler. Only
+                        // the final pass receives the accumulated judgements.
+                        let field = self.stage.hit_object_container;
+                        let mut dt = elapsed;
+                        for step in spinner_steps.iter().filter(|step| step.index == i && step.time <= time) {
+                            dt = time - step.time;
+                            if let Some(state) = &step.restore {
+                                s.restore_motion(tree, &step.view, state);
+                                continue;
+                            }
+                            let mut projected = step.view;
+                            s.project_rotation(tree, field, judge, i, step.cursor, &mut projected);
+                            s.update(tree, step.time, step.elapsed, &projected);
+                            s.update_after_children(tree, i, step.time, &step.view, &[]);
+                        }
+                        s.project_rotation(tree, field, judge, i, judge.cursor(), &mut view);
+                        s.update(tree, time, dt, &view);
                     }
                 }
                 _ => {}

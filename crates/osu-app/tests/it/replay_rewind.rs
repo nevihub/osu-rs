@@ -105,8 +105,8 @@ fn field_at(field: &mut LazerField, play: &mut PlayMode, map: &Arc<PlayableBeatm
     });
 }
 
-/// `(scale.x, scale.y, alpha)` of the one live Argon follow circle.
-fn follow_circle_state(field: &LazerField) -> (f32, f32, f32) {
+/// `(scale.x, scale.y, alpha)` of each live Argon follow circle.
+fn follow_circle_states(field: &LazerField) -> Vec<(f32, f32, f32)> {
     let tree = field.tree();
     let mut found = Vec::new();
     for i in 0..tree.slot_count() as u32 {
@@ -115,6 +115,11 @@ fn follow_circle_state(field: &LazerField) -> (f32, f32, f32) {
             found.push((node.scale.x, node.scale.y, node.alpha));
         }
     }
+    found
+}
+
+fn follow_circle_state(field: &LazerField) -> (f32, f32, f32) {
+    let found = follow_circle_states(field);
     assert_eq!(found.len(), 1, "one Argon follow circle on the field");
     found[0]
 }
@@ -633,5 +638,200 @@ fn rewind_at_a_shared_frame_time_applies_the_same_time_frames_once_after_repeate
         }
         assert!(passes.iter().all(|&time| time > TARGET), "round {round}: no pass at or before the seek target is delivered again: {passes:?}");
         assert_eq!(state(&play, &map), want, "round {round}: rewinding through the shared time ends in straight playback's state");
+    }
+}
+
+/// Compare a draw after each judge pass with a single draw after the clock catches up.
+fn compare_field_steps(
+    map: Arc<PlayableBeatmap>, times: &[f64], input_at: impl Fn(f64) -> InputFrame,
+    check: impl Fn(&LazerField, &LazerField, f64),
+) {
+    use osu_core::Vec2;
+    use osu_judge::Judge;
+
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are missing");
+        return;
+    };
+    let mut clock = Judge::new(Arc::clone(&map));
+    let mut results = Vec::new();
+    let mut stepped = PlayMode::new(Arc::clone(&map));
+    let mut stalled = PlayMode::new(Arc::clone(&map));
+    let mut batched = PlayMode::new(Arc::clone(&map));
+    let mut every = LazerField::load(&assets).expect("lazer's playfield assets");
+    let mut once = LazerField::load(&assets).expect("lazer's playfield assets");
+    let mut batch = LazerField::load(&assets).expect("lazer's playfield assets");
+    every.begin_play();
+    once.begin_play();
+    batch.begin_play();
+    batched.set_field_feed(true);
+    stepped.set_field_feed(true);
+    stalled.set_field_feed(true);
+    for (pass, &t) in times.iter().enumerate() {
+        let input = input_at(t);
+        let cursor = Vec2::new(input.cursor[0], input.cursor[1]);
+        clock.update_stepped_with(t, cursor, input.z, false, &mut results, |_, at, _| {
+            stepped.frame(at, &input);
+            field_at(&mut every, &mut stepped, &map, at);
+            // App::frame_loop feeds all the replay passes before the next draw.
+            batched.replay_frame(at, &input, t);
+        });
+        stalled.frame(t, &input);
+        field_at(&mut once, &mut stalled, &map, t);
+        check(&every, &once, t);
+        // Multiple replay inputs can share the last timestamp before a draw.
+        if times.get(pass + 1) != Some(&t) {
+            field_at(&mut batch, &mut batched, &map, t);
+            check(&every, &batch, t);
+        }
+    }
+}
+
+/// A held, still cursor loses the slider during a long frame. The release
+/// animation should already be underway at the first draw after the gap.
+#[test]
+fn a_stalled_frame_keeps_the_follow_circles_release_time() {
+    let map = Arc::new(load_playable(HELD_SLIDER_MAP.as_bytes(), &Mods::none()).unwrap());
+    compare_field_steps(
+        map, &[900.0, 1000.0, 1010.0, 1020.0, 1390.0],
+        |t| InputFrame { cursor: [100.0, 100.0], z: t >= 1000.0, mouse_seen: true, ..InputFrame::default() },
+        |every, once, t| {
+            if t == 1390.0 {
+                let want = follow_circle_state(every);
+                assert!(want.2 > 0.0 && want.2 < 1.0, "in the release fade: {want:?}");
+                assert_eq!(follow_circle_state(once), want);
+            }
+        },
+    );
+}
+
+fn rotation(field: &LazerField, part: &str) -> f32 {
+    let tree = field.tree();
+    (0..tree.slot_count() as u32).find_map(|i| {
+        let node = tree.node(NodeId(i));
+        (node.type_name == Some(part) && node.parent.is_some()).then_some(node.rotation)
+    }).unwrap_or_else(|| panic!("missing {part}"))
+}
+
+#[test]
+fn a_stalled_frame_keeps_the_spinner_rotation_on_the_playfield() {
+    let bytes = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nOverallDifficulty:5\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,8,0,3000\n";
+    let times = [500.0, 997.0, 1050.0, 1180.0, 1180.0, 1420.0, 1750.0, 1758.0, 2200.0, 2800.0, 3005.0];
+    for mods in ["SO", "NM"] {
+        let map = Arc::new(load_playable(bytes, &Mods::from_codes(mods).unwrap()).unwrap());
+        compare_field_steps(
+            map, &times,
+            |t| {
+                let (s, c) = (t as f32 * 0.01).sin_cos();
+                InputFrame { cursor: [256.0 + c * 80.0, 192.0 + s * 80.0], z: true, mouse_seen: true, ..InputFrame::default() }
+            },
+            |every, once, t| {
+                for part in ["SpinnerRotationTracker", "ArgonSpinnerTicks"] {
+                    let want = rotation(every, part);
+                    if t == 2800.0 {
+                        assert_ne!(want, 0.0, "{mods} {part} should have turned");
+                    }
+                    assert_eq!(rotation(once, part), want, "{mods} {part} rotation at {t}");
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn replay_seek_inside_a_spinner_restores_both_the_tracker_and_the_disc() {
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are missing");
+        return;
+    };
+    let (map, frames) = fixture();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    play.set_field_feed(true);
+    let mut replay = Replay::from_frames(&map, &frames);
+    let mut field = LazerField::load(&assets).expect("lazer's playfield assets");
+    field.begin_play();
+    let read = |field: &LazerField| ["SpinnerRotationTracker", "ArgonSpinnerTicks"].map(|part| rotation(field, part));
+    let advance = |replay: &mut Replay, play: &mut PlayMode, field: &mut LazerField, t| {
+        replay.advance(t, |f| {
+            play.frame(f.time, &input_of(f));
+            field_at(field, play, &map, f.time);
+        });
+    };
+    advance(&mut replay, &mut play, &mut field, SPINNER_AT);
+    let expected = read(&field);
+    assert!(expected.iter().all(|v| v.abs() > 5.0));
+    advance(&mut replay, &mut play, &mut field, SPINNER_AT + 32.0);
+    let after = read(&field);
+    advance(&mut replay, &mut play, &mut field, SPINNER_AT + 300.0);
+    replay.seek_play(SPINNER_AT, &mut play);
+    field_at(&mut field, &mut play, &map, SPINNER_AT);
+    assert_eq!(read(&field), expected, "first draw after seeking");
+    advance(&mut replay, &mut play, &mut field, SPINNER_AT + 32.0);
+    assert_eq!(read(&field), after, "subsequent passes continue from the restored rotation");
+
+    // A jump may also be the very first draw, before the field subscribed to live passes.
+    let mut fresh = PlayMode::new(Arc::clone(&map));
+    field.begin_play();
+    replay.seek_play(SPINNER_AT, &mut fresh);
+    field_at(&mut field, &mut fresh, &map, SPINNER_AT);
+    assert_eq!(read(&field), expected, "seek before the first frame");
+}
+
+/// Both the head and a release arrive before a single draw. The head must
+/// take effect immediately and the release on the pass after the batch.
+#[test]
+fn the_last_slider_pass_in_a_batch_does_not_rewrite_the_head_hit() {
+    check_slider_batch(false);
+}
+
+/// The first draw after a seek can also restore an earlier slider in the
+/// same batch as the live head and release.
+#[test]
+fn a_batch_after_seek_preserves_the_new_slider_head() {
+    check_slider_batch(true);
+}
+
+fn check_slider_batch(after_seek: bool) {
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are missing");
+        return;
+    };
+    let data = HELD_SLIDER_MAP.replace("[HitObjects]\n", "[HitObjects]\n100,300,800,2,0,L|380:300,1,280\n");
+    let map = Arc::new(load_playable(data.as_bytes(), &Mods::none()).unwrap());
+    let mut traced = PlayMode::new(Arc::clone(&map));
+    let mut batched = PlayMode::new(Arc::clone(&map));
+    let mut every = LazerField::load(&assets).expect("lazer's playfield assets");
+    let mut batch = LazerField::load(&assets).expect("lazer's playfield assets");
+    every.begin_play();
+    batch.begin_play();
+    let prior = [790.0, 800.0, 810.0, 820.0, 870.0, 900.0, 980.0, 990.0].map(|time| osu_judge::ReplayFrame {
+        time, x: 100.0, y: 300.0, left: (800.0..980.0).contains(&time), right: false,
+    });
+    batched.set_field_feed(true);
+    for f in &prior {
+        traced.frame(f.time, &input_of(f));
+        field_at(&mut every, &mut traced, &map, f.time);
+        if !after_seek {
+            batched.frame(f.time, &input_of(f));
+            field_at(&mut batch, &mut batched, &map, f.time);
+        }
+    }
+    if after_seek {
+        batched.rebuild_replay(&prior);
+    }
+    for t in [1000.0, 1010.0, 1020.0, 1070.0, 1120.0] {
+        let input = InputFrame { cursor: [100.0, 100.0], z: t == 1000.0, mouse_seen: true, ..InputFrame::default() };
+        traced.frame(t, &input);
+        field_at(&mut every, &mut traced, &map, t);
+        batched.replay_frame(t, &input, t.max(1010.0));
+        if t == 1000.0 {
+            continue;
+        }
+        field_at(&mut batch, &mut batched, &map, t);
+        assert!(batched.judge().slider_nested_result(0, 0).is_some_and(|(r, _)| r.is_hit()));
+        assert!(batched.judge().slider_nested_result(1, 0).is_some_and(|(r, _)| r.is_hit()));
+        let want = follow_circle_states(&every);
+        assert_eq!(want.len(), 2);
+        assert_eq!(follow_circle_states(&batch), want, "at {t} ms");
     }
 }

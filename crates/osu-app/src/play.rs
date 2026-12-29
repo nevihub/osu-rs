@@ -10,11 +10,11 @@ use crate::input::{
     Follow, HitErrorMark, HitSample, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerBonus, SpinnerLook, Summary,
 };
 use crate::skin::Judgement as Mark;
-use osu_lazer::playfield::TrackingRestore;
+use osu_lazer::playfield::{SpinnerRestore, SpinnerStep, TrackingRestore};
 use osu_lazer::spm::SpmCalculator;
 use crate::sounds::{Director, SoundPlan, TimedSound};
 use osu_core::{HitObjectKind, NestedKind as CoreNested, PlayableBeatmap, Vec2};
-use osu_judge::{FailInfo, HitResult, Judge, Judgement, NestedKind};
+use osu_judge::{FailInfo, HitResult, Judge, Judgement, NestedKind, SpinnerView};
 use osu_practice::section_acc::SectionAcc;
 use std::sync::Arc;
 
@@ -24,6 +24,8 @@ const SPINNER_DAMP: f64 = 0.985;
 /// A spinner's display state between frames.
 #[derive(Clone, Default)]
 struct SpinnerState {
+    /// Smoothed 0..1 "is being spun" of this spinner.
+    tracking: f32,
     spm: SpmCalculator,
     /// The `completedFullSpins` last seen.
     completed_spins: i32,
@@ -37,6 +39,9 @@ struct SpinnerState {
     /// (`LegacySpinner.Update`) runs before `RotationTracker.Update` in a pass, so it reads the values of the pass before.
     shown_disc: f32,
     shown_progress: f32,
+    /// DrawableSpinner timestamps seen on the pass itself, before the legacy body sees them.
+    started: Option<f64>,
+    reached: Option<f64>,
     /// The pass at which the body first saw the spinner complete (`Result.TimeCompleted` was set a pass before).
     completed_at: Option<f64>,
     /// The latest hit spinner tick and the alpha of the `spin` picture then (see [`SpinnerLook::spin_fade`]).
@@ -47,8 +52,7 @@ struct SpinnerState {
 
 impl SpinnerState {
     fn reset(&mut self) {
-        // Every touched object has this state. Rebuilding the calculator would reserve
-        // 8192 rotation samples even for a circle or slider that never used it.
+        self.tracking = 0.0;
         self.spm.reset();
         self.completed_spins = 0;
         self.bonus = None;
@@ -56,9 +60,134 @@ impl SpinnerState {
         self.progress = 0.0;
         self.shown_disc = 0.0;
         self.shown_progress = 0.0;
+        self.started = None;
+        self.reached = None;
         self.completed_at = None;
         self.spin_fade = None;
         self.flash = None;
+    }
+
+    fn advance(&mut self, time: f64, elapsed: f64, start_time: f64, end_time: f64, v: SpinnerView) {
+        // lazer: LegacySpinner.Update and ArgonSpinnerTicks.Update read the rotation
+        // and progress before this pass advances the tracker.
+        self.shown_disc = self.disc;
+        self.shown_progress = self.progress;
+        if self.completed_at.is_none() && self.reached.is_some() {
+            self.completed_at = Some(time);
+        }
+        // lazer: SpinnerRotationTracker.cs SpinnerRotationTracker.Update
+        let amount = 1.0 - 0.99f64.powf(elapsed);
+        self.disc = (f64::from(self.disc) + (f64::from(v.rotation) - f64::from(self.disc)) * amount) as f32;
+        self.progress = v.progress;
+        // lazer: DrawableSpinner.cs DrawableSpinner.UpdateAfterChildren and CheckForResult
+        if v.spinning {
+            self.started.get_or_insert(time);
+        }
+        // A short spinner can have full progress even during preempt.
+        if time >= start_time && v.progress >= 1.0 {
+            self.reached.get_or_insert(time);
+        }
+
+        // lazer: DrawableSpinner.cs DrawableSpinner.UpdateAfterChildren samples from
+        // LifetimeStart, then freezes the rate while the completed spinner fades.
+        if time <= end_time {
+            self.spm.set_rotation(time, v.total_rotation);
+        }
+        if v.completed_spins != self.completed_spins {
+            self.completed_spins = v.completed_spins;
+            if v.bonus_score > 0 {
+                self.bonus = Some(SpinnerBonus { time_ms: time, score: v.bonus_score, max: v.bonus_score == v.max_bonus_score });
+            }
+        }
+    }
+}
+
+/// Follow circles are driven by the passes of the gameplay clock. A single
+/// host frame can contain a release, a new press and several slider ticks.
+struct FollowCircles {
+    events: Vec<Vec<FollowEvent>>,
+    /// DrawableSlider.Tracking, as seen by the follow circle.
+    tracked: Vec<bool>,
+    /// SliderInputManager.Tracking after the previous pass.
+    seen_tracking: Vec<bool>,
+    sliders: crate::object_window::ObjectWindow,
+    /// The first slider whose follow circle can still change. Judged sliders
+    /// still receive nested results but the tracking binding ignores them.
+    first: usize,
+    longest_slider: f64,
+    longest_preempt: f64,
+}
+
+impl FollowCircles {
+    // lazer: FollowCircle.cs FollowCircle.updateStateTransforms
+    fn note(&mut self, map: &PlayableBeatmap, j: &Judgement) {
+        let Some(NestedKind::Tick | NestedKind::Repeat | NestedKind::Tail) = j.nested else { return };
+        let obj = &map.objects[j.index];
+        let HitObjectKind::Slider(s) = &obj.kind else { return };
+        let Some(n) = j.nested_index.and_then(|k| s.nested.get(k)) else { return };
+        let at = n.start_time + j.time_offset;
+        let events = &mut self.events[j.index];
+        if !j.result.is_hit() {
+            events.push(FollowEvent::Break(at));
+        } else if matches!(n.kind, CoreNested::Tick | CoreNested::Repeat) {
+            events.push(FollowEvent::Tick(at));
+        }
+        if n.kind == CoreNested::Tail {
+            // The follow circle ends with the slider, not with the early tail result.
+            events.push(if j.result.is_hit() { FollowEvent::End(obj.end_time) } else { FollowEvent::EndMissed(obj.end_time) });
+        }
+    }
+
+    fn advance(
+        &mut self, map: &PlayableBeatmap, judge: &Judge, time: f64, raised: &[Judgement],
+        mut touch: impl FnMut(usize), mut field: Option<&mut Vec<TrackingRestore>>,
+    ) {
+        for j in raised {
+            self.note(map, j);
+        }
+        let sliders = self.sliders.range(map, time - self.longest_slider - 100.0, time + self.longest_preempt);
+        for n in self.first.max(sliders.start)..sliders.end {
+            let i = self.sliders.ids()[n] as usize;
+            let obj = &map.objects[i];
+            if obj.start_time - obj.time_preempt > time {
+                continue;
+            }
+            let manager = judge.slider_tracking(i).unwrap_or(false);
+            if manager == self.seen_tracking[i] && manager == self.tracked[i] {
+                continue;
+            }
+            touch(i);
+            // lazer: DrawableSlider.cs DrawableSlider.Update runs before the child manager,
+            // except that PostProcessHeadJudgement already applied a head hit during input.
+            let previous = std::mem::replace(&mut self.seen_tracking[i], manager);
+            let head_hit = raised.iter().any(|j| j.index == i && j.nested == Some(NestedKind::Head) && j.result.is_hit());
+            let now = if head_hit { manager } else { previous };
+            if now == self.tracked[i] {
+                continue;
+            }
+            // lazer: FollowCircle.cs FollowCircle.load ignores changes once judged.
+            // The copy happens before the slider gets its result in the same pass.
+            if judge.object_result(i).is_some() && !raised.iter().any(|j| j.index == i && j.nested.is_none()) {
+                continue;
+            }
+            self.tracked[i] = now;
+            let at = time.max(obj.start_time);
+            self.events[i].push(if now { FollowEvent::Press(at) } else { FollowEvent::Release(at) });
+            if let Some(changes) = &mut field {
+                changes.push(TrackingRestore { index: i, tracking: now, time });
+            }
+        }
+        if !raised.is_empty() {
+            // Overlapping sliders can finish out of order. Only retire a contiguous
+            // prefix, after delivering the pass that judged each slider.
+            while self.first < sliders.end {
+                let i = self.sliders.ids()[self.first] as usize;
+                if judge.object_result(i).is_none() && !judge.is_skipped(i) {
+                    break;
+                }
+                self.first += 1;
+            }
+        }
     }
 }
 
@@ -76,27 +205,16 @@ pub struct PlayMode {
     shakes: Vec<Option<f64>>,
     /// Results of the ticks, repeats and tail of each slider (empty for other objects).
     parts: Vec<Vec<Option<NestedMark>>>,
-    /// What changed the follow circle of each slider, in order.
-    follow: Vec<Vec<FollowEvent>>,
-    /// Whether the slider's `Tracking` bindable (what the follow circle hears) is on.
-    tracked: Vec<bool>,
-    /// What the slider's `SliderInputManager` held after the last pass: `DrawableSlider.Update` copies it into `Tracking` one pass later.
-    seen_tracking: Vec<bool>,
-    /// Smoothed 0..1 "is being spun" of each spinner.
-    spin: Vec<f32>,
-    /// What the spinner's displays need from its updates (lazer: `SpinnerSpmCalculator`, `completedFullSpins`).
+    follow: FollowCircles,
+    /// Only spinners need rotation history. Parallel to `spinners`, not the entire beatmap.
     spinner_state: Vec<SpinnerState>,
     /// Objects whose per-object state above may be non-default since the last `clear`, each at most once
     /// (kept in sync with `touch_flags`): `clear` resets only these, so a short practice loop does not pay
     /// for the whole map. Every writer of the per-object state marks its object first (see `mark_touched`).
     touched: Vec<u32>,
     touch_flags: Vec<bool>,
-    /// Slider and spinner indices, ascending by start time.
-    sliders: crate::object_window::ObjectWindow,
+    /// Spinner indices, ascending by start time.
     spinners: Vec<u32>,
-    longest_slider: f64,
-    /// The longest `time_preempt` of a slider: a slider's drawable is alive (and tracked) from `start - time_preempt`.
-    longest_preempt: f64,
     longest_spinner: f64,
     marks: Vec<HitErrorMark>,
     /// Decides the sounds (`None`: no sounds are made).
@@ -138,9 +256,11 @@ pub struct PlayMode {
     /// Nested judgements of objects still live at the target of a rebuilt replay: a fresh playfield applies
     /// these to restore those drawables' state without showing them as new judgements.
     field_restore: Vec<Judgement>,
-    /// Prior tracking transitions of sliders still live at the target of a rebuilt replay: the fresh
-    /// playfield restores the follow-circle animation at the original transition times.
+    /// Original transition times for a rebuilt replay or multiple passes between draws.
     field_restore_tracking: Vec<TrackingRestore>,
+    field_spinner_steps: Vec<SpinnerStep>,
+    /// First entry for the final judge pass. Replay passes can share a timestamp.
+    spinner_final_pass: usize,
     field_feed: bool,
     /// Every judgement of the play so far, in order: the results' `HitEvents` come from them (reset by `clear`).
     played: Vec<Judgement>,
@@ -278,23 +398,27 @@ impl PlayMode {
         Self {
             judge: new_judge(&map),
             blinds: osu_lazer::playfield::blinds::Blinds::for_map(&map),
-            sliders: crate::object_window::ObjectWindow::new(&map, sliders),
+            follow: FollowCircles {
+                events: follow,
+                tracked: vec![false; n],
+                seen_tracking: vec![false; n],
+                sliders: crate::object_window::ObjectWindow::new(&map, sliders),
+                first: 0,
+                longest_slider,
+                longest_preempt,
+            },
             map,
             raised: Vec::with_capacity(64),
             heads: vec![None; n],
             slider_results: vec![None; n],
             shakes: vec![None; n],
             parts,
-            follow,
-            tracked: vec![false; n],
-            seen_tracking: vec![false; n],
-            spin: vec![0.0; n],
-            spinner_state: vec![SpinnerState::default(); n],
+            spinner_state: if spinners.is_empty() { Vec::new() } else { vec![SpinnerState::default(); spinners.len()] },
             touched: Vec::with_capacity(n),
             touch_flags: vec![false; n],
+            field_spinner_steps: Vec::with_capacity(if spinners.is_empty() { 0 } else { 16 }),
+            spinner_final_pass: 0,
             spinners,
-            longest_slider,
-            longest_preempt,
             longest_spinner,
             marks: Vec::with_capacity(n),
             director: None,
@@ -361,14 +485,17 @@ impl PlayMode {
             self.slider_results[i] = None;
             self.shakes[i] = None;
             self.parts[i].iter_mut().for_each(|r| *r = None);
-            self.follow[i].clear();
-            self.tracked[i] = false;
-            self.seen_tracking[i] = false;
-            self.spin[i] = 0.0;
-            self.spinner_state[i].reset();
+            self.follow.events[i].clear();
+            self.follow.tracked[i] = false;
+            self.follow.seen_tracking[i] = false;
+            if !self.spinners.is_empty() && matches!(self.map.objects[i].kind, HitObjectKind::Spinner(_)) {
+                let slot = self.spinners.binary_search(&(i as u32)).expect("spinner index");
+                self.spinner_state[slot].reset();
+            }
             self.touch_flags[i] = false;
         }
         self.touched.clear();
+        self.follow.first = 0;
         self.marks.clear();
         self.sound_out.clear();
         self.muted_beat_time = None;
@@ -389,6 +516,7 @@ impl PlayMode {
         self.last_pp_end_time = None;
         self.field_pending.clear();
         self.field_restore.clear();
+        self.field_spinner_steps.clear();
         self.field_restore_tracking.clear();
         self.played.clear();
         // a restart starts a new attempt: its replay holds only that attempt's frames
@@ -422,7 +550,44 @@ impl PlayMode {
         // buttons passed are those at `time`; the judge holds them for every catch-up pass. Input events arrive through
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
         let mut catching_up = false;
+        let mut previous = self.last_time;
         self.judge.update_stepped_with(time, cursor, left, right, &mut self.raised, |judge, proposed, raised| {
+            // lazer: FrameStabilityContainer.cs FrameStabilityContainer.UpdateSubTree
+            // The host can feed several separate replay or live updates before
+            // one draw. Only the field consuming a batch knows its last pass.
+            self.follow.advance(
+                &self.map, judge, proposed, raised,
+                |i| mark_touched(&mut self.touched, &mut self.touch_flags, i),
+                self.field_feed.then_some(&mut self.field_restore_tracking),
+            );
+            // The disc, bonus and SPM sampler see every catch-up pass, including
+            // the last one before a stall carries the clock past the spinner's end.
+            if !self.spinners.is_empty() {
+                self.spinner_final_pass = self.field_spinner_steps.len();
+                let objs = &self.map.objects;
+                let hi = self.spinners.partition_point(|&i| objs[i as usize].start_time - objs[i as usize].time_preempt <= proposed);
+                let lo = self.spinners.partition_point(|&i| objs[i as usize].start_time < proposed - self.longest_spinner - 500.0);
+                if lo < hi {
+                    let dt = if previous.is_finite() { (proposed - previous).clamp(0.0, 200.0) } else { 0.0 };
+                    let k = (1.0 - SPINNER_DAMP.powf(dt)) as f32;
+                    for (&i, st) in self.spinners[lo..hi].iter().zip(&mut self.spinner_state[lo..hi]) {
+                        let i = i as usize;
+                        mark_touched(&mut self.touched, &mut self.touch_flags, i);
+                        let view = judge.spinner_view(i);
+                        let on = view.is_some_and(|v| v.spinning);
+                        st.tracking += (if on { 1.0 } else { 0.0 } - st.tracking) * k;
+                        if let Some(v) = view {
+                            st.advance(proposed, dt, objs[i].start_time, objs[i].end_time, v);
+                            if self.field_feed {
+                                self.field_spinner_steps.push(SpinnerStep {
+                                    index: i, time: proposed, elapsed: dt, cursor: judge.cursor(), view: v, restore: None,
+                                });
+                            }
+                        }
+                    }
+                }
+                previous = previous.max(proposed);
+            }
             if let Some(b) = &mut self.blinds { b.observe_health(proposed.max(self.last_time), judge.health()); }
             if record_relax {
                 record_input(&mut self.recorded, self.rec_rate, proposed, cursor, judge.pressed_buttons());
@@ -474,8 +639,11 @@ impl PlayMode {
             self.note_spinner_tick(j);
             // lazer: SliderInputManager.PostProcessHeadJudgement runs immediately. The parent
             // drawable and its loop will read this value at the next object update.
-            if pass == Pass::Input && j.nested == Some(NestedKind::Head) && j.result.is_hit() {
-                self.seen_tracking[j.index] = self.judge.slider_tracking(j.index).unwrap_or(false);
+            if pass == Pass::Input {
+                self.follow.note(&self.map, j);
+                if j.nested == Some(NestedKind::Head) && j.result.is_hit() {
+                    self.follow.seen_tracking[j.index] = self.judge.slider_tracking(j.index).unwrap_or(false);
+                }
             }
         }
         if let Some(d) = self.director.as_mut() {
@@ -496,10 +664,35 @@ impl PlayMode {
             self.completed = self.judge.all_judged();
         }
         if pass != Pass::Input {
-            self.after_update(time, &raised);
+            self.last_time = self.last_time.max(time);
         }
         raised.clear();
         self.raised = raised;
+    }
+
+    /// A rebuilt field has fresh trackers. Seed only the spinners that can still be
+    /// live, just before the final pass: the body draws the preceding pass's disc.
+    /// A seek can come before the first draw that enables the live feed.
+    fn restore_spinner_motion(&mut self, target: f64) {
+        let time = self.judge.now();
+        if !time.is_finite() {
+            return;
+        }
+        for (&index, st) in self.spinners.iter().zip(&self.spinner_state) {
+            let index = index as usize;
+            let o = &self.map.objects[index];
+            if o.start_time - o.time_preempt > time || o.end_time <= target || self.judge.is_skipped(index) {
+                continue;
+            }
+            if let Some(view) = self.judge.spinner_view(index) {
+                self.field_spinner_steps.push(SpinnerStep {
+                    index, time, elapsed: 0.0, cursor: self.judge.cursor(), view,
+                    restore: Some(Box::new(SpinnerRestore {
+                        disc: st.disc, spm: st.spm.clone(), time_started: st.started, time_completed: st.reached,
+                    })),
+                });
+            }
+        }
     }
 
     /// lazer: `LegacySpinner.UpdateStateTransforms` / `LegacyNewStyleSpinner.UpdateStateTransforms` act on the hit
@@ -512,7 +705,8 @@ impl PlayMode {
         mark_touched(&mut self.touched, &mut self.touch_flags, j.index);
         let now = j.time + j.time_offset;
         let o = &self.map.objects[j.index];
-        let st = &mut self.spinner_state[j.index];
+        let slot = self.spinners.binary_search(&(j.index as u32)).expect("spinner tick index");
+        let st = &mut self.spinner_state[slot];
         let from = match st.spin_fade {
             None => anim::spin_idle_alpha(now, o.start_time, o.end_time, o.time_fade_in),
             Some((at, v)) => anim::spin_tick_fade(now, at, f64::from(v)),
@@ -552,21 +746,6 @@ impl PlayMode {
                         }
                         let time_ms = n.start_time + j.time_offset;
                         self.parts[j.index][k] = Some(NestedMark { hit, time_ms });
-                        match (n.kind, hit) {
-                            (CoreNested::Tick, true) => {
-                                self.follow[j.index].push(FollowEvent::Tick(time_ms));
-                            }
-                            (CoreNested::Repeat, true) => {
-                                self.follow[j.index].push(FollowEvent::Tick(time_ms));
-                            }
-                            (_, false) => self.follow[j.index].push(FollowEvent::Break(time_ms)),
-                            _ => {}
-                        }
-                        if n.kind == CoreNested::Tail {
-                            // lazer: the follow circle ends with the slider, not with the early tail result.
-                            let end = o.end_time;
-                            self.follow[j.index].push(if hit { FollowEvent::End(end) } else { FollowEvent::EndMissed(end) });
-                        }
                     }
                 }
             }
@@ -643,88 +822,6 @@ impl PlayMode {
                 self.sec.timing(x);
             }
         }
-    }
-
-    /// Things that follow from the judge's state rather than from one judgement: follow circle presses and
-    /// releases, spinner smoothing.
-    fn after_update(&mut self, time: f64, raised: &[Judgement]) {
-        let objs = &self.map.objects;
-        // lazer: a slider's drawable is alive from `StartTime - TimePreempt`, and its `SliderInputManager` tracks from then on, so a
-        // key held with the cursor on the slider's start before the slider starts turns the follow circle on at the start.
-        let sliders = self.sliders.range(&self.map, time - self.longest_slider - 100.0, time + self.longest_preempt);
-        for &i in &self.sliders.ids()[sliders] {
-            let i = i as usize;
-            if objs[i].start_time - objs[i].time_preempt > time {
-                continue;
-            }
-            mark_touched(&mut self.touched, &mut self.touch_flags, i);
-            // lazer: SliderInputManager.PostProcessHeadJudgement: a head hit in this pass's input updates the tracking at once, so
-            // the slider's `Update` of this very pass already sees it.
-            let manager = self.judge.slider_tracking(i).unwrap_or(false);
-            if raised.iter().any(|j| j.index == i && j.nested == Some(NestedKind::Head) && j.result.is_hit()) {
-                self.seen_tracking[i] = manager;
-            }
-            // lazer: DrawableSlider.Update: `Tracking.Value = SliderInputManager.Tracking`, a parent's update before its child's, so
-            // it holds what the manager had after the previous pass.
-            let now = std::mem::replace(&mut self.seen_tracking[i], manager);
-            // lazer: FollowCircle ignores tracking changes once the slider is judged. The copy above runs at the start of the pass,
-            // before the slider gets its result in the same pass.
-            if self.judge.object_result(i).is_some() && !raised.iter().any(|j| j.index == i && j.nested.is_none()) {
-                continue;
-            }
-            if now != self.tracked[i] {
-                self.tracked[i] = now;
-                // lazer: FollowCircle: `BeginAbsoluteSequence(Math.Max(Time.Current, StartTime))`.
-                let at = time.max(objs[i].start_time);
-                self.follow[i].push(if now { FollowEvent::Press(at) } else { FollowEvent::Release(at) });
-            }
-        }
-
-        let dt = if self.last_time.is_finite() { (time - self.last_time).clamp(0.0, 200.0) } else { 0.0 };
-        // lazer: a spinner is updated from `LifetimeStart = StartTime - TimePreempt` (its rate sampler records the rest of the
-        // window the rate reading looks back over).
-        let hi = self.spinners.partition_point(|&i| objs[i as usize].start_time - objs[i as usize].time_preempt <= time);
-        let lo = self.spinners.partition_point(|&i| objs[i as usize].start_time < time - self.longest_spinner - 500.0);
-        let k = if lo < hi { (1.0 - SPINNER_DAMP.powf(dt)) as f32 } else { 0.0 };
-        for &i in &self.spinners[lo..hi.max(lo)] {
-            let i = i as usize;
-            mark_touched(&mut self.touched, &mut self.touch_flags, i);
-            let on = self.judge.spinner_view(i).is_some_and(|v| v.spinning);
-            self.spin[i] += (if on { 1.0 } else { 0.0 } - self.spin[i]) * k;
-            if let Some(v) = self.judge.spinner_view(i) {
-                let st = &mut self.spinner_state[i];
-                // lazer: the body's `Update` (disc angles, glow, scale) reads `RotationTracker.Rotation` and `Progress`
-                // before the tracker's own `Update` of this pass changes them.
-                st.shown_disc = st.disc;
-                st.shown_progress = st.progress;
-                if st.completed_at.is_none() && st.shown_progress >= 1.0 {
-                    st.completed_at = Some(time);
-                }
-                // lazer: SpinnerRotationTracker.Update: `Rotation = Interpolation.Damp(Rotation, currentRotation, 0.99, |Elapsed|)`,
-                // `currentRotation` being the sum of the rotation deltas the judge keeps (rate scaled).
-                let amount = 1.0 - 0.99f64.powf(dt);
-                st.disc = (f64::from(st.disc) + (f64::from(v.rotation) - f64::from(st.disc)) * amount) as f32;
-                st.progress = v.progress;
-            }
-            // lazer: DrawableSpinner.UpdateAfterChildren: the rate sees the rotation until the end time, then the
-            // bonus score follows the completed spins.
-            // shortcut: sampled once per frame, not at each 1/60 s catch-up pass of the judge; only matters when
-            // frames are over 17 ms apart. Upgrade when a stalled frame's rate reading matters.
-            if let Some(v) = self.judge.spinner_view(i) {
-                let st = &mut self.spinner_state[i];
-                if time <= objs[i].end_time {
-                    st.spm.set_rotation(time, v.total_rotation);
-                }
-                if v.completed_spins != st.completed_spins {
-                    st.completed_spins = v.completed_spins;
-                    // lazer: LegacySpinner: nothing changes on screen unless the bonus score is above 0.
-                    if v.bonus_score > 0 {
-                        st.bonus = Some(SpinnerBonus { time_ms: time, score: v.bonus_score, max: v.bonus_score == v.max_bonus_score });
-                    }
-                }
-            }
-        }
-        self.last_time = self.last_time.max(time);
     }
 }
 
@@ -821,9 +918,19 @@ impl Judging for PlayMode {
         // lazer: BreakTracker.updateBreakTime. The completing press still counts, even when
         // later passes share its timestamp. Keep processing those passes for held state and audio.
         let mut countable = 0;
-        for f in passes {
+        for (pass, f) in passes.iter().enumerate() {
+            let last = pass + 1 == passes.len();
+            if last {
+                self.restore_spinner_motion(target);
+            }
             countable += usize::from(!self.completed);
             self.frame(f.time, &crate::offscreen::Replay::input_of(f));
+            // Keep just the state leading into the final pass and its steps.
+            // A seek should not replay old effects or buffer the whole recording.
+            if !last {
+                self.field_spinner_steps.clear();
+            }
+            self.field_restore_tracking.clear();
             for sound in self.sound_out.drain(..) {
                 match sound.event {
                     SoundEvent::Shot { .. } => {}
@@ -846,12 +953,12 @@ impl Judging for PlayMode {
         // Keep the follow-circle tracking transitions of live sliders at the pass times straight
         // playback saw, for the rebuilt playfield to restore their animation progress.
         self.field_restore_tracking.clear();
-        for &i in self.sliders.ids() {
+        for &i in self.follow.sliders.ids() {
             let i = i as usize;
             if self.judge.object_result(i).is_some() || self.judge.is_skipped(i) {
                 continue;
             }
-            for event in &self.follow[i] {
+            for event in &self.follow.events[i] {
                 match *event {
                     FollowEvent::Press(time) => self.field_restore_tracking.push(TrackingRestore { index: i, tracking: true, time }),
                     FollowEvent::Release(time) => self.field_restore_tracking.push(TrackingRestore { index: i, tracking: false, time }),
@@ -928,21 +1035,22 @@ impl Judging for PlayMode {
     }
 
     fn follow_events(&self, index: usize) -> Option<&[FollowEvent]> {
-        self.follow.get(index).map(Vec::as_slice)
+        self.follow.events.get(index).map(Vec::as_slice)
     }
 
     fn follow(&self, index: usize, t: f64) -> Follow {
-        let (scale, alpha) = anim::follow_from_events(&self.follow[index], t);
+        let (scale, alpha) = anim::follow_from_events(&self.follow.events[index], t);
         Follow::Anim { scale, alpha }
     }
 
     fn spinner(&self, index: usize) -> Option<SpinnerLook> {
         let v = self.judge.spinner_view(index)?;
-        let st = &self.spinner_state[index];
+        let slot = self.spinners.binary_search(&(index as u32)).expect("spinner index");
+        let st = &self.spinner_state[slot];
         Some(SpinnerLook {
             rotation: st.shown_disc.to_radians(),
             progress: st.shown_progress.clamp(0.0, 1.0),
-            tracking: self.spin[index],
+            tracking: st.tracking,
             spm: st.spm.result(),
             completed_spins: v.completed_spins,
             bonus: st.bonus,
@@ -979,6 +1087,7 @@ impl Judging for PlayMode {
         if !on {
             self.field_pending.clear();
             self.field_restore.clear();
+            self.field_spinner_steps.clear();
             self.field_restore_tracking.clear();
         }
     }
@@ -993,6 +1102,13 @@ impl Judging for PlayMode {
 
     fn take_field_restore_tracking(&mut self, out: &mut Vec<TrackingRestore>) {
         out.append(&mut self.field_restore_tracking);
+    }
+
+    fn take_field_spinner_steps(&mut self, out: &mut Vec<SpinnerStep>) {
+        // The field reads the final spinner state directly from the judge.
+        // Keep only the passes that would otherwise be lost between draws.
+        self.field_spinner_steps.truncate(self.spinner_final_pass);
+        out.append(&mut self.field_spinner_steps);
     }
 
     fn take_hud_judgements(&mut self, out: &mut Vec<osu_lazer::hud::HudJudgement>) {
@@ -1322,7 +1438,7 @@ mod tests {
     fn reset_clears_every_per_object_field_of_a_touched_slider() {
         let mods = osu_core::Mods::from_codes("CL").unwrap();
         let map = Arc::new(osu_core::load_playable(
-            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,2,0,L|240:100,1,140\n340,100,3000,2,0,L|480:100,1,140\n",
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,2,0,L|240:100,1,140\n340,100,3000,2,0,L|480:100,1,140\n256,192,4000,8,0,5500\n",
             &mods,
         ).unwrap());
         let mut play = PlayMode::new(map);
@@ -1341,20 +1457,25 @@ mod tests {
             t += 25.0;
         }
         assert!(play.touch_flags[0] && play.touch_flags[1], "both sliders were played and marked");
-        assert!(!play.follow[0].is_empty(), "the tracked slider wrote follow events");
+        assert!(!play.follow.events[0].is_empty(), "the tracked slider wrote follow events");
 
         // Write every per-object field of the (touched) first slider, as the various writers do.
         play.shakes[0] = Some(1234.0);
-        play.tracked[0] = true;
-        play.seen_tracking[0] = true;
-        play.spin[0] = 0.75;
-        play.follow[0].push(FollowEvent::Break(9999.0));
+        play.follow.tracked[0] = true;
+        play.follow.seen_tracking[0] = true;
+        play.follow.events[0].push(FollowEvent::Break(9999.0));
         play.parts[0][0] = Some(NestedMark { hit: true, time_ms: 77.0 });
         if let Some(mut r) = play.slider_results[0] {
             r.time_ms = 4242.0;
             play.slider_results[0] = Some(r);
         }
+        // The third object has entered preempt. Only it needs a rate sampler.
+        assert!(play.touch_flags[2]);
+        assert_eq!(play.spinner_state.len(), 1);
         let st = &mut play.spinner_state[0];
+        st.tracking = 0.75;
+        st.started = Some(1.0);
+        st.reached = Some(2.0);
         st.spm.set_rotation(1.0, 0.0);
         st.spm.set_rotation(101.0, 360.0);
         assert!(st.spm.result() > 0.0);
@@ -1372,9 +1493,11 @@ mod tests {
         assert!(play.touched.is_empty() && play.touch_flags.iter().all(|f| !f));
         assert!(play.heads[0].is_none() && play.slider_results[0].is_none() && play.shakes[0].is_none(), "results and shakes forgotten");
         assert!(play.parts[0].iter().all(|p| p.is_none()), "part marks forgotten");
-        assert!(play.follow[0].is_empty(), "follow events forgotten");
-        assert!(!play.tracked[0] && !play.seen_tracking[0] && play.spin[0] == 0.0, "tracking and spin forgotten");
+        assert!(play.follow.events[0].is_empty(), "follow events forgotten");
+        assert!(!play.follow.tracked[0] && !play.follow.seen_tracking[0], "tracking forgotten");
         let st = &play.spinner_state[0];
+        assert_eq!(st.tracking, 0.0);
+        assert!(st.started.is_none() && st.reached.is_none());
         assert_eq!(st.spm.result(), 0.0);
         assert_eq!((st.disc, st.progress, st.shown_disc, st.shown_progress), (0.0, 0.0, 0.0, 0.0));
         assert!(st.completed_at.is_none());
