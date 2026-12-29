@@ -41,13 +41,24 @@ use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::{ClockId, Color4, EmitOptions, Emitter, TextureStore, Tree};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn need(name: &str) -> PathBuf {
-    let v = std::env::var_os(name).unwrap_or_else(|| panic!("skin_sweep: {name} is not set"));
-    let p = PathBuf::from(&v);
-    if p.is_absolute() { p } else { root().join(p) }
+fn required_path(name: &str) -> PathBuf {
+    std::env::var_os(name).map(PathBuf::from).unwrap_or_else(|| panic!("skin_sweep: {name} is not set"))
+}
+
+fn skin_folder(base: &Path, path: PathBuf) -> Option<PathBuf> {
+    (path.as_os_str() != "none").then(|| base.join(path))
+}
+
+#[test]
+fn only_bare_none_selects_classic_without_a_skin_folder() {
+    let base = Path::new("repo");
+    assert_eq!(skin_folder(base, "none".into()), None);
+    assert_eq!(skin_folder(base, "./none".into()), Some(base.join("none")));
+    let absolute = Path::new(env!("CARGO_MANIFEST_DIR")).join("skins/none");
+    assert_eq!(skin_folder(base, absolute.clone()), Some(absolute));
 }
 
 // ---------------------------------------------------------------------------
@@ -473,16 +484,16 @@ impl Built {
 #[test]
 #[ignore = "skin sweep harness: set SKIN_SWEEP_SKIN/DUMP/MAP/OUT (see tools/skin-sweep/sweep.py)"]
 fn render() {
-    let skin = need("SKIN_SWEEP_SKIN");
-    let dump = need("SKIN_SWEEP_DUMP");
-    let out = need("SKIN_SWEEP_OUT");
+    let base = root();
+    let user = skin_folder(&base, required_path("SKIN_SWEEP_SKIN"));
+    let dump = base.join(required_path("SKIN_SWEEP_DUMP"));
+    let out = base.join(required_path("SKIN_SWEEP_OUT"));
     let map = std::env::var("SKIN_SWEEP_MAP").expect("skin_sweep: SKIN_SWEEP_MAP is not set");
     assert!(dump.is_file(), "skin_sweep: oracle dump missing: {}", dump.display());
-    assert!(root().join(format!("reference/maps/{map}.osu")).is_file(), "skin_sweep: reference map missing: {map}");
-    let user = if skin.to_string_lossy() == "none" { None } else {
+    assert!(base.join(format!("reference/maps/{map}.osu")).is_file(), "skin_sweep: reference map missing: {map}");
+    if let Some(skin) = &user {
         assert!(skin.join("skin.ini").is_file(), "skin_sweep: skin folder has no skin.ini: {}", skin.display());
-        Some(skin)
-    };
+    }
     std::fs::create_dir_all(&out).expect("skin_sweep: create out dir");
 
     let _lock = crate::pixel_lock();
