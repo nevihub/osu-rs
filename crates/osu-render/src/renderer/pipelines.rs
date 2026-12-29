@@ -191,6 +191,7 @@ type Pair = [wgpu::RenderPipeline; 2];
 pub(super) struct Pipelines {
     pub format: wgpu::TextureFormat,
     pub bgl: wgpu::BindGroupLayout,
+    pub allow_premul: bool,
     shapes: Job<Pair>,
     sliders: Job<Pair>,
     /// The UI state, handed over before its pipelines are done; `None` where the frame thread makes each on first use.
@@ -219,7 +220,11 @@ impl<T: Send + 'static> Job<T> {
 
 impl Pipelines {
     /// Starts the set. `threads` as [`ui_pipeline_thread`] says; without them [`Self::take`] does the work.
-    pub fn start(device: &wgpu::Device, format: wgpu::TextureFormat, threads: bool) -> Self {
+    pub fn start(device: &wgpu::Device, format: wgpu::TextureFormat, threads: bool, adapter: wgpu::DeviceType) -> Self {
+        // lazer: BlendingParameters.cs BlendingParameters.ApplyDefaultToInherited uses source alpha.
+        // On Windows and Mesa software rendering a shader-side multiply rounds differently
+        // on UNORM targets. Use the same blend for individual quads and compact sprite runs.
+        let allow_premul = !(cfg!(windows) || cfg!(target_os = "linux") && adapter == wgpu::DeviceType::Cpu);
         let (ui_pages, shape_pages) = page_sets(device.limits().max_sampled_textures_per_shader_stage);
         let bgl = base_layout(device, shape_pages);
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -234,7 +239,7 @@ impl Pipelines {
         let mut ui_threads = Vec::new();
         let ui = threads.then(|| {
             let (tx, rx) = mpsc::channel();
-            let (ui, fbs) = (UiGpu::new(device, format, &bgl, ui_pages), BufferGpu::new(device, format));
+            let (ui, fbs) = (UiGpu::new(device, format, &bgl, ui_pages, allow_premul), BufferGpu::new(device, format));
             for part in 0..crate::ui_gpu::WARM_PARTS.len() {
                 // whichever thread is done first makes the effect pair
                 let (pipes, effects) = (ui.pipes.clone(), fbs.effects.clone());
@@ -243,7 +248,7 @@ impl Pipelines {
             let _ = tx.send((ui, fbs));
             rx
         });
-        Pipelines { format, bgl, shapes, sliders, ui, ui_threads }
+        Pipelines { format, bgl, shapes, sliders, ui, ui_threads, allow_premul }
     }
 
     /// The shape and the slider pipelines (waits for them) and the UI state.

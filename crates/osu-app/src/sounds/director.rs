@@ -143,6 +143,8 @@ pub struct Director {
     plan: Arc<SoundPlan>,
     map: Arc<PlayableBeatmap>,
     sliders: crate::object_window::ObjectWindow,
+    /// Start-ordered prefix whose drawables and delayed tracking are both gone.
+    first_slider: usize,
     spinners: crate::object_window::ObjectWindow,
     longest_slider: f64,
     longest_spinner: f64,
@@ -206,6 +208,7 @@ impl Director {
         Self {
             plan,
             sliders: crate::object_window::ObjectWindow::new(&map, sliders),
+            first_slider: 0,
             spinners: crate::object_window::ObjectWindow::new(&map, spinners),
             map,
             longest_slider,
@@ -263,6 +266,7 @@ impl Director {
             self.touch_flags[i] = false;
         }
         self.touched.clear();
+        self.first_slider = 0;
         self.free_balances.clear();
         self.combo = 0;
         self.first_break_time = None;
@@ -371,7 +375,11 @@ impl Director {
             }
         }
         // A slider holds a pooled drawable from the moment it is alive (before its start) until it is dead.
-        for n in self.sliders.range(&self.map, time - self.longest_slider - 1000.0, time + self.longest_preempt) {
+        let window = self.sliders.range(&self.map, time - self.longest_slider - 1000.0, time + self.longest_preempt);
+        // A restart or seek resets the cursor. Also honour a backward
+        // on_update from a caller replaying an earlier judge state.
+        self.first_slider = if time < self.last_time { window.start } else { self.first_slider.max(window.start) };
+        for n in self.first_slider..window.end {
             let i = self.sliders.ids()[n] as usize;
             let objs = &self.map.objects;
             let plan = &self.plan;
@@ -394,6 +402,15 @@ impl Director {
                 self.slides[i].seen_tracking = manager;
             }
             let tracking = std::mem::replace(&mut self.slides[i].seen_tracking, manager);
+            // A result alone is too early: the loop sees the previous pass's
+            // tracking and the pooled balance is returned only at fade-out.
+            // Later sliders can finish first, so only drop a contiguous prefix.
+            if n == self.first_slider && !alive && !tracking && !manager && !self.slides[i].running
+                && time > objs[i].end_time && (judge.object_result(i).is_some() || judge.is_skipped(i))
+            {
+                self.first_slider += 1;
+                continue;
+            }
             if looping.len == 0 || judge.is_skipped(i) {
                 continue;
             }
@@ -534,18 +551,91 @@ mod tests {
             b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n256,192,2000,1,0\n256,192,3000,1,0\n",
             &osu_core::Mods::none(),
         ).unwrap());
-        let plan = Arc::new(SoundPlan {
-            cues: vec![Cue { kind: CueKind::ComboBreak, outcome: Outcome::NotFound, file: None, lookup: "Gameplay/combobreak".into(), volume: 1.0, balance: 0.0 }],
+        let mut plan = test_plan(map.objects.len(), CueKind::ComboBreak);
+        plan.always_play_first_combo_break = always_first;
+        let judge = Judge::new(Arc::clone(&map));
+        (Director::new(map, Arc::new(plan)), judge)
+    }
+
+    fn test_plan(objects: usize, kind: CueKind) -> SoundPlan {
+        SoundPlan {
+            cues: vec![Cue { kind, outcome: Outcome::NotFound, file: None, lookup: "test".into(), volume: 1.0, balance: 0.0 }],
             files: Vec::new(),
-            objects: (0..3).map(|_| ObjectCues::default()).collect(),
-            combo_break: Some(0),
+            objects: vec![ObjectCues::default(); objects],
+            combo_break: (kind == CueKind::ComboBreak).then_some(0),
             positional: 0.0,
-            always_play_first_combo_break: always_first,
+            always_play_first_combo_break: false,
             spinner_frequency_modulate: false,
             stats: PlanStats::default(),
-        });
+        }
+    }
+
+    fn overlapping_slides() -> (Director, Judge) {
+        let map = Arc::new(osu_core::load_playable(
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,2,0,L|380:100,2,280\n300,300,1200,2,0,L|328:300,1,28\n100,100,5000,2,0,L|380:100,1,280\n",
+            &osu_core::Mods::none(),
+        ).unwrap());
+        let mut plan = test_plan(map.objects.len(), CueKind::Hit(osu_core::SampleName::SliderSlide));
+        plan.positional = 1.0;
+        for (obj, cues) in map.objects.iter().zip(&mut plan.objects) {
+            let HitObjectKind::Slider(slider) = &obj.kind else { unreachable!() };
+            cues.parts.resize(slider.nested.len(), Span::default());
+            cues.looping = Span { start: 0, len: 1 };
+        }
         let judge = Judge::new(Arc::clone(&map));
-        (Director::new(map, plan), judge)
+        (Director::new(map, Arc::new(plan)), judge)
+    }
+
+    fn slide_pass(d: &mut Director, judge: &mut Judge, t: f64, held: bool) -> Vec<TimedSound> {
+        let mut raised = Vec::new();
+        let mut out = Vec::new();
+        judge.update(t, osu_core::Vec2::new(100.0, 100.0), held, false, &mut raised);
+        d.on_update(t, judge, &raised, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_finished_short_slider_does_not_retire_the_long_one_before_it() {
+        let (mut d, mut judge) = overlapping_slides();
+        slide_pass(&mut d, &mut judge, 990.0, false);
+        let start = slide_pass(&mut d, &mut judge, 1000.0, true);
+        assert!(matches!(start[0].event, SoundEvent::LoopStart { key: LoopKey { object: 0, .. }, .. }));
+        let mut out = Vec::new();
+        d.pause(1010.0, &mut out);
+        assert!(matches!(out[0].event, SoundEvent::LoopStop { .. }));
+        assert!(matches!(slide_pass(&mut d, &mut judge, 1020.0, true)[0].event, SoundEvent::LoopStart { .. }));
+        for t in (1040..=2200).step_by(20) {
+            slide_pass(&mut d, &mut judge, f64::from(t), false);
+        }
+        assert!(judge.holds_drawable(0) && !judge.holds_drawable(1));
+        assert_eq!(d.first_slider, 0);
+        for t in (2220..=3800).step_by(20) {
+            slide_pass(&mut d, &mut judge, f64::from(t), false);
+        }
+        assert_eq!(d.first_slider, 2);
+        assert!(d.running.is_empty());
+        assert_eq!(d.free_balances.len() + usize::from(d.slides[2].alive), 2);
+        d.reset(3800.0, &mut out);
+        judge.reset();
+        assert_eq!(d.first_slider, 0);
+        slide_pass(&mut d, &mut judge, 990.0, false);
+        assert_eq!(slide_pass(&mut d, &mut judge, 1000.0, true), start);
+    }
+
+    #[test]
+    fn a_backward_pass_revisits_expired_slider_sounds() {
+        let (mut d, mut judge) = overlapping_slides();
+        slide_pass(&mut d, &mut judge, 990.0, false);
+        let start = slide_pass(&mut d, &mut judge, 1000.0, true);
+        assert!(matches!(start[0].event, SoundEvent::LoopStart { .. }));
+        // A stall ends the old loop even when it falls entirely outside the window.
+        let stop = slide_pass(&mut d, &mut judge, 4500.0, false);
+        assert!(stop.iter().any(|s| matches!(s.event, SoundEvent::LoopStop { .. })));
+        assert!(d.first_slider > 0);
+        judge.reset();
+        slide_pass(&mut d, &mut judge, 990.0, false);
+        let restarted = slide_pass(&mut d, &mut judge, 1000.0, true);
+        assert!(matches!(restarted.first().map(|s| s.event), Some(SoundEvent::LoopStart { .. })));
     }
 
     fn judgement(index: usize, result: HitResult, combo: u32) -> Judgement {

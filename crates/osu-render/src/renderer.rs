@@ -496,7 +496,8 @@ impl Renderer {
         });
         let threads = ui_pipeline_thread(info.backend, matches!(target, Target::Window { .. }));
         // The set started beside the device, unless the window wants another format than it was made for.
-        let pipelines = early.filter(|e| threads && e.format == format).unwrap_or_else(|| Pipelines::start(&device, format, threads));
+        let pipelines = early.filter(|e| threads && e.format == format).unwrap_or_else(|| Pipelines::start(&device, format, threads, info.device_type));
+        let allow_premul = pipelines.allow_premul;
         let bgl = pipelines.bgl.clone();
         let dummy_view = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -522,7 +523,7 @@ impl Renderer {
             globals: GlobalsSlots::new(&device),
             mesh_vb: GrowBuf::new(&device, "slider mesh vertices", wgpu::BufferUsages::VERTEX),
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
-            builder: FrameBuilder::new(layout, atlas, ui_pages_per_set, shape_pages_per_set),
+            builder: FrameBuilder::new(layout, atlas, ui_pages_per_set, shape_pages_per_set, allow_premul),
             ui_gpu: None,
             inline_ui_mips,
             ui_pending,
@@ -731,7 +732,7 @@ impl Renderer {
     fn ensure_ui(&mut self) {
         if self.ui_gpu.is_none() {
             let (ui, fbs) = self.ui_pending.take().and_then(|rx| rx.recv().ok())
-                .unwrap_or_else(|| (UiGpu::new(&self.device, self.format, &self.bgl, self.builder.ui_pages_per_set), BufferGpu::new(&self.device, self.format)));
+                .unwrap_or_else(|| (UiGpu::new(&self.device, self.format, &self.bgl, self.builder.ui_pages_per_set, self.builder.allow_premul), BufferGpu::new(&self.device, self.format)));
             (self.ui_gpu, self.fbs) = (Some(ui), Some(fbs));
         }
     }
@@ -1887,7 +1888,7 @@ impl Renderer {
                     }
                     Batch::SpriteRun { first, count, set, additive } => {
                         let ui = self.ui_gpu.as_ref().expect("a SpriteRun batch needs the UI pipelines");
-                        let mode = 12 + u32::from(cfg!(windows) && additive);
+                        let mode = 12 + u32::from(!self.builder.allow_premul && additive);
                         if bound != 3 + mode {
                             stats.pipeline_switches += 1;
                             pass.set_pipeline(ui.pipes.get(flat, mode as usize));

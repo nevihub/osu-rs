@@ -408,8 +408,10 @@ impl Renderer {
                 let device = adapter.as_ref().and_then(|a| pollster::block_on(Self::request_device(a)).ok());
                 trace.lap("prewarm thread: device");
                 // The format every desktop swap chain lists first; a window with another one makes its own set.
-                let pipelines = device.as_ref().zip(adapter.as_ref()).filter(|(_, a)| ui_pipeline_thread(a.get_info().backend, true))
-                    .map(|((d, _), _)| Pipelines::start(d, wgpu::TextureFormat::Bgra8Unorm, true));
+                let pipelines = device.as_ref().zip(adapter.as_ref()).and_then(|((d, _), a)| {
+                    let info = a.get_info();
+                    ui_pipeline_thread(info.backend, true).then(|| Pipelines::start(d, wgpu::TextureFormat::Bgra8Unorm, true, info.device_type))
+                });
                 trace.lap("prewarm thread: pipelines started");
                 Warm { backends, instance, adapter, device, pipelines }
             })

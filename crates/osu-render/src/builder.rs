@@ -287,6 +287,8 @@ pub(crate) struct FrameBuilder {
     pub view_origin: [f32; 2],
     /// Whether the main pass target has opaque alpha (bg[3] >= 1.0), allowing Mixture and Additive to share one premultiplied pipeline.
     pub opaque_main_target: bool,
+    /// Allow Mixture and Additive UI quads to share the shader's premultiplied path.
+    pub allow_premul: bool,
     ui_run_start: usize,
     ui_run_set: u32,
     ui_run_add: u8,
@@ -320,7 +322,7 @@ pub(crate) struct FrameBuilder {
 }
 
 impl FrameBuilder {
-    pub fn new(layout: Layout, atlas: TextAtlas, ui_pages_per_set: u32, shape_pages_per_set: u32) -> Self {
+    pub fn new(layout: Layout, atlas: TextAtlas, ui_pages_per_set: u32, shape_pages_per_set: u32, allow_premul: bool) -> Self {
         Self {
             layout,
             atlas,
@@ -346,6 +348,7 @@ impl FrameBuilder {
             window: [1.0, 1.0],
             view_origin: [0.0; 2],
             opaque_main_target: false,
+            allow_premul,
             ui_run_start: 0,
             ui_run_set: 0,
             ui_run_add: 0,
@@ -1020,8 +1023,7 @@ impl FrameBuilder {
             && u.wrap[0] == Wrap::None
             && u.wrap[1] == Wrap::None
             && self.region_stack.is_empty();
-        // Windows fixed-function blending rounds differently from a shader-side multiply on UNORM targets.
-        let use_premul = !cfg!(windows) && self.opaque_main_target && self.region_stack.is_empty() && u.blend_mode <= 1;
+        let use_premul = self.allow_premul && self.opaque_main_target && self.region_stack.is_empty() && u.blend_mode <= 1;
         // Premultiplied quads take the plain pipeline (9, or 10 when special) whether or not they are
         // nomask: under the `nomask` conditions above the plain shader's masking against the root record
         // is a no-op, so the pixels are the same, and one pipeline for both keeps masked and unmasked

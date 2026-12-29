@@ -29,19 +29,20 @@ fn ui_shader_source(pages: u32) -> String {
 /// `create_render_pipeline`; on the T480s (DX12) the twelve in a row took ~1.8 s, nearly all in the special shader's first
 /// pipeline, and the first menu frame waited for all of them. A frame asks for the ones it draws; helper threads (`warm`) make them all ahead of
 /// it. Slot = `flat * 14 + mode` (modes 0..3 plain masked, 3..6 with a special shader, 6..9 the root-mask
-/// fast path; each trio Mixture, Additive, None; 9 plain premul, 10 special premul, 11 unmasked picture (Mixture), 12 sprite-run premul or Windows mixture, 13 Windows sprite-run additive).
+/// fast path; each trio Mixture, Additive, None; 9 plain premul, 10 special premul, 11 unmasked picture (Mixture), 12 sprite-run premul or mixture, 13 sprite-run additive with fixed-function blending).
 pub(crate) struct UiPipes {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
     format: wgpu::TextureFormat,
+    allow_premul: bool,
     slots: [std::sync::OnceLock<wgpu::RenderPipeline>; 28],
 }
 
 /// The modes by fragment shader, one part for a thread each: compiling the shader takes nearly all of a pipeline's time (DX12's FXC:
 /// 230 to 320 ms for the special one, 40 to 70 ms for the others, then 1 ms for each more pipeline that uses it), so no two threads
 /// compile the same one.
-pub(crate) const WARM_PARTS: [&[usize]; 4] = [&[10], &[3, 4, 5], &[9, 0, 1, 2], if cfg!(windows) { &[11, 12, 6, 8, 7, 13] } else { &[11, 12, 6, 8, 7] }];
+pub(crate) const WARM_PARTS: [&[usize]; 4] = [&[10], &[3, 4, 5], &[9, 0, 1, 2], &[11, 12, 6, 8, 7, 13]];
 
 impl UiPipes {
     /// The pipeline for `mode` (0..14), for a pass with the frame's depth attachment, or `flat` without one (a buffered
@@ -62,6 +63,9 @@ impl UiPipes {
     /// Makes the pipelines of one of the [`WARM_PARTS`] that are not made yet.
     pub fn warm(&self, part: usize) {
         for &mode in WARM_PARTS[part] {
+            if self.allow_premul && mode == 13 {
+                continue; // Mode 12 handles both kinds of sprite run.
+            }
             for flat in [false, true] {
                 self.get(flat, mode);
             }
@@ -83,7 +87,7 @@ impl UiPipes {
         let replace = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
         // Unified premultiplied Mixture + Additive for opaque main targets.
         let premul = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-        let (blend, name, vertex_entry, entry, special) = if matches!(mode, 9 | 10) || (!cfg!(windows) && mode == 12) {
+        let (blend, name, vertex_entry, entry, special) = if matches!(mode, 9 | 10) || (self.allow_premul && mode == 12) {
             let (vertex_entry, entry, special) = match mode {
                 12 => ("vs_sprite_run", "fs_nomask_pm", " sprite_run"),
                 10 => ("vs_main", "fs_main_pm", " special"),
@@ -101,7 +105,7 @@ impl UiPipes {
                 _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
             };
             let (vertex_entry, entry, special) = match mode {
-                // Keep compact runs on the same fixed-function blend as their individual Windows quads.
+                // Keep compact runs on the same fixed-function blend as their individual quads.
                 12 | 13 => ("vs_sprite_run", "fs_nomask", " sprite_run"),
                 11 => ("vs_nomask", "fs_picture", " picture"),
                 6.. => ("vs_nomask", "fs_nomask", " nomask"),
@@ -153,7 +157,7 @@ pub(crate) struct UiGpu {
 
 impl UiGpu {
     /// `group0` is the renderer's own bind group layout (its binding 0, the globals, is the only one the shader reads).
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, group0: &wgpu::BindGroupLayout, pages_per_set: u32) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, group0: &wgpu::BindGroupLayout, pages_per_set: u32, allow_premul: bool) -> Self {
         let pages_per_set = pages_per_set.max(1);
         // Visible in the vertex stage too: it asks each page's size (`textureDimensions`) once per vertex and
         // passes it flat to the fragment stage, instead of the fragment switching over it per pixel.
@@ -202,7 +206,7 @@ impl UiGpu {
             label: Some("ui"),
             source: wgpu::ShaderSource::Wgsl(ui_shader_source(pages_per_set).into()),
         });
-        let pipes = std::sync::Arc::new(UiPipes { device: device.clone(), layout, module, format, slots: Default::default() });
+        let pipes = std::sync::Arc::new(UiPipes { device: device.clone(), layout, module, format, allow_premul, slots: Default::default() });
         // framework: the texture sampler (linear, linear mipmaps, clamp), mip levels 0..MAX_MIPMAP_LEVELS.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("osu-render ui sampler"),
