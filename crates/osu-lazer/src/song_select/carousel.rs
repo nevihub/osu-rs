@@ -20,7 +20,7 @@ use super::data::SetInfo;
 use super::filter::{check_criteria_match, compare_beatmaps, compare_difficulty, should_group_beatmaps_together, sort_sets, Bits, SearchIndex};
 use super::index_slot::IndexSlot;
 use crate::scroll_drag::{DragScroll, DragTracker, ScrollCmd};
-use super::grouping::{compare_defs, define_group, GroupContext, GroupDef, ScoreRank, NO_GROUP};
+use super::grouping::{compare_defs, date_bucket, define_group, GroupContext, GroupDef, ScoreRank, DATE_GROUPS, NO_GROUP};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -321,7 +321,8 @@ pub struct Carousel {
     def_ids: HashMap<String, u32>,
     /// Local group index of every difficulty (`NO_GROUP` when it is in none).
     group_keys: Vec<u32>,
-    group_keys_for: Option<(GroupMode, i64)>,
+    /// `(mode, built_at_ms, valid_until_ms)` the `group_keys` were built under (see `ensure_group_keys`).
+    group_keys_for: Option<(GroupMode, i64, i64)>,
     /// the matching difficulties in display order, group after group, and the groups' ranges in it
     entries: Vec<(u32, u16)>,
     passes: Vec<Pass>,
@@ -472,7 +473,7 @@ impl Carousel {
         }
         if n > 0 {
             // the star groups follow the ratings; no other group reads them
-            if matches!(self.group_keys_for, Some((GroupMode::Difficulty, _))) {
+            if matches!(self.group_keys_for, Some((GroupMode::Difficulty, ..))) {
                 self.group_keys_for = None;
             }
             if matches!(self.sorted_for, Some((SortMode::Difficulty, _))) {
@@ -776,11 +777,14 @@ impl Carousel {
         self.entries = grouped;
     }
 
-    /// Only relative date groups depend on the exact time of the filtering pass.
+    /// Reuse relative date groups until the first map crosses a date boundary.
+    /// A clock that moves back before the last build also needs fresh keys.
     fn ensure_group_keys(&mut self) {
         let now = self.now_ms.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
-        let stamp = (self.group_mode, if matches!(self.group_mode, GroupMode::DateAdded | GroupMode::LastPlayed) { now } else { 0 });
-        if self.group_keys_for == Some(stamp) {
+        if let Some((mode, built_at, valid_until)) = self.group_keys_for
+            && mode == self.group_mode
+            && (built_at..valid_until).contains(&now)
+        {
             return;
         }
         let ctx = GroupContext { now_ms: now, local_user: &self.local_user };
@@ -788,29 +792,46 @@ impl Carousel {
         let mut keys = std::mem::take(&mut self.group_keys);
         keys.clear();
         keys.reserve(total);
+        let mut valid_until = i64::MAX;
+        let mut date_keys = [None; DATE_GROUPS];
+        let mode = self.group_mode;
+        let set_wide = matches!(mode,
+            GroupMode::Artist | GroupMode::Author | GroupMode::Title | GroupMode::DateAdded | GroupMode::DateRanked
+                | GroupMode::RankedStatus | GroupMode::Source | GroupMode::Collections | GroupMode::MyMaps | GroupMode::Favourites
+        );
         for s in &self.sets {
             for d in s.difficulties.iter() {
-                let rank = if self.group_mode == GroupMode::RankAchieved { d.md5.as_ref().and_then(|m| m.with_str(|m| self.local_ranks.get(m).copied())) } else { None };
-                let key = match define_group(self.group_mode, s, d, self.stars[keys.len()], rank, &ctx) {
-                    None => NO_GROUP,
-                    Some(def) => {
-                        let uncased = def.uncased();
-                        match self.def_ids.get(&uncased) {
-                            Some(&k) => k,
-                            None => {
-                                let k = self.group_defs.len() as u32;
-                                self.group_defs.push(def);
-                                self.def_ids.insert(uncased, k);
-                                k
-                            }
-                        }
-                    }
+                // Intern a relative title once per bucket, including "Never".
+                let date = match mode {
+                    GroupMode::DateAdded => Some(Some(s.date_added())),
+                    GroupMode::LastPlayed => Some(d.last_played_ms),
+                    _ => None,
                 };
+                let mut define = || {
+                    let rank = if mode == GroupMode::RankAchieved { d.md5.as_ref().and_then(|m| m.with_str(|m| self.local_ranks.get(m).copied())) } else { None };
+                    let Some(def) = define_group(mode, s, d, self.stars[keys.len()], rank, &ctx) else { return NO_GROUP };
+                    *self.def_ids.entry(def.uncased()).or_insert_with(|| {
+                        let k = self.group_defs.len() as u32;
+                        self.group_defs.push(def);
+                        k
+                    })
+                };
+                let key = if let Some(date) = date {
+                    let (bucket, until) = date_bucket(date, now);
+                    valid_until = valid_until.min(until);
+                    *date_keys[bucket].get_or_insert_with(define)
+                } else {
+                    define()
+                };
+                if set_wide {
+                    keys.resize(keys.len() + s.difficulties.len(), key);
+                    break;
+                }
                 keys.push(key);
             }
         }
         self.group_keys = keys;
-        self.group_keys_for = Some(stamp);
+        self.group_keys_for = Some((self.group_mode, now, valid_until));
     }
 
     /// The group definition of a key.
@@ -1991,6 +2012,77 @@ mod tests {
         c.now_ms = Some(added + 86_400_000);
         c.filter(criteria(SortMode::Title, GroupMode::DateAdded));
         assert_eq!(group_headers(&c), [("Yesterday".into(), 1)]);
+    }
+
+    /// Date-group keys are reused while the pass time stays in the bucket interval they were built for, and
+    /// rebuilt at the boundary (and when the clock goes back before the build instant).
+    #[test]
+    fn date_added_groups_reuse_keys_until_the_next_bucket_boundary() {
+        let added = 1_700_000_010_000;
+        let day = 86_400_000;
+        let mut c = test_carousel(vec![
+            make_set(1, "a", "A", "m", "", added, vec![diff("a", 1.5, 100.0, 0.0, None)]),
+            make_set(2, "b", "B", "m", "", added, vec![diff("b", 2.5, 100.0, 0.0, None)]),
+        ]);
+        c.now_ms = Some(added + 1_000);
+        c.filter(criteria(SortMode::Title, GroupMode::DateAdded));
+        assert_eq!(group_headers(&c), [("Today".into(), 2)]);
+        assert_eq!(c.group_keys_for, Some((GroupMode::DateAdded, added + 1_000, added + day)));
+        // later in the same bucket: the keys are reused, not rebuilt at the new time
+        c.now_ms = Some(added + day - 1);
+        c.filter(criteria(SortMode::Title, GroupMode::DateAdded));
+        assert_eq!(group_headers(&c), [("Today".into(), 2)]);
+        assert_eq!(c.group_keys_for, Some((GroupMode::DateAdded, added + 1_000, added + day)));
+        // at the boundary the title changes and the keys are rebuilt
+        c.now_ms = Some(added + day);
+        c.filter(criteria(SortMode::Title, GroupMode::DateAdded));
+        assert_eq!(group_headers(&c), [("Yesterday".into(), 2)]);
+        assert_eq!(c.group_keys_for, Some((GroupMode::DateAdded, added + day, added + 2 * day)));
+        // a clock going backwards before the build instant also forces a rebuild
+        c.now_ms = Some(added + 1_000);
+        c.filter(criteria(SortMode::Title, GroupMode::DateAdded));
+        assert_eq!(group_headers(&c), [("Today".into(), 2)]);
+        assert_eq!(c.group_keys_for, Some((GroupMode::DateAdded, added + 1_000, added + day)));
+    }
+
+    #[test]
+    fn last_played_groups_reuse_keys_until_the_next_bucket_boundary() {
+        let played = 1_700_000_000_000;
+        let day = 86_400_000;
+        let mut c = test_carousel(vec![
+            make_set(1, "aaa", "A", "m", "", 0, vec![diff("a1", 1.5, 100.0, 0.0, Some(played))]),
+            make_set(2, "bbb", "B", "m", "", 0, vec![diff("b1", 2.5, 100.0, 0.0, None)]),
+        ]);
+        c.now_ms = Some(played + 1_000);
+        c.filter(criteria(SortMode::Title, GroupMode::LastPlayed));
+        assert_eq!(group_headers(&c), [("Today".into(), 1), ("Never".into(), 1)]);
+        assert_eq!(c.group_keys_for, Some((GroupMode::LastPlayed, played + 1_000, played + day)));
+        c.now_ms = Some(played + day - 1);
+        c.filter(criteria(SortMode::Title, GroupMode::LastPlayed));
+        assert_eq!(c.group_keys_for, Some((GroupMode::LastPlayed, played + 1_000, played + day)), "same bucket: keys reused");
+        c.now_ms = Some(played + day);
+        c.filter(criteria(SortMode::Title, GroupMode::LastPlayed));
+        assert_eq!(group_headers(&c), [("Yesterday".into(), 1), ("Never".into(), 1)]);
+    }
+
+    /// A set-wide grouping interns one key per set: every difficulty of the set lands in the set's group, in
+    /// Title order, also when a search narrows the matches.
+    #[test]
+    fn set_wide_groups_intern_once_per_set_for_every_difficulty() {
+        let mut c = test_carousel(vec![
+            make_set(1, "b-title", "Zed", "m", "", 0, vec![diff("x", 1.0, 100.0, 0.0, None), diff("y", 1.0, 100.0, 0.0, None)]),
+            make_set(2, "a-title", "young", "m", "", 0, vec![diff("x", 3.0, 100.0, 0.0, None), diff("y", 2.0, 100.0, 0.0, None)]),
+            make_set(3, "c-title", "Zed", "m", "", 0, vec![diff("x", 5.0, 100.0, 0.0, None)]),
+        ]);
+        c.filter(criteria(SortMode::Title, GroupMode::Artist));
+        assert_eq!(group_headers(&c), [("Y".into(), 1), ("Z".into(), 2)]);
+        // Title order inside each group; difficulties in star order inside each set (set 2: y (2.0) before x (3.0))
+        assert_eq!(c.entries, [(1, 1), (1, 0), (0, 0), (0, 1), (2, 0)]);
+        let mut crit = criteria(SortMode::Title, GroupMode::Artist);
+        crit.apply_queries("b-title");
+        c.filter(crit);
+        assert_eq!(group_headers(&c), [("Z".into(), 1)]);
+        assert_eq!(c.entries, [(0, 0), (0, 1)]);
     }
 
     fn group_headers(c: &Carousel) -> Vec<(String, u32)> {

@@ -119,7 +119,7 @@ pub struct Playfield {
     slots: Vec<Slot>,
     /// The indices of the objects not created yet, by the time their drawable is due (`start_time - time_preempt`, then index); the
     /// first `pending_next` are created. An object that is never due (the host left it out) is last.
-    pending: Vec<usize>,
+    pending: Arc<Vec<usize>>,
     pending_next: usize,
     /// The indices of the objects with a drawable (created, not gone), ascending: the per-frame loops visit these and not every object
     /// of a map of thousands.
@@ -281,14 +281,14 @@ impl Playfield {
         // Each slider's immutable data, prepared now so creating its drawable during play only links it.
         let prep = prep.filter(|p| p.fits(&map, &skin)).unwrap_or_else(|| Arc::new(MapPrep::new(Arc::clone(&map), &skin)));
         let stage = Stage::new(tree, parent);
-        let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(),
+        let follow_points = FollowPointRenderer::with_prep(tree, stage.follow_points, assets.chevron_right.clone(),
             // a file skin without a follow point shows `SkinnableDrawable`'s default (the same piece as the Triangles skin's)
             skin.is_triangles() || skin.legacy.as_deref().is_some_and(|l| l.follow_point.is_none()),
             skin.legacy.as_deref().and_then(|l| l.follow_point.clone()),
+            &prep.follow_points,
         );
         let slots = (0..objects.len()).map(|_| Slot::Pending).collect();
-        let mut pending: Vec<usize> = (0..objects.len()).collect();
-        pending.sort_by(|&a, &b| (objects[a].start_time - objects[a].time_preempt).total_cmp(&(objects[b].start_time - objects[b].time_preempt)).then(a.cmp(&b)));
+        let pending = Arc::clone(&prep.pending);
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone(), skin.legacy.as_deref());
         let len = objects.len();
@@ -329,7 +329,7 @@ impl Playfield {
             return;
         }
         self.follow_points.exclude(excluded);
-        self.pending.retain(|&i| !excluded.get(i).copied().unwrap_or(false));
+        Arc::make_mut(&mut self.pending).retain(|&i| !excluded.get(i).copied().unwrap_or(false));
         self.pending_next = 0;
     }
 

@@ -4,9 +4,8 @@
 //! lazer: osu.Game/Screens/Select/BeatmapCarouselFilterSorting.cs BeatmapCarouselFilterSorting
 //! lazer: osu.Game/Utils/OrdinalSortByCaseStringComparer.cs
 //!
-//! Speed (82k difficulties, one keystroke): the searchable text of each set is folded once into one string
-//! (`author \0 artist \0 artist unicode \0 title \0 title unicode \0 source \0 tags`), so a plain term is one `contains`
-//! per set instead of seven per difficulty, and the difficulty names are folded once. Results are the same as lazer's per-field checks.
+//! Metadata and difficulty names share a NUL-separated buffer. A plain term can
+//! scan that buffer directly or narrow down the results of a cached prefix.
 
 use super::criteria::{fold, fold_str, FilterCriteria, MatchMode, OptionalTextFilter, SortMode};
 use super::data::SetInfo;
@@ -62,6 +61,34 @@ impl Part {
         }
         p
     }
+
+    /// A nonempty term without a NUL cannot cross the separator between fields.
+    /// A metadata match covers its whole set. A name match covers just one difficulty.
+    fn find_term(&self, finder: &memchr::memmem::Finder<'_>, base: &[u32], out: &mut [u64]) {
+        let text = self.text.as_bytes();
+        let (mut from, mut set) = (0, 0);
+        while let Some(hit) = finder.find(&text[from..]) {
+            let at = from + hit;
+            while set + 1 < self.fields.len() && self.fields[set + 1][0] as usize <= at {
+                set += 1;
+            }
+            let first = base[set] as usize;
+            let end = base[set + 1] as usize;
+            if at < self.fields[set][FIELD_COUNT] as usize {
+                for i in first..end {
+                    set_bit(out, i);
+                }
+                from = self.fields.get(set + 1).map_or(text.len(), |fields| fields[0] as usize);
+            } else {
+                // Name ends are local to this part. Bits are global to all parts.
+                let offset = base[0] as usize;
+                let names = &self.names[first - offset..end - offset];
+                let row = names.partition_point(|&pos| pos as usize <= at);
+                set_bit(out, first + row);
+                from = names[row] as usize + 1;
+            }
+        }
+    }
 }
 
 /// Folded searchable text of one set and its difficulty names.
@@ -69,9 +96,8 @@ impl Part {
 struct SetText<'a> {
     part: &'a Part,
     fields: &'a [u32; FIELD_COUNT + 1],
-    /// the set's difficulties in `Part::names`
+    /// the first difficulty of the set in `Part::names`
     first: usize,
-    end: usize,
 }
 
 impl<'a> SetText<'a> {
@@ -82,12 +108,6 @@ impl<'a> SetText<'a> {
     /// The seven fields, each followed by `\0`: a plain term is one `contains` in it.
     fn hay(&self) -> &'a str {
         self.cut(self.fields[0] as usize, self.fields[FIELD_COUNT] as usize)
-    }
-
-    /// The difficulty names with `\0` between them.
-    fn names(&self) -> &'a str {
-        let from = self.fields[FIELD_COUNT] as usize;
-        self.cut(from, if self.first == self.end { from } else { self.part.names[self.end - 1] as usize })
     }
 
     fn diff_name(&self, diff: usize) -> &'a str {
@@ -116,7 +136,7 @@ pub struct SearchIndex {
     part_sets: usize,
     pub diff_base: Vec<u32>,
     /// term (folded, `Substring` mode, not excluding) -> difficulties it matches. Typing extends the term, and a match of the longer
-    /// term is a match of every prefix, so a keystroke only looks at what the previous prefix matched.
+    /// term is a match of every prefix, so a selective prefix can narrow the next search.
     cache: std::collections::HashMap<String, std::sync::Arc<Bits>>,
     cache_order: std::collections::VecDeque<String>,
 }
@@ -153,7 +173,7 @@ impl SearchIndex {
     fn set(&self, set: usize) -> SetText<'_> {
         let (part, at) = (&self.parts[set / self.part_sets], set % self.part_sets);
         let base = self.diff_base[set - at];
-        SetText { part, fields: &part.fields[at], first: (self.diff_base[set] - base) as usize, end: (self.diff_base[set + 1] - base) as usize }
+        SetText { part, fields: &part.fields[at], first: (self.diff_base[set] - base) as usize }
     }
 
     pub fn clear_cache(&mut self) {
@@ -178,6 +198,10 @@ impl SearchIndex {
             // the longest cached prefix of the term bounds what can match
             let term = f.folded_term();
             let prefix = (1..term.len()).rev().filter(|&l| term.is_char_boundary(l)).find_map(|l| self.cache.get(&term[..l]).cloned());
+            // A very broad prefix costs more to revisit one difficulty at a time
+            // than scanning the contiguous text. Either path produces the same bits.
+            let plain = !term.is_empty() && !term.contains('\0');
+            let prefix = prefix.filter(|hits| !plain || hits.iter().map(|w| w.count_ones()).sum::<u32>() <= self.diff_base[n_sets] / 2);
             match prefix {
                 Some(cand) => {
                     let mut cur_set = 0usize;
@@ -204,23 +228,20 @@ impl SearchIndex {
                         }
                     }
                 }
+                None if plain => {
+                    for (p, part) in self.parts.iter().enumerate() {
+                        part.find_term(&finder, &self.diff_base[p * self.part_sets..], &mut out);
+                    }
+                }
                 None => {
+                    // Empty terms and literal NULs need the original field boundaries.
                     for si in 0..n_sets {
                         let (a, b) = (self.diff_base[si] as usize, self.diff_base[si + 1] as usize);
                         let set = self.set(si);
                         let in_hay = finder.find(set.hay().as_bytes()).is_some();
-                        if !in_hay && finder.find(set.names().as_bytes()).is_none() {
-                            continue;
-                        }
-                        if in_hay {
-                            for i in a..b {
+                        for i in a..b {
+                            if in_hay || finder.find(set.diff_name(i - a).as_bytes()).is_some() {
                                 set_bit(&mut out, i);
-                            }
-                        } else {
-                            for i in a..b {
-                                if finder.find(set.diff_name(i - a).as_bytes()).is_some() {
-                                    set_bit(&mut out, i);
-                                }
                             }
                         }
                     }
@@ -621,6 +642,30 @@ mod tests {
     fn flat_bits(index: &mut SearchIndex, term: &str) -> Vec<usize> {
         let bits = index.term_bits(&OptionalTextFilter::new(term));
         (0..index.diff_base[index.diff_base.len() - 1] as usize).filter(|&i| bit(&bits, i)).collect()
+    }
+
+    #[test]
+    fn part_scans_match_per_field_search_across_empty_sets_and_duplicate_names() {
+        let mut rng = Rng(0x3d86_c013_8479_6cb4);
+        let mut sets = generated_sets(&mut rng, 1027);
+        for (i, s) in sets.iter_mut().enumerate() {
+            if i % 17 == 0 {
+                s.difficulties = Vec::new().into();
+                s.tags = "桜".into();
+            } else if i % 5 == 0 {
+                s.difficulties = ["", "桜猫", "桜猫", "猫", "hardhard"].map(|name| {
+                    super::super::data::DifficultyInfo { name: name.into(), ..Default::default() }
+                }).to_vec().into();
+            }
+        }
+        let mut index = SearchIndex::new(&sets);
+        for terms in [["桜", "桜猫"], ["a", "ar"], ["hard", "hardhard"], ["猫", "猫h"], ["", "s\0i"]] {
+            index.clear_cache();
+            for term in terms {
+                let f = OptionalTextFilter::new(term);
+                assert_eq!(flat_bits(&mut index, term), old_reference(&sets, f.folded_term()), "{term:?}");
+            }
+        }
     }
 
     #[test]

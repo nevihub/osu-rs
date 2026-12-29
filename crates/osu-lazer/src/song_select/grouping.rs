@@ -181,28 +181,33 @@ fn plural(n: i32, one: &str, many: &str) -> String {
     if n == 1 { one.replace("{0}", &n.to_string()) } else { many.replace("{0}", &n.to_string()) }
 }
 
+// lazer: BeatmapCarouselFilterGrouping.cs getGroupsBy. A date leaves its
+// current group exactly at the upper bound. The last two groups are older
+// dates and maps that were never played.
+const DATE_LIMITS: [i64; 8] = [1, 2, 7, 30, 60, 90, 120, 150];
+pub(super) const DATE_GROUPS: usize = DATE_LIMITS.len() + 2;
+
+pub(super) fn date_bucket(date_ms: Option<i64>, now_ms: i64) -> (usize, i64) {
+    const DAY: i64 = 86_400_000;
+    let Some(date) = date_ms else { return (DATE_GROUPS - 1, i64::MAX) };
+    let days = now_ms.saturating_sub(date) as f64 / DAY as f64;
+    let bucket = DATE_LIMITS.partition_point(|&limit| days >= limit as f64);
+    let until = DATE_LIMITS.get(bucket).map_or(i64::MAX, |limit| date.saturating_add(limit * DAY));
+    (bucket, until)
+}
+
 fn by_date(date_ms: i64, now_ms: i64) -> GroupDef {
-    let days = (now_ms - date_ms) as f64 / 86_400_000.0;
-    if days < 1.0 {
-        return GroupDef::new(0, "Today");
-    }
-    if days < 2.0 {
-        return GroupDef::new(1, "Yesterday");
-    }
-    if days < 7.0 {
-        return GroupDef::new(2, "Last week");
-    }
-    if days < 30.0 {
-        return GroupDef::new(3, "Last month");
-    }
-    let mut i = 60;
-    while i <= 150 {
-        if days < i as f64 {
-            return GroupDef::new(i, plural(i / 30 - 1, "{0} month ago", "{0} months ago"));
+    match date_bucket(Some(date_ms), now_ms).0 {
+        0 => GroupDef::new(0, "Today"),
+        1 => GroupDef::new(1, "Yesterday"),
+        2 => GroupDef::new(2, "Last week"),
+        3 => GroupDef::new(3, "Last month"),
+        i if i < DATE_LIMITS.len() => {
+            let limit = DATE_LIMITS[i] as i32;
+            GroupDef::new(limit, plural(limit / 30 - 1, "{0} month ago", "{0} months ago"))
         }
-        i += 30;
+        _ => GroupDef::new(151, plural(5, "Over {0} month ago", "Over {0} months ago")),
     }
-    GroupDef::new(151, plural(5, "Over {0} month ago", "Over {0} months ago"))
 }
 
 /// The proleptic Gregorian year of a day count since 1970-01-01 (Howard Hinnant's `civil_from_days`).
@@ -315,6 +320,30 @@ mod tests {
         assert_eq!(by_date(now - 3 * 86_400_000, now).title, "Last week");
         assert_eq!(by_date(now - 45 * 86_400_000, now).title, "1 month ago");
         assert_eq!(by_date(now - 400 * 86_400_000, now).title, "Over 5 months ago");
+    }
+
+    #[test]
+    fn next_date_boundary_is_the_first_title_change_after_now() {
+        const DAY: i64 = 86_400_000;
+        let at = |date: i64, t: i64| {
+            let d = by_date(date, t);
+            (d.order, d.title)
+        };
+        // Dates and offsets spread over every bucket, both sides of every threshold, and ahead of the date.
+        for date in [0, 1_700_000_000_000, -3 * DAY, 951_782_400_000] {
+            for step in -16..=1600i64 {
+                let now = date + step * (DAY / 4);
+                let here = at(date, now);
+                let (_, boundary) = date_bucket(Some(date), now);
+                if boundary == i64::MAX {
+                    assert_eq!(at(date, now + 400 * DAY), here, "the last bucket never changes: date {date}, now {now}");
+                } else {
+                    assert!(boundary > now, "date {date}, now {now}, boundary {boundary}");
+                    assert_eq!(at(date, boundary - 1), here, "same bucket just before the boundary: date {date}, now {now}");
+                    assert_ne!(at(date, boundary), here, "the bucket changes at the boundary: date {date}, now {now}");
+                }
+            }
+        }
     }
 
     #[test]

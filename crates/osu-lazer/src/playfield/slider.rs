@@ -8,6 +8,7 @@
 //! judge in osu-judge is the input manager: `Tracking` and the nested results come from it), the editor's `SuppressHitAnimations`.
 
 use super::dho::{apply_dim, base_initial, result_name, run_update_state, StateHooks, Timing};
+use super::follow_points::FollowPointPrep;
 use super::nested::{Nested, NestedPool};
 use super::PlayfieldAssets;
 use crate::argon::colour::{darken, opacity};
@@ -162,8 +163,10 @@ impl SliderPrep {
     }
 }
 
-/// What a play prepares once per map: every slider's [`SliderPrep`] and the map's sample names in the name cache. A playfield
-/// rebuilt in the same play (a seek, a section loop, a restart) takes it over from the one before when [`MapPrep::fits`].
+/// What a play prepares once per map: every slider's [`SliderPrep`], the objects in the order their drawables are due, the
+/// follow points' lifetimes and birth order, and the map's sample names in the name cache. A playfield rebuilt in the same
+/// play (a seek, a section loop, a restart) takes it over from the one before when [`MapPrep::fits`]: the orders come from
+/// the map alone, whose identity `fits` pins by address, so a rebuilt playfield shares both orders.
 pub struct MapPrep {
     /// Held, so its address stays its own: mods and difficulty overrides make a new map.
     map: Arc<PlayableBeatmap>,
@@ -172,6 +175,10 @@ pub struct MapPrep {
     sample_names: Option<Arc<HashSet<String>>>,
     /// One per object of the map, `None` for circles and spinners.
     pub sliders: Vec<Option<SliderPrep>>,
+    /// The objects by (`start_time - time_preempt`, then index): the order a fresh playfield sorted for itself.
+    pub(super) pending: Arc<Vec<usize>>,
+    /// The follow points' lifetimes and birth order, from the objects alone (see [`FollowPointPrep`]).
+    pub(super) follow_points: FollowPointPrep,
 }
 
 impl MapPrep {
@@ -181,10 +188,13 @@ impl MapPrep {
             HitObjectKind::Slider(s) => Some(SliderPrep::precompute(s, o.scale, look.1, look.2, look.3, skin)),
             _ => None,
         }).collect();
+        let mut pending: Vec<usize> = (0..map.objects.len()).collect();
+        pending.sort_by(|&a, &b| (map.objects[a].start_time - map.objects[a].time_preempt).total_cmp(&(map.objects[b].start_time - map.objects[b].time_preempt)).then(a.cmp(&b)));
+        let follow_points = FollowPointPrep::prepare(&map.objects);
         // the resolved sample names of every sample of the map, once here, so creating a drawable during
         // play only clones the cached `Arc` (see `argon::samples::cached_name`)
         crate::argon::samples::warm_sample_names(&map.objects);
-        MapPrep { map, look, sample_lengths: skin.sample_lengths.clone(), sample_names: skin.sample_names.clone(), sliders }
+        MapPrep { map, look, sample_lengths: skin.sample_lengths.clone(), sample_names: skin.sample_names.clone(), sliders, pending: Arc::new(pending), follow_points }
     }
 
     /// Everything of the skin [`SliderPrep::precompute`] reads besides the samples: the kind, whether the body has the legacy and

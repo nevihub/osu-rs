@@ -2,6 +2,7 @@ mod all_judged;
 mod boundaries;
 mod golden_judge;
 mod replay_passes;
+mod reset_seek;
 mod rules;
 mod score_health;
 mod slider_tracking;

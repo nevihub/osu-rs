@@ -287,6 +287,8 @@ struct State {
     alive: Vec<usize>,
     /// Next object that has not been made alive yet.
     next_spawn: usize,
+    /// A seek can skip objects outside the spawned prefix only if starts are out of order.
+    starts_sorted: bool,
     /// `Time.Current` of the frame being processed (negative infinity before the first frame).
     now: f64,
     cursor: Vec2,
@@ -356,8 +358,12 @@ fn max_alive(map: &PlayableBeatmap) -> usize {
 impl Judge {
     pub fn new(map: Arc<PlayableBeatmap>) -> Self {
         let mut objs = Vec::with_capacity(map.objects.len());
+        let mut starts_sorted = true;
+        let mut prev_start = f64::NEG_INFINITY;
 
         for o in &map.objects {
+            starts_sorted &= prev_start <= o.start_time;
+            prev_start = o.start_time;
             objs.push(Obj {
                 phase: Phase::Waiting,
                 res: None,
@@ -411,6 +417,7 @@ impl Judge {
             unjudged,
             alive,
             next_spawn: 0,
+            starts_sorted,
             now: f64::NEG_INFINITY,
             cursor: Vec2::ZERO,
             have_cursor: false,
@@ -733,7 +740,10 @@ impl Judge {
 
 impl State {
     fn reset(&mut self) {
-        for o in self.objs.iter_mut() {
+        // On a sorted map only the spawned prefix can have been judged or skipped.
+        // Unsorted maps can have scattered skips after a seek, so clear those in full.
+        let upto = if self.starts_sorted { self.next_spawn } else { self.objs.len() };
+        for o in &mut self.objs[..upto] {
             o.phase = Phase::Waiting;
             o.res = None;
             o.hit_action = None;
@@ -761,7 +771,7 @@ impl State {
             }
         }
 
-        // The loop above left every object with no result and not skipped, so every one counts again.
+        // Nothing is judged or skipped after a reset.
         self.unjudged = self.objs.len();
         self.alive.clear();
         self.next_spawn = 0;
@@ -797,16 +807,24 @@ impl State {
     }
 
     fn seek(&mut self, m: &PlayableBeatmap, time: f64) {
-        for (i, o) in m.objects.iter().enumerate() {
-            if o.start_time < time {
+        if self.starts_sorted {
+            let past = m.objects.partition_point(|o| o.start_time < time);
+            for i in 0..past {
                 self.mark_skipped(i);
+            }
+            self.next_spawn = past;
+        } else {
+            for (i, o) in m.objects.iter().enumerate() {
+                if o.start_time < time {
+                    self.mark_skipped(i);
+                }
             }
         }
 
         self.now = time;
         // Input runs before spawning on the next pass. Finish the seek with the visible
         // objects ready so a press exactly at A can hit, even with no loop lead-in.
-        // This also advances past the skipped prefix, without generating input or results.
+        // This also advances past any skipped objects, without generating input or results.
         self.lifetime_phase(m, time);
     }
 
