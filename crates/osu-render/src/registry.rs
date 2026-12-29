@@ -161,7 +161,7 @@ pub(crate) fn register_ui_glyph(store: crate::UiStore, name: &str, glyph: GlyphC
 
 /// The straight RGBA pixels of a picture file.
 pub fn read_ui_file(file: &Path) -> Option<(Arc<[u8]>, u32, u32)> {
-    let img = image::load_from_memory(&std::fs::read(file).ok()?).ok()?.to_rgba8();
+    let img = image::load_from_memory(&std::fs::read(file).ok()?).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     Some((img.into_raw().into(), w, h))
 }

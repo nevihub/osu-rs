@@ -132,7 +132,7 @@ impl BmFontData {
     /// smaller pictures (Lanczos, one thread each).
     pub fn decode(bin: &[u8], page_png: &[u8]) -> Option<Self> {
         let metrics = BmMetrics::parse(bin)?;
-        let page = image::load_from_memory(page_png).ok()?.to_rgba8();
+        let page = image::load_from_memory(page_png).ok()?.into_rgba8();
         let (w, h) = page.dimensions();
         let make = |scale: f32| -> (f32, u32, u32, PackedAlpha) {
             let (lw, lh) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));

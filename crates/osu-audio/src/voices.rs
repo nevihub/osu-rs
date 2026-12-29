@@ -410,6 +410,34 @@ impl LoopPlayer {
         }
     }
 
+    #[inline]
+    fn gains(&mut self, gain: f32) -> (f32, f32, f32) {
+        // Pan gains only change when the balance moves; the volume gain only when the
+        // (lerping) volume or the block gain does. The envelope still applies per frame.
+        let (gl, gr) = if self.pan_valid && self.cached_bal == self.bal {
+            (self.cached_gl, self.cached_gr)
+        } else {
+            let p = pan_gains(self.bal);
+            self.cached_bal = self.bal;
+            self.cached_gl = p.0;
+            self.cached_gr = p.1;
+            self.pan_valid = true;
+            p
+        };
+        let g0 = if self.g0_valid && self.cached_vol == self.vol && self.cached_gain == gain {
+            self.cached_g0
+        } else {
+            let v = self.vol * gain;
+            self.cached_vol = self.vol;
+            self.cached_gain = gain;
+            self.cached_g0 = v;
+            self.g0_valid = true;
+            v
+        };
+        let g = g0 * self.env;
+        (gl, gr, g)
+    }
+
     /// Adds `n` frames of this loop to the interleaved stereo `acc`. `sample` is `None`
     /// when the slot's sample is missing or silent (the loop then only keeps time).
     #[allow(clippy::too_many_arguments)]
@@ -437,6 +465,37 @@ impl LoopPlayer {
                 let nfr = s.frames;
                 let nfr_fixed = (nfr as u64) << 32;
                 let d = &s.samples[..];
+                // At unit speed a settled loop only has to mix a run up to each wrap.
+                let idx = (self.pos >> 32) as usize;
+                if n > 0 && !self.stopping && self.env == 1.0
+                    && d_vol == 0.0 && d_bal == 0.0 && d_ratio == 0.0
+                    && self.ratio == 1.0 && self.pos as u32 == 0 && idx < nfr
+                {
+                    // Apply the first zero increments too, to preserve the sign of zero.
+                    self.vol += d_vol;
+                    self.bal += d_bal;
+                    self.cached_ratio_bits = self.ratio.to_bits();
+                    self.cached_step = LOOP_ONE;
+                    let (gl, gr, g) = self.gains(gain);
+                    let samples = &d.as_chunks::<2>().0[..nfr];
+                    let mut dst = &mut acc.as_chunks_mut::<2>().0[..n];
+                    let mut offset = idx;
+                    while !dst.is_empty() {
+                        let count = (nfr - offset).min(dst.len());
+                        let (head, rest) = dst.split_at_mut(count);
+                        for (frame, sample) in head.iter_mut().zip(&samples[offset..offset + count]) {
+                            frame[0] += sample[0] * g * gl;
+                            frame[1] += sample[1] * g * gr;
+                        }
+                        offset += count;
+                        if offset == nfr {
+                            offset = 0;
+                        }
+                        dst = rest;
+                    }
+                    self.pos = (offset as u64) << 32;
+                    return;
+                }
                 for k in 0..n {
                     self.vol += d_vol;
                     self.bal += d_bal;
@@ -480,29 +539,7 @@ impl LoopPlayer {
                         );
                         (l, r)
                     };
-                    // Pan gains only change when the balance moves; the volume gain only when the
-                    // (lerping) volume or the block gain does. The envelope still applies per frame.
-                    let (gl, gr) = if self.pan_valid && self.cached_bal == self.bal {
-                        (self.cached_gl, self.cached_gr)
-                    } else {
-                        let p = pan_gains(self.bal);
-                        self.cached_bal = self.bal;
-                        self.cached_gl = p.0;
-                        self.cached_gr = p.1;
-                        self.pan_valid = true;
-                        p
-                    };
-                    let g0 = if self.g0_valid && self.cached_vol == self.vol && self.cached_gain == gain {
-                        self.cached_g0
-                    } else {
-                        let v = self.vol * gain;
-                        self.cached_vol = self.vol;
-                        self.cached_gain = gain;
-                        self.cached_g0 = v;
-                        self.g0_valid = true;
-                        v
-                    };
-                    let g = g0 * self.env;
+                    let (gl, gr, g) = self.gains(gain);
                     acc[k * 2] += l * g * gl;
                     acc[k * 2 + 1] += r * g * gr;
                     self.pos = self.pos.wrapping_add(step);
@@ -535,6 +572,40 @@ impl LoopPlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settled_loop_matches_scalar_mix_across_wraps_and_gain_changes() {
+        let bank = LoopBank::new();
+        let slot = &bank.slots[0];
+        let frames = 37;
+        let samples = (0..frames * 2).map(|i| (i as f32 - 28.0) / 64.0).collect::<Vec<_>>();
+        let sample = SampleBuffer { samples: samples.into(), frames, concurrency: 1 };
+        for (vol, bal) in [(0.7, -0.3), (-0.0, -0.0), (1.0, 0.45)] {
+            let mut player = LoopPlayer::new();
+            player.running = true;
+            player.vol = vol;
+            player.tgt_vol = vol;
+            player.bal = bal;
+            player.tgt_bal = bal;
+            player.env = 1.0;
+            player.pos = 29 << 32;
+            let mut at = 29;
+            for (n, gain) in [(8, 0.9), (377, 0.4), (1, 1.0), (480, 0.9)] {
+                let mut acc: Vec<f32> = (0..2 * n).map(|i| if i % 5 == 0 { -0.0 } else { 0.125 }).collect();
+                let mut expected = acc.clone();
+                let (gl, gr) = pan_gains(bal + 0.0);
+                let g = (vol + 0.0) * gain;
+                for frame in expected.as_chunks_mut::<2>().0 {
+                    frame[0] += sample.samples[at * 2] * g * gl;
+                    frame[1] += sample.samples[at * 2 + 1] * g * gr;
+                    at = (at + 1) % frames;
+                }
+                player.render_add(slot, Some(&sample), &mut acc, n, gain, 48_000);
+                assert_eq!(player.pos, (at as u64) << 32);
+                assert!(acc.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        }
+    }
 
     #[test]
     fn pan_law_keeps_the_near_channel_and_cuts_the_far_one() {

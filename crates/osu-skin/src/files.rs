@@ -1,6 +1,7 @@
 //! A skin's files: a case-insensitive name -> bytes map, the way lazer's `RealmBackedResourceStore` does it.
 
 use crate::SkinError;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +37,9 @@ pub(crate) struct Entry {
 pub struct FileSet {
     map: HashMap<String, Entry>,
 }
+
+/// Reading a packed file can borrow the bytes until a caller needs to keep them.
+type FileContents<'a> = (&'a str, Cow<'a, [u8]>);
 
 impl FileSet {
     pub fn new() -> Self {
@@ -88,12 +92,12 @@ impl FileSet {
 
     /// Reads the file. A file that is listed but missing on disk reads as `None` (lazer's storage
     /// returns no stream for it, so the lookup carries on with the next candidate); any other I/O error is an error.
-    pub(crate) fn read(&self, name: &str) -> Result<Option<(String, Vec<u8>)>, SkinError> {
+    pub(crate) fn read(&self, name: &str) -> Result<Option<FileContents<'_>>, SkinError> {
         let Some(e) = self.map.get(&lookup_key(name)) else { return Ok(None) };
         match &e.blob {
-            Blob::Memory(b) => Ok(Some((e.name.clone(), b.as_ref().clone()))),
+            Blob::Memory(b) => Ok(Some((&e.name, Cow::Borrowed(b.as_slice())))),
             Blob::Path(p) => match std::fs::read(p) {
-                Ok(b) => Ok(Some((e.name.clone(), b))),
+                Ok(b) => Ok(Some((&e.name, Cow::Owned(b)))),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(err) => Err(SkinError::io(p, err)),
             },

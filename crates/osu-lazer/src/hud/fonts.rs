@@ -44,7 +44,7 @@ pub fn counter_font_store(assets: &Path, kind: CounterLookup) -> Result<FontStor
     for &c in chars {
         let name = lookup_name(kind, c);
         let path = assets.join(format!("Textures.Gameplay.Fonts.argon-counter-{name}.png"));
-        let img = image::open(&path).map_err(|e| FontError(format!("{}: {e}", path.display())))?.to_rgba8();
+        let img = image::open(&path).map_err(|e| FontError(format!("{}: {e}", path.display())))?.into_rgba8();
         images.push((c, img));
     }
     let height = images.iter().map(|(_, i)| i.height()).max().unwrap_or(1);

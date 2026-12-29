@@ -50,7 +50,7 @@ pub fn reserve_slots(r: &mut Renderer, menu: &mut Menu) {
 
 pub fn prepare(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     let img = image::load_from_memory(bytes).ok()?;
-    Some(img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
+    Some(img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).into_rgba8().into_raw())
 }
 
 // lazer: BeatmapBackground.cs BeatmapBackground.load

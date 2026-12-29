@@ -21,7 +21,7 @@
 
 use osu_core::{HitObjectKind, HitSample, NestedKind, PlayableBeatmap, SampleName, Vec2, PLAYFIELD_SIZE};
 use osu_skin::{fallback_sample_names, Skin};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// lazer: `DrawableHitObject.MINIMUM_SAMPLE_VOLUME`.
@@ -432,11 +432,13 @@ impl Layers for SkinLayers {
 pub fn beatmap_skin(map: &PlayableBeatmap, osu: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Skin {
     let mut files = osu_skin::FileSet::new();
     files.insert_memory("skin.ini", osu.to_vec());
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
+    let mut asked = HashSet::new();
     let mut probe = |name: &str, files: &mut osu_skin::FileSet| {
-        if !seen.insert(name.to_string()) {
+        if seen.contains(name) {
             return;
         }
+        seen.insert(name.to_string());
         let mut cands = vec![name.to_string()];
         cands.extend(osu_skin::SAMPLE_EXTENSIONS.iter().map(|e| format!("{name}.{e}")));
         for c in cands {
@@ -446,7 +448,7 @@ pub fn beatmap_skin(map: &PlayableBeatmap, osu: &[u8], read: &dyn Fn(&str) -> Op
         }
     };
     let mut ask = |s: &HitSample, files: &mut osu_skin::FileSet| {
-        if s.use_beatmap_samples {
+        if s.use_beatmap_samples && asked.insert(SampleKey::of(s)) {
             for n in legacy_lookup_names(s, true) {
                 probe(&n, files);
             }
@@ -497,10 +499,35 @@ pub fn sample_volume(s: &HitSample) -> f32 {
     s.volume.clamp(MINIMUM_SAMPLE_VOLUME, 100) as f32 / 100.0
 }
 
+/// The fields used by HitSample::lookup_names and the layer switches.
+/// Volume and position belong to each cue, even when it shares the file.
+#[derive(PartialEq, Eq, Hash)]
+struct SampleKey {
+    name: SampleName,
+    bank: osu_core::Bank,
+    suffix: Option<i32>,
+    filename: Option<Arc<str>>,
+    layered: bool,
+    use_beatmap_samples: bool,
+}
+
+impl SampleKey {
+    fn of(s: &HitSample) -> Self {
+        Self {
+            name: s.name,
+            bank: s.bank,
+            suffix: s.suffix,
+            filename: s.filename.clone(),
+            layered: s.layered,
+            use_beatmap_samples: s.use_beatmap_samples,
+        }
+    }
+}
+
 struct Builder<'a> {
     layers: &'a dyn Layers,
     set: PlanSettings,
-    memo: HashMap<String, usize>,
+    memo: HashMap<SampleKey, usize>,
     resolutions: Vec<(Outcome, Arc<str>, Option<u32>)>,
     files: Vec<PlanFile>,
     file_index: HashMap<(Layer, String), u32>,
@@ -508,18 +535,6 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn key(s: &HitSample) -> String {
-        let mut k = String::new();
-        for n in s.lookup_names() {
-            k.push_str(&n.to_string());
-            k.push('|');
-        }
-        k.push_str(s.name.as_str());
-        k.push(if s.layered { 'L' } else { 'l' });
-        k.push(if s.use_beatmap_samples { 'B' } else { 'b' });
-        k
-    }
-
     fn file(&mut self, layer: Layer, name: String, bytes: Vec<u8>) -> u32 {
         let next = self.files.len() as u32;
         let id = *self.file_index.entry((layer, name.clone())).or_insert(next);
@@ -543,7 +558,7 @@ impl Builder<'_> {
 
     /// One cue for `s`, to be played with `balance`.
     fn cue(&mut self, s: &HitSample, balance: f32) -> Result<(), String> {
-        let key = Self::key(s);
+        let key = SampleKey::of(s);
         let at = match self.memo.get(&key) {
             Some(&i) => i,
             None => {
@@ -766,5 +781,55 @@ mod tests {
         // BeatmapHitsounds off leaves no classic fallback: the built-in skin's own resource answers.
         let without_fallback = SkinLayers { fallback: None, builtin: Some(Builtin::Argon), resources: resources(), ..Default::default() };
         assert_eq!(without_fallback.hit(&s).unwrap().outcome, Outcome::Found(Layer::Resources));
+    }
+
+    struct CountingLayers(std::cell::Cell<usize>);
+
+    impl Layers for CountingLayers {
+        fn hit(&self, s: &HitSample) -> Result<Resolved, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(Resolved {
+                outcome: Outcome::NotFound,
+                lookup: s.lookup_names().next().map_or_else(|| s.name.as_str().to_string(), |n| n.to_string()),
+                file: None,
+            })
+        }
+
+        fn plain(&self, name: &str) -> Result<Resolved, String> {
+            Ok(Resolved { outcome: Outcome::NotFound, lookup: name.to_string(), file: None })
+        }
+    }
+
+    #[test]
+    fn beatmap_skin_asks_for_each_distinct_lookup_once() {
+        use std::cell::RefCell;
+        // Three circles whose samples differ only in volume: their lookup names are the same.
+        let bytes = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0,1:0:2:50:\n256,192,2000,1,0,1:0:2:70:\n256,192,3000,1,0,1:0:2:0:\n";
+        let map = osu_core::load_playable(bytes, &osu_core::Mods::none()).unwrap();
+        let calls = RefCell::new(Vec::<String>::new());
+        let read = |name: &str| {
+            calls.borrow_mut().push(name.to_string());
+            if name == "normal-hitnormal2.wav" { Some(vec![1, 2, 3, 4]) } else { None }
+        };
+        let skin = beatmap_skin(&map, bytes, &read);
+        let calls = calls.borrow();
+        // One sample's names (3 names, the bare name and each extension), then combobreak's two.
+        assert_eq!(calls.len(), 20, "each distinct lookup name is read once, not once per object: {calls:?}");
+        assert_eq!(calls.iter().filter(|n| *n == "normal-hitnormal2.wav").count(), 1);
+        assert!(skin.files().contains("normal-hitnormal2.wav"));
+    }
+
+    #[test]
+    fn plan_memo_shares_a_resolution_across_volumes() {
+        let bytes = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0,1:0:0:50:\n256,192,2000,1,0,1:0:0:80:\n256,192,3000,1,0,2:0:0:80:\n";
+        let map = osu_core::load_playable(bytes, &osu_core::Mods::none()).unwrap();
+        let layers = CountingLayers(std::cell::Cell::new(0));
+        let plan = build(&map, &layers, PlanSettings { hitsound: 1.0, effect: 1.0, positional: 0.0, always_play_first_combo_break: false }).unwrap();
+        assert_eq!(layers.0.get(), 2, "normal and soft each resolve once");
+        assert_eq!(plan.cues.len(), 4, "one cue per circle plus combobreak");
+        assert_eq!(plan.cues[0].volume, 50.0 / 100.0);
+        assert_eq!(plan.cues[1].volume, 80.0 / 100.0);
+        assert_eq!(&*plan.cues[0].lookup, &*plan.cues[1].lookup);
+        assert_ne!(&*plan.cues[1].lookup, &*plan.cues[2].lookup);
     }
 }

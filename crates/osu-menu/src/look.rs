@@ -123,7 +123,7 @@ fn load_png(dir: &Path, name: &str) -> Option<Pic> {
     for (suffix, k) in [("@2x", 2.0f32), ("", 1.0)] {
         let Ok(bytes) = std::fs::read(dir.join(format!("{name}{suffix}.png"))) else { continue };
         let Ok(im) = image::load_from_memory(&bytes) else { continue };
-        let im = im.to_rgba8();
+        let im = im.into_rgba8();
         let (w, h) = im.dimensions();
         let img = osu_render::register_image(im.into_raw(), w, h)?;
         return Some(Pic { img, size: [w as f32 / k, h as f32 / k] });

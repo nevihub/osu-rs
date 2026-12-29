@@ -768,13 +768,13 @@ fn decode_background(bytes: &[u8]) -> Option<Decoded> {
     } else {
         img
     };
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let size = [rgba.width(), rgba.height()];
     Some(Decoded { rgba: rgba.into_raw(), size, cover })
 }
 
 pub(crate) fn loader_cover_pixels(img: &image::DynamicImage) -> Vec<u8> {
-    img.resize_to_fill(600, 120, image::imageops::FilterType::Triangle).to_rgba8().into_raw()
+    img.resize_to_fill(600, 120, image::imageops::FilterType::Triangle).into_rgba8().into_raw()
 }
 
 /// UI samples by lazer's name (`UI/cursor-tap`, `SongSelect/select-difficulty`), loaded from the extracted resources
@@ -1620,7 +1620,7 @@ impl LazerSelect {
 
 /// `Textures/Menu/menu-background-{display % 8 + 1}` as straight RGBA.
 pub(crate) fn menu_background_picture(assets: &Path, display: u32) -> Option<(Vec<u8>, [u32; 2])> {
-    let img = image::open(assets.join(format!("Textures.Menu.menu-background-{}.jpg", display % 8 + 1))).ok()?.to_rgba8();
+    let img = image::open(assets.join(format!("Textures.Menu.menu-background-{}.jpg", display % 8 + 1))).ok()?.into_rgba8();
     let size = [img.width(), img.height()];
     Some((img.into_raw(), size))
 }

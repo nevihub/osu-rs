@@ -484,7 +484,7 @@ pub(crate) fn default_texture_picture(assets: &Path, name: &str) -> Option<(Vec<
     for ext in ["jpg", "png"] {
         let path = assets.join(format!("{base}.{ext}"));
         if let Ok(img) = image::open(&path) {
-            let rgba = img.to_rgba8();
+            let rgba = img.into_rgba8();
             let size = [rgba.width(), rgba.height()];
             return Some((rgba.into_raw(), size));
         }
@@ -505,7 +505,7 @@ fn decode_rgba(bytes: &[u8]) -> Option<(Vec<u8>, [u32; 2])> {
     } else {
         img
     };
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let size = [rgba.width(), rgba.height()];
     Some((rgba.into_raw(), size))
 }

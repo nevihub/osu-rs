@@ -216,7 +216,7 @@ pub fn prepare_assets() -> Result<AssetSource, String> {
 }
 
 fn load_sprite(r: &mut Renderer, dir: &std::path::Path, file: &str, keep_color: bool) -> Option<Sprite> {
-    let img = image::open(dir.join(file)).ok()?.to_rgba8();
+    let img = image::open(dir.join(file)).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     let id = r.add_sprite(img.as_raw(), w, h, keep_color)?;
     Some(Sprite { id, size: [w as f32, h as f32] })
@@ -251,7 +251,7 @@ impl BitmapFont {
 
     pub(crate) fn read(dir: &std::path::Path, name: &str, charset: &str) -> Option<BitmapUpload> {
         let bin = std::fs::read(dir.join(format!("{name}.bin"))).ok()?;
-        let page = image::open(dir.join(format!("{name}_0.png"))).ok()?.to_rgba8();
+        let page = image::open(dir.join(format!("{name}_0.png"))).ok()?.into_rgba8();
         if bin.len() < 4 || &bin[..3] != b"BMF" {
             return None;
         }

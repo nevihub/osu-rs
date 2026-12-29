@@ -73,7 +73,7 @@ fn decode_panel(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     }
     let (y, band) = panel_band(img.width(), img.height());
     let img = img.crop_imm(0, y, img.width(), band);
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
     // Move the pixel buffer out instead of cloning it: the decode's copy is the only one sent on.
     Some((rgba.into_raw(), w, h))

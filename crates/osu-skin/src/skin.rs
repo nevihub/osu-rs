@@ -192,9 +192,12 @@ impl Skin {
     fn load(&self, component: &str, file_name: &str) -> Result<Option<Texture>, SkinError> {
         for cand in [file_name.to_string(), format!("{file_name}.png"), format!("{file_name}.jpg")] {
             if let Some((listed, bytes)) = self.files.read(&cand)? {
-                return Ok(match decode(&bytes) {
+                let decoded = decode(&bytes);
+                // Release a disk read before allocating the shared pixel buffer.
+                drop(bytes);
+                return Ok(match decoded {
                     Some((width, height, rgba)) => {
-                        Some(Texture { name: component.to_string(), file: listed, source: self.id, width, height, scale: 1.0, rgba: Arc::from(rgba.into_boxed_slice()) })
+                        Some(Texture { name: component.to_string(), file: listed.to_owned(), source: self.id, width, height, scale: 1.0, rgba: Arc::from(rgba.into_boxed_slice()) })
                     }
                     None => {
                         self.problems.lock().unwrap().push(format!("{listed}: not a readable PNG/JPEG image"));
@@ -240,7 +243,7 @@ impl Skin {
             for f in files {
                 if let Some((listed, bytes)) = self.files.read(&f)? {
                     let silent = is_silent(&bytes);
-                    return Ok(Some(Sample { lookup: lookup.clone(), file: Some(listed), bytes, silent }));
+                    return Ok(Some(Sample { lookup: lookup.clone(), file: Some(listed.to_owned()), bytes: bytes.into_owned(), silent }));
                 }
             }
         }

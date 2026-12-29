@@ -458,7 +458,7 @@ impl FolderSkin {
         for (suffix, scale) in [("@2x", 2.0), ("", 1.0)] {
             let stem = format!("{name}{suffix}");
             let Ok(bytes) = std::fs::read(self.dir.join(format!("{stem}.png"))) else { continue };
-            let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
             let (width, height) = img.dimensions();
             return Some(SkinImage { name: stem, width, height, scale, rgba: std::sync::Arc::from(img.into_raw().into_boxed_slice()) });
         }

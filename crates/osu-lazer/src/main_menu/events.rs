@@ -94,7 +94,7 @@ fn intro_logo_cache() -> &'static IntroLogoCache {
 fn decode_png_rgba(dir: &Path, name: &str) -> Option<(Vec<u8>, u32, u32)> {
     let file = format!("Textures.{}.png", name.replace('/', "."));
     let bytes = std::fs::read(dir.join(file)).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     Some((img.into_raw(), w, h))
 }

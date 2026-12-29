@@ -110,7 +110,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
     let img = reader.decode().ok()?;
-    let mut rgba = img.to_rgba8();
+    // An RGBA8 PNG already owns the pixels we need.
+    let mut rgba = img.into_rgba8();
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
         return None;
@@ -176,5 +177,20 @@ mod tests {
         let mut bytes = Vec::new();
         img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
         assert_eq!(decode(&bytes).map(|(w, h, rgba)| (w, h, rgba.len())), Some((3, 2, 3 * 2 * 4)));
+    }
+
+    #[test]
+    fn decoding_keeps_the_exact_pixels_of_rgba_and_rgb_pictures() {
+        // RGBA8 (the usual skin PNG): the consumed decode buffer is returned pixel for pixel, straight alpha.
+        let rgba_px: Vec<u8> = vec![255, 0, 0, 0, 0, 255, 0, 128, 0, 0, 255, 255, 9, 8, 7, 6];
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(2, 2, rgba_px.clone()).unwrap());
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        assert_eq!(decode(&bytes), Some((2, 2, rgba_px)));
+        // RGB8: the same conversion `to_rgba8` made, alpha filled with 255.
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(2, 2, vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]).unwrap());
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        assert_eq!(decode(&bytes), Some((2, 2, vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255])));
     }
 }
