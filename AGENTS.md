@@ -21,6 +21,8 @@ Before changing crates, check [ownership and allowed dependencies](docs/ARCHITEC
 
 Before helpers or long jobs, follow [machine selection and load limits](docs/MACHINES.md).
 
+For requests like "improve performance", "make it faster" or "reduce stutter", follow the [performance workflow](tools/bench/PERFORMANCE.md) automatically. Choose the bottleneck from measurements. The user need not name a skill, metric or file.
+
 Within scope and permissions, continue through checks, merges, local installs and the next ready checklist items. Fix and verify discovered issues in the same run until only user blockers remain. Continue independent work while questions are open. Ask for product decisions, elevation, user-only inputs, history rewrites, tags or releases, top-level V: deletions, user data or settings changes and external submissions beyond authorized pushes.
 
 ## Verification and delivery

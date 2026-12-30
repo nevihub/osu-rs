@@ -2,12 +2,6 @@
 name: optimize-sliders
 description: Run a bounded T3 agent optimization experiment for osu-rs slider construction when the user requests an agent search or a faster slider path. Requires T3 delegation. Produces a proposed patch for review.
 ---
-
-Read AGENTS.md, docs/MACHINES.md and tools/bench/slider_search/README.md. Use the active T3 thread as coordinator. Use the configured T3 agents and subscription, without provider keys or an external daemon. If delegation is unavailable, report that limitation.
-
-1. Check machine load and choose one eligible host for all timings. Create a unique scratch directory under .verify-state. Keep the coordinator's original crates/osu-core/src/approx.rs and the 16 reference maps fixed throughout.
-2. Use orchestrator_capabilities before the first T3 delegate_task in this thread. Ask an implementation agent to read approx.rs and write **only** a complete replacement in the scratch directory as round1.rs. Ask for a specific hypothesis about reducing work in b_spline_to_piecewise_linear or its private helpers. Preserve arithmetic order, parity and tests. No Git, builds, extra helpers or game launches by the proposer.
-3. Read the full diff before compiling. Reject unrelated edits, unsafe code, I/O, benchmark detection, test changes or new dependencies. These are native programs running with your permissions. Only run trusted, inspected sources. On a remote host copy the exact source snapshot, maps, runner and inspected proposals to a private directory. Run from that root with python3 on Unix.
-4. Run `python -I tools/bench/slider_search/search.py --agent <round1.rs> --train-only`. Read results.json in the printed directory. Give a second T3 agent the original, first proposal, hypothesis, measured training result or rejection and relevant compiler errors. Ask for round2.rs under the same constraints. Inspect again. Stop after two proposals unless the user set another budget. Never feed holdout timings into refinement.
-5. Rerun with `--agent <round1.rs> --agent <round2.rs>` and no training flag, omitting rejected proposals. Agent numbers follow argument order. Keep the original on an error, geometry mismatch or insufficient wins. If there is a candidate.patch, check it against the original checkout. Run the repository's crate checks including golden comparisons on the isolated candidate before recommending adoption.
-6. Request an independent read-only Opus Low review through T3 of any candidate proposed for adoption. Provide the exact diff, baseline, reports and check logs. Report the machine, command, paired timings, correctness limits and verdict. Leave game source and installation untouched. A separate adoption request follows normal merge rules.
+Follow the [shared performance workflow](../../../tools/bench/PERFORMANCE.md)
+with the sliders target for slider construction. Use approx.rs and the real map loader.
+For a broad performance request let the measurements choose the target instead.

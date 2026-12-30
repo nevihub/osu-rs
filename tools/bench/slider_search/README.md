@@ -1,4 +1,27 @@
-# Search for faster slider construction
+# Profile and optimize map loading
+
+In T3, "improve performance" starts the [performance workflow](../PERFORMANCE.md).
+The commands here cover CPU map loading only. To identify a target run
+`python -I tools/bench/slider_search/search.py --profile`. The temporary build measures
+60 loads of long_hard after one warmup. profile.json lists median milliseconds for input
+validation and raw reading, legacy decoding, building objects and storyboard scanning.
+The largest stage suggests a starting point. Raw reading includes third-party parsing,
+so inspect the local decoder callbacks before changing that stage. Timers and logging
+are absent from candidate comparisons.
+
+| --target | File in crates/osu-core/src | Work |
+| --- | --- | --- |
+| decode | legacy.rs | Parse lines and convert objects |
+| build | beatmap.rs | Construct playable objects |
+| storyboard | storyboard_start.rs | Scan for the earliest event |
+| samples | samples.rs | Convert hit sounds |
+| timing | timing.rs | Build and query control points |
+| stacking | stacking.rs | Position overlapping objects |
+| sliders | approx.rs | Construct slider curves |
+
+For example, use `--target decode --agent round1.rs --train-only` for decoder feedback.
+Each non-slider target requires a reviewed proposal. Without arguments the original
+six-version slider experiment runs.
 
 From the repository root run `python -I tools/bench/slider_search/search.py` (python3 on macOS).
 Use a working native Rust toolchain with the osu-core dependencies already cached.
@@ -19,10 +42,11 @@ First the runner tests sizes 2, 3 and 4 separately. It combines the fastest two,
 then tries all three and an expansion to size 5. These are generated combinations
 of a human-readable template. No model rewrites arbitrary code.
 
-Before timing, a deliberately broken three-point curve must change the result.
-Each candidate must match the original local fingerprint of slider path lengths and
-vertex bits on all 16 reference maps with no mods. A matching fingerprint covers
-only those fields and inputs. Compare within the same toolchain and machine.
+Before timing, a deliberately broken three-point curve (sliders) or changed map title
+(other targets) must change the result. Each candidate must match the local fingerprint
+of the playable map's Rust Debug output plus slider lengths and vertex bits on all 16
+reference maps with no mods. Debug output can omit fields. This screen cannot prove
+parity on other inputs or replace the golden tests. Compare within one toolchain and machine.
 
 The runner ranks candidates by median paired time reduction on long_hard, with
 six alternating pairs of 60 loads per version. It evaluates only the fastest positive
@@ -37,7 +61,7 @@ with results from this experiment.
 
 ## T3 proposals
 
-In T3 ask to use $optimize-sliders. The project skill coordinates two agents, including
+The T3 workflow coordinates two agents, including
 feedback from the first run. The Python command alone never launches an agent.
 Only run trusted proposals after inspecting the full diff. A temporary Cargo workspace
 isolates build files but provides no security sandbox.
@@ -45,7 +69,7 @@ isolates build files but provides no security sandbox.
     python -I tools/bench/slider_search/search.py --agent round1.rs --train-only
     python -I tools/bench/slider_search/search.py --agent round1.rs --agent round2.rs
 
-Each valid input replaces the entire approx.rs in the disposable build. Each run archives valid
+Each valid input replaces the entire selected file in the disposable build. Each run archives valid
 agent1.rs, agent2.rs etc. in argument order alongside results.json, including SHA-256
 of UTF-8 source normalized to LF, errors and timing pairs. Training checks all geometry
 but withholds the other 15 maps' timings and never emits a patch. The final run

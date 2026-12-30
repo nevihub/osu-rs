@@ -1,4 +1,4 @@
-"""Search for faster slider construction in a disposable osu-core build."""
+"""Profile map loading or compare reviewed osu-core implementations."""
 import argparse
 import difflib
 import hashlib
@@ -16,6 +16,35 @@ ROOT = HERE.parents[2]
 MAPS = ROOT / "reference/maps"
 SOURCE = Path("crates/osu-core/src/approx.rs")
 MARK = "    let mut degree = degree.min(control_points.len() as i32 - 1);"
+TARGETS = {"sliders": "approx", "decode": "legacy", "build": "beatmap",
+           "storyboard": "storyboard_start", "stacking": "stacking",
+           "samples": "samples", "timing": "timing"}
+STAGES = ("read", "decode", "build", "storyboard")
+
+
+def instrument(source):
+    # Only the disposable profiling build contains timers.
+    points = ("mods.check()?;", "let legacy = legacy::decode(raw).map_err(Error::Unsupported)?;",
+              "let mut map = build(legacy, mods);",
+              "map.metadata.storyboard_start = crate::storyboard_start::earliest_event_time(osu_file, None);")
+    for i, point in enumerate(points):
+        if source.count(point) != 1:
+            raise ValueError(f"review profiler insertion point: {point}")
+        source = source.replace(point, f"let t{i} = std::time::Instant::now();\n    " + point)
+    return source.replace(points[-1], points[-1] + """
+    let t4 = std::time::Instant::now();
+    eprintln!("{} {} {} {}", (t1-t0).as_nanos(), (t2-t1).as_nanos(),
+              (t3-t2).as_nanos(), (t4-t3).as_nanos());""")
+
+
+def profile_report(lines):
+    rows = [list(map(int, line.split())) for line in lines.splitlines()]
+    if len(rows) != 61 or any(len(row) != len(STAGES) for row in rows):
+        raise ValueError("expected one warmup and 60 timed loads")
+    times = {key: statistics.median(column) / 1e6
+             for key, column in zip(STAGES, zip(*rows[1:]))}
+    largest = max(times, key=times.get)
+    return dict(median_ms=times, largest=largest, target="decode" if largest == "read" else largest)
 
 
 def variant(original, sizes):
@@ -46,7 +75,12 @@ def proposal(path, original):
     return source
 
 
-def run(agents=(), train_only=False):
+def run(agents=(), train_only=False, target="sliders", profile=False):
+    if profile and (agents or train_only or target != "sliders"):
+        raise ValueError("run profiling separately from candidate evaluation")
+    if not agents and target != "sliders":
+        raise ValueError("non-slider targets require --agent")
+    file = SOURCE.with_name(TARGETS["build" if profile else target] + ".rs")
     state = ROOT / ".verify-state"
     state.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=state, prefix="slider-search-"))
@@ -61,7 +95,7 @@ def run(agents=(), train_only=False):
     shutil.copyfile(ROOT / "Cargo.lock", work / "Cargo.lock")
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_NET_OFFLINE="true")
     env.pop("OSU_RS_ALLOW_SKIP", None)
-    original = (work / SOURCE).read_text(encoding="utf-8")
+    original = (work / file).read_text(encoding="utf-8")
     sources = {}
     programs = {}
     results = {}
@@ -74,7 +108,7 @@ def run(agents=(), train_only=False):
             print(name, "rejected", exc, flush=True)
 
     def build(name, source):
-        (work / SOURCE).write_text(source, encoding="utf-8")
+        (work / file).write_text(source, encoding="utf-8")
         with (work / (name + ".log")).open("w") as log:
             subprocess.run(["cargo", "build", "--profile", "fasttest", "--example", "probe"],
                            cwd=work, env=env, stdout=log, stderr=log, check=True, timeout=600)
@@ -82,6 +116,8 @@ def run(agents=(), train_only=False):
         binary = work / (name + suffix)
         shutil.copy2(work / "target/fasttest/examples" / ("probe" + suffix), binary)
         programs[name] = binary
+        if profile:
+            return
         return probe(name, "check")
 
     def probe(name, mode):
@@ -103,11 +139,31 @@ def run(agents=(), train_only=False):
         print(name, mode, f"{speed:.1%}", flush=True)
         return speed
 
+    if profile:
+        build("profile", instrument(original))
+        trial = subprocess.run([programs["profile"], "train", MAPS], cwd=work, text=True,
+                               capture_output=True, check=True, timeout=60)
+        report = json.dumps(profile_report(trial.stderr), indent=2)
+        (work / "profile.json").write_text(report)
+        print(report)
+        return
+
     expected = build("original", original)
     print(expected, flush=True)
     # Confirm that incorrect geometry is rejected before selecting on time.
-    broken = original.replace(MARK, "    if control_points.len() == 3 { return control_points.to_vec(); }\n" + MARK)
-    negative = build("negative", broken)
+    if target == "sliders":
+        broken = original.replace(MARK, "    if control_points.len() == 3 { return control_points.to_vec(); }\n" + MARK)
+        negative = build("negative", broken)
+    else:
+        loader = work / SOURCE.with_name("beatmap.rs")
+        clean = loader.read_text(encoding="utf-8")
+        broken = clean.replace("let mut map = build(legacy, mods);",
+                               "let mut map = build(legacy, mods); map.metadata.title.push('!');")
+        try:
+            loader.write_text(broken, encoding="utf-8")
+            negative = build("negative", broken if file.name == "beatmap.rs" else original)
+        finally:
+            loader.write_text(clean, encoding="utf-8")
     if negative == expected:
         raise RuntimeError("incorrect control escaped the geometry check")
 
@@ -121,7 +177,7 @@ def run(agents=(), train_only=False):
         try:
             record["signature"] = build(name, source)
             if record["signature"] != expected:
-                record["error"] = "geometry mismatch"
+                record["error"] = "map output mismatch"
             else:
                 scores[name] = compare(name, "train", 6)
         except (subprocess.SubprocessError, ValueError) as exc:
@@ -153,18 +209,19 @@ def run(agents=(), train_only=False):
         except (subprocess.SubprocessError, ValueError) as exc:
             results[name]["error"] = str(exc)
     (work / "results.json").write_text(json.dumps(
-        dict(original=expected, rejected_control=negative, winner=name if accepted else None,
+        dict(target=target, source=file.as_posix(), original=expected,
+             rejected_control=negative, winner=name if accepted else None,
              train_only=train_only, candidates=results), indent=2))
     if not accepted:
-        (work / SOURCE).write_text(original, encoding="utf-8")
+        (work / file).write_text(original, encoding="utf-8")
         if not scores:
             raise SystemExit("All candidates rejected. Inspect results.json and build logs.")
         print("Training only." if train_only else "No repeatable gain. Keeping the original.")
         return
     selected = sources[name]
-    (work / SOURCE).write_text(selected, encoding="utf-8")
+    (work / file).write_text(selected, encoding="utf-8")
     patch = difflib.unified_diff(original.splitlines(True), selected.splitlines(True),
-                                 f"a/{SOURCE.as_posix()}", f"b/{SOURCE.as_posix()}")
+                                 f"a/{file.as_posix()}", f"b/{file.as_posix()}")
     (work / "candidate.patch").write_text("".join(patch), encoding="utf-8", newline="\n")
     print("Experimental candidate only. Run oracle and crate checks before adoption.")
 
@@ -172,7 +229,9 @@ def run(agents=(), train_only=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", action="append", type=Path, default=[],
-                        help="reviewed replacement approx.rs (repeat for each T3 proposal)")
+                        help="reviewed replacement source (repeat for each T3 proposal)")
+    parser.add_argument("--profile", action="store_true", help="measure stages on long_hard")
+    parser.add_argument("--target", choices=TARGETS, default="sliders")
     parser.add_argument("--train-only", action="store_true", help="feedback without holdout timing or patch")
     args = parser.parse_args()
-    run(args.agent, args.train_only)
+    run(args.agent, args.train_only, args.target, args.profile)

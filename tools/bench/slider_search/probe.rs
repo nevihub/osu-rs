@@ -20,6 +20,8 @@ fn main() {
         let bytes = fs::read(file).unwrap();
         let map = load_playable(&bytes, &Mods::none()).unwrap();
         if mode == "check" {
+            // Cover metadata, timing, samples and playable objects as well as raw geometry.
+            signature.extend(osu_core::golden::md5_hex(format!("{map:?}").as_bytes()).bytes());
             for obj in &map.objects {
                 if let HitObjectKind::Slider(s) = &obj.kind {
                     sliders += 1;

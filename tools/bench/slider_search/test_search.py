@@ -36,7 +36,7 @@ class SearchTests(unittest.TestCase):
             return "9" if self.holdouts <= self.wins else "11"
         return "8" if name == "agent2" else "9"
 
-    def trial(self, training=False, count=3, unchanged=None):
+    def trial(self, training=False, count=3, unchanged=None, target="sliders"):
         paths = []
         for i in range(count):
             path = self.root / f"round{i}.rs"
@@ -45,7 +45,7 @@ class SearchTests(unittest.TestCase):
         with patch.object(search, "ROOT", self.root), patch.object(search.subprocess, "run"), \
                 patch.object(search.shutil, "copy2"), \
                 patch.object(search.subprocess, "check_output", self.fake_probe):
-            search.run(paths, training)
+            search.run(paths, training, target)
         work, = (self.root / ".verify-state").iterdir()
         self.assertEqual((self.root / search.SOURCE).read_text(), self.original)
         self.output = work / "candidate.patch"
@@ -76,6 +76,32 @@ class SearchTests(unittest.TestCase):
 
     def test_builtin_search(self):
         self.assertEqual(len(self.trial(count=0)["candidates"]), 6)
+
+    def test_decoder_patch_targets_decoder_only(self):
+        decoder = search.SOURCE.with_name("legacy.rs")
+        (self.root / decoder).write_text(self.original)
+        loader = search.SOURCE.with_name("beatmap.rs")
+        clean = "let mut map = build(legacy, mods);"
+        (self.root / loader).write_text(clean)
+        report = self.trial(target="decode")
+        self.assertEqual(report["source"], decoder.as_posix())
+        self.assertIn("+++ b/crates/osu-core/src/legacy.rs", self.output.read_text())
+        self.assertEqual((self.output.parent / loader).read_text(), clean)
+        self.assertEqual((self.root / decoder).read_text(), self.original)
+
+    def test_profile_discards_warmup_and_outlier(self):
+        lines = ["99999999 0 0 0"] * 2 + ["1 2000000 3 4"] * 59
+        report = search.profile_report("\n".join(lines))
+        self.assertEqual(report["target"], "decode")
+        self.assertEqual(report["median_ms"]["decode"], 2)
+        with self.assertRaises(ValueError):
+            search.profile_report("\n".join(lines[:-1]))
+
+    def test_no_implicit_slider_search_on_other_targets(self):
+        with self.assertRaises(ValueError):
+            search.run(target="decode")
+        with self.assertRaises(ValueError):
+            search.run(["candidate.rs"], profile=True)
 
     def test_invalid_proposal_does_not_discard_other_results(self):
         report = self.trial(unchanged=1)
