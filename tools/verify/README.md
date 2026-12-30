@@ -176,3 +176,24 @@ Profiles execute local commands with your permissions. Review them before use. S
 detect changes within scope between checks, not tampering by a privileged process.
 For independent acceptance use a trusted copy of the verifier and policy outside the
 editing agent's control. A skill guides repairs and cannot enforce a merge policy.
+
+## Demonstrate a missed bug and a performance regression
+
+Run `python -I tools/verify/demo.py` from the repo root with a working native Rust
+toolchain. On the Windows desktop with the GNU toolchain installed, use
+`$env:RUSTUP_TOOLCHAIN='1.99.0-x86_64-pc-windows-gnu'` in a temporary PowerShell
+session if the MSVC SDK is unavailable. The demo needs no game files or model calls.
+
+Each case builds its own optimized copy of osu-core Vec2. The demo first shows
+that the module's two original tests miss a distance calculation that drops the
+vertical axis. It adds a 3-4-5 test in the copy, checks the same fault again,
+then adds 64 redundant computations to correct code and finally restores the
+original. An expected rejection counts as success for the demonstration. An
+unexpected outcome stops it. The production sources are never edited.
+
+The speed command runs the separate timing test with one warm-up and nine samples
+of one million distances each. Its limit is three times the baseline median,
+chosen to detect a large artificial slowdown on a busy machine. This measures the
+loop and its inputs too. It does not predict game FPS. Total time per case includes
+the verifier, compiler, tests and benchmark. Inspect the printed directory for
+summary.json, the isolated sources, diagnostics and individual reports.
