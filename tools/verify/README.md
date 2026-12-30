@@ -197,3 +197,40 @@ chosen to detect a large artificial slowdown on a busy machine. This measures th
 loop and its inputs too. It does not predict game FPS. Total time per case includes
 the verifier, compiler, tests and benchmark. Inspect the printed directory for
 summary.json, the isolated sources, diagnostics and individual reports.
+
+## Mutation testing
+
+Run this focused check when changing Vec2::distance or evaluating the strength of
+its tests. It is separate from the quick profile. It requires cargo-mutants
+(tested with 27.1.0), Cargo and a working Rust 2024 toolchain. On this Windows PC
+use the temporary GNU toolchain setting in the demo section above.
+
+```sh
+python -I tools/verify/verify.py feedback tools/verify/mutation.json
+```
+
+This profile uses the verifier's numeric metric support to enforce at least 17
+caught mutations and zero survivors. Counts appear in report.json. The runner
+writes a fresh .verify-state/mutants-* folder with summary.json and the native
+mutants.out inventory, outcomes, logs and diffs. A passing baseline must run real
+tests. A catch requires a Rust test failure in the log. Empty, incomplete, timed
+out or unbuildable selections cannot pass. If the implementation changes the
+inventory, review the new mutations and test coverage before changing the budget.
+
+To see the original module tests alone, run the following from the repo root.
+The current two tests miss all 17 distance mutations, so expect exit 1.
+
+```sh
+python -I tools/verify/mutate.py crates/osu-core/src/vec2.rs --filter 'Vec2::distance'
+```
+
+The standalone runner accepts another self-contained Rust module and a required
+cargo-mutants regex. Supply `--tests path/to/tests.rs` to append regression tests
+to the scratch copy. Exit 0 means all caught, 1 means survivors, and 2 means
+incomplete verification. Check each survivor against intended behavior. Some
+mutations can be equivalent. Avoid assertions tied to the implementation.
+
+Only the copied module, its inline tests and any appended tests participate.
+This excludes workspace dependencies, external integration tests and game data.
+The generated crate runs offline in a unique directory, using cargo-mutants
+in-place there only. Run trusted code because the test process has your permissions.

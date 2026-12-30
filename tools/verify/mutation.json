@@ -1,0 +1,14 @@
+{
+  "source": ["crates/osu-core/src/vec2.rs", "tools/verify/mutate.py", "tools/verify/mutation.json", "tools/verify/distance_tests.rs", "tools/verify/verify.py", ".cargo/config.toml"],
+  "commands": [
+    {
+      "id": "distance-mutations",
+      "argv": ["{python}", "-I", "tools/verify/mutate.py", "crates/osu-core/src/vec2.rs", "--filter", "Vec2::distance", "--tests", "tools/verify/distance_tests.rs"],
+      "kind": "performance",
+      "metrics": [
+        {"name": "caught", "pattern": "^caught=([0-9]+)", "budget_min": 17},
+        {"name": "missed", "pattern": "^missed=([0-9]+)", "budget_max": 0}
+      ]
+    }
+  ]
+}
