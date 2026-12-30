@@ -279,11 +279,42 @@ impl Segment {
         let [tw, th] = size.map(|v| v as f32);
         let v = self.view.unwrap_or([0.0, 0.0, tw, th]);
         pass.set_viewport(v[0], v[1], v[2], v[3], 0.0, 1.0);
+        let [x, y, w, h] = self.scissor(size);
+        pass.set_scissor_rect(x, y, w, h);
+    }
+
+    fn scissor(&self, size: [u32; 2]) -> [u32; 4] {
+        let [tw, th] = size.map(|v| v as f32);
+        let v = self.view.unwrap_or([0.0, 0.0, tw, th]);
         let (sx, sy) = (v[0].floor(), v[1].floor());
         // The target's size is the limit, or a float rounding of the view's edge puts the scissor one row past it.
         let sw = ((v[0] + v[2]).ceil() - sx).min(tw - sx);
         let sh = ((v[1] + v[3]).ceil() - sy).min(th - sy);
-        pass.set_scissor_rect(sx as u32, sy as u32, sw as u32, sh as u32);
+        [sx as u32, sy as u32, sw as u32, sh as u32]
+    }
+
+    // Keep the original quad and interpolated coordinates for exact edge coverage. The centre line
+    // of a short arc runs from mid*cos(half_angle) to mid in local x, with y bounded by the ends.
+    // Rotate that box, then include the round caps, glow and the quad's anti-aliasing margin.
+    fn arc_scissor(&self, s: &ShapeInst, bounds: [u32; 4]) -> Option<[u32; 4]> {
+        let [_, radius, thickness, angle] = s.params;
+        let [c, sn, unit, _] = s.rot;
+        let mid = (radius - thickness * 0.5) * unit;
+        let (sin, cos) = angle.sin_cos();
+        let shift = mid * (1.0 + cos) * 0.5;
+        let (hx, hy) = (mid - shift, mid * sin);
+        let pad = (thickness * 0.5 + s.aux[0]) * unit + crate::builder::AA_MARGIN;
+        let view = self.view.unwrap_or_default();
+        let axis = |i: usize, a: f32, b: f32| {
+            let center = view[i] + s.pos[i] + a * shift;
+            let extent = a.abs() * hx + b.abs() * hy + pad;
+            let lo = ((center - extent).floor() as u32).max(bounds[i]);
+            let hi = ((center + extent).ceil() as u32).min(bounds[i] + bounds[i + 2]);
+            (lo, hi.saturating_sub(lo))
+        };
+        let (x, w) = axis(0, c, sn);
+        let (y, h) = axis(1, sn, c);
+        (w > 0 && h > 0).then_some([x, y, w, h])
     }
 }
 
@@ -1808,7 +1839,7 @@ impl Renderer {
                                 }
                                 break;
                             }
-                    Batch::Shapes { first, count, set } => {
+                    Batch::Shapes { first, count, set, clip_arc } => {
                         if set != cur_set {
                             pass.set_bind_group(0, self.sets[set as usize].as_ref().expect("set made"), &[segments[seg].globals]);
                             cur_set = set;
@@ -1822,12 +1853,26 @@ impl Renderer {
                             pass.set_vertex_buffer(0, self.block.buffer().slice(at.shapes..));
                             bound = 1;
                         }
+                        let clip = if clip_arc {
+                            let bounds = segments[seg].scissor(target_size);
+                            segments[seg].arc_scissor(&self.builder.shapes[first as usize], bounds)
+                        } else {
+                            None
+                        };
+                        if let Some([x, y, w, h]) = clip {
+                            pass.set_scissor_rect(x, y, w, h);
+                        }
                         pass.draw(0..4, first..first + count);
+                        if clip.is_some() {
+                            let [x, y, w, h] = segments[seg].scissor(target_size);
+                            pass.set_scissor_rect(x, y, w, h);
+                        }
                         stats.draw_calls += 1;
                         stats.instances += count;
                         if self.fill_stats {
                             for s in &self.builder.shapes[first as usize..(first + count) as usize] {
-                                let px = fill::shape_px(s, tw, th);
+                                let area = fill::shape_px(s, tw, th);
+                                let px = clip.map_or(area, |[_, _, w, h]| area.min(w as f32 * h as f32));
                                 note_fill(&mut stats, px, tw * th, "shape", set, s.color[3]);
                             }
                         }

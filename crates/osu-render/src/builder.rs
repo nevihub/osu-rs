@@ -11,7 +11,7 @@ use crate::{FontId, RenderError};
 use bytemuck::{Pod, Zeroable};
 
 /// Anti-aliasing margin around every quad, in screen pixels.
-const AA_MARGIN: f32 = 1.5;
+pub(crate) const AA_MARGIN: f32 = 1.5;
 /// Sprite ids from this number up are pictures in image pages (`Renderer::add_image`), below it sprites of the
 /// glyph atlas (`Renderer::add_sprite`). Kept small enough for an `f32` to hold it exactly.
 pub(crate) const IMAGE_BASE: u32 = 1 << 20;
@@ -209,7 +209,7 @@ pub(crate) struct UiRect {
 pub(crate) enum Batch {
     /// Shape instances `first..first + count`, drawn with bind group `set` (the glyph atlas and image pages
     /// `set * shape_pages_per_set + 1 ..`).
-    Shapes { first: u32, count: u32, set: u32 },
+    Shapes { first: u32, count: u32, set: u32, clip_arc: bool },
     /// Sliders `slider_draws[first..first + count]` whose bounding boxes do not overlap: the depth pre-pass of all
     /// of them, then the colour pass of all of them. Nothing is shared between them, so this looks the same as
     /// drawing them one after the other.
@@ -394,12 +394,17 @@ impl FrameBuilder {
 
     /// Ends the run of shapes that started at `run_start` as one batch.
     fn flush(&mut self) {
+        self.flush_shapes(false);
+    }
+
+    fn flush_shapes(&mut self, clip_arc: bool) {
         if self.shapes.len() > self.run_start {
             self.close_group();
             self.batches.push(Batch::Shapes {
                 first: self.run_start as u32,
                 count: (self.shapes.len() - self.run_start) as u32,
                 set: self.run_set,
+                clip_arc,
             });
         }
         self.run_start = self.shapes.len();
@@ -1148,6 +1153,13 @@ impl FrameBuilder {
         };
         // A negative half size mirrors the shape (the uv corners stay with the vertices).
         let grow = |h: f32| if h < 0.0 { h - pad } else { h + pad };
+        // Give large arcs their own scissor. Small arcs stay batched to save a draw call.
+        let clip_arc = s.kind == Kind::Arc && s.params[0] * unit >= 128.0
+            && (0.0..=std::f32::consts::FRAC_PI_2).contains(&s.params[2])
+            && (0.0..=s.params[0]).contains(&s.params[1]) && s.aux[0] >= 0.0;
+        if clip_arc {
+            self.flush();
+        }
         self.shapes.push(ShapeInst {
             pos,
             half: [grow(s.half[0]), grow(s.half[1])],
@@ -1157,6 +1169,9 @@ impl FrameBuilder {
             aux,
             rot: [s.rot[0], s.rot[1], unit, 0.0],
         });
+        if clip_arc {
+            self.flush_shapes(true);
+        }
     }
 
     /// One line of text; `x` is the left, centre or right edge, `baseline` the baseline y.
