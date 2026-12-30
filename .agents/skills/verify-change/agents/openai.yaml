@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Change"
+  short_description: "Run project checks and verify repairs with fresh evidence"
+  default_prompt: "Use $verify-change to check this change and report failures with evidence."

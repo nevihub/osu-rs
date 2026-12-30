@@ -34,3 +34,5 @@ rtk/
 /osu-rs.prev.exe
 /osu-rs.bad.exe
 /osu-rs-try.exe
+
+/.verify-state/

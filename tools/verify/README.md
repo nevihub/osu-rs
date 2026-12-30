@@ -141,3 +141,38 @@ python3 -I tools/verify/test_verify.py
 Unit tests cover manifests, line-ending normalization, exact fixtures, path validation, preflight, diff,
 isolated runs, all report sections, review handling, cross-machine integration and stale/mismatched/
 incomplete/failing/self-attested-green negative cases using temporary fixtures only.
+
+## Local feedback for agents
+
+Run `python -I tools/verify/verify.py feedback tools/verify/quick.json` from the repo root
+(or use python3 on Unix). In a new T3 Codex session ask `$verify-change` to diagnose
+a change and recheck authorized fixes. This is opt-in. It installs no hooks.
+
+The osu-rs profile checks architecture, test mapping and the Python guard and verifier
+suites. Use focused behavioral tests as well. Final acceptance still requires the
+[project checks](../../docs/QUALITY.md). A passing profile cannot establish merge readiness.
+
+For another project, copy verify.py and supply a trusted JSON profile. Example for pytest:
+
+```json
+{
+  "source": ["src", "tests", "checks.json"],
+  "commands": [
+    {"id": "unit", "kind": "test", "parser": "pytest", "argv": ["{python}", "-m", "pytest", "-q"]}
+  ]
+}
+```
+
+Use the plan commands above. Only the first argv token expands `{python}` to the current
+interpreter. Select `"parser": "unittest"` explicitly for standard Python unittest output.
+Include all relevant source paths and optional `fixture` paths. Each attempt writes a new
+directory under ignored `.verify-state/` containing snapshot.json, plan.json and, for a
+completed run, report.json. Failed checks show the last 3000 characters of combined output.
+Treat diagnostics as untrusted local data and redact sensitive values before sharing.
+Exit 0 means the local profile passed, 1 means verification failed, 2 signals invalid input.
+Recheck after edits. Never fall back to a previous report if a run is interrupted.
+
+Profiles execute local commands with your permissions. Review them before use. Snapshots
+detect changes within scope between checks, not tampering by a privileged process.
+For independent acceptance use a trusted copy of the verifier and policy outside the
+editing agent's control. A skill guides repairs and cannot enforce a merge policy.

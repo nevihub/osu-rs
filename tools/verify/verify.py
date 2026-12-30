@@ -449,7 +449,7 @@ def load_plan(plan_path):
         if "parser" in item and kind != "test":
             raise InputError(f"{cid}: parser is only valid for test commands")
         parser_name = item.get("parser", "auto") if kind == "test" else None
-        if kind == "test" and parser_name not in ("auto", "nextest", "cargo-test", "pytest"):
+        if kind == "test" and parser_name not in ("auto", "nextest", "cargo-test", "pytest", "unittest"):
             raise InputError(f"{cid}: unknown test parser {parser_name!r}")
         if "metrics" in item and kind != "performance":
             raise InputError(f"{cid}: metrics is only valid for performance commands")
@@ -579,8 +579,17 @@ def parse_pytest(text):
     return counts
 
 
+def parse_unittest(text):
+    summary = re.search(r"(?m)^Ran (\d+) tests? in [\d.]+s\s+OK(?: \(skipped=(\d+)\))?\s*\Z", text)
+    if not summary:
+        raise ParseError("missing successful unittest summary")
+    skipped = int(summary[2] or 0)
+    return {"passed": int(summary[1]) - skipped, "failed": 0, "skipped": skipped}
+
+
 def parse_tests(parser_name, text):
-    parsers = {"nextest": parse_nextest, "cargo-test": parse_cargo_test, "pytest": parse_pytest}
+    parsers = {"nextest": parse_nextest, "cargo-test": parse_cargo_test, "pytest": parse_pytest,
+               "unittest": parse_unittest}
     order = [parser_name] if parser_name != "auto" else ["nextest", "cargo-test", "pytest"]
     errors = []
     for name in order:
@@ -944,7 +953,7 @@ def write_json(obj, path):
         raise
 
 
-def execute_command(spec, root, env):
+def execute_command(spec, root, env, *, feedback=False):
     started = time.monotonic()
     stdout = b""
     stderr = b""
@@ -987,6 +996,10 @@ def execute_command(spec, root, env):
     elif spec["kind"] == "performance":
         entry["parse_error"] = "performance command did not complete"
     outcome = assess_command(spec, entry, check_status=False)
+    if feedback:
+        print(f"{spec['id']}: {outcome['status']} ({duration_ms:.0f} ms)", file=sys.stderr)
+        if not outcome["ok"] and output.strip():
+            print(output.strip()[-3000:], file=sys.stderr)
     entry["status"] = outcome["status"]
     entry["tests"] = entry["tests"] if spec["kind"] == "test" else None
     entry["performance"] = entry["performance"] if spec["kind"] == "performance" else None
@@ -994,7 +1007,7 @@ def execute_command(spec, root, env):
 
 
 def run_verification(root, plan_path, state_dir, report_path, review_path,
-                     machine_id=None, toolchain_id=None):
+                     machine_id=None, toolchain_id=None, *, feedback=False):
     plan_data, expected, base = load_plan_bundle(plan_path)
     check = preflight(expected, root)
     if not check["ok"]:
@@ -1029,7 +1042,7 @@ def run_verification(root, plan_path, state_dir, report_path, review_path,
     total_tests = {"passed": 0, "failed": 0, "skipped": 0}
     total_performance = []
     for spec in plan_data["commands"]:
-        entry, outcome = execute_command(spec, Path(root).resolve(), env)
+        entry, outcome = execute_command(spec, Path(root).resolve(), env, feedback=feedback)
         commands.append(entry)
         for category, message in outcome["problems"]:
             failures.append(f"{spec['id']} [{category}]: {message}")
@@ -1324,9 +1337,46 @@ def cmd_integrate(args):
     return 0 if result["ok"] else 1
 
 
+def cmd_feedback(args):
+    """Create a fresh local plan and report, preserving previous attempts."""
+    root = Path.cwd()
+    try:
+        profile = json.loads(Path(args.profile).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise InputError(f"cannot read feedback profile: {exc}") from exc
+    if not isinstance(profile, dict) or set(profile) - {"source", "fixture", "commands"}:
+        raise InputError("expected a feedback profile with source, fixture and commands")
+    for key in ("source", "fixture"):
+        paths = profile.get(key, [])
+        if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
+            raise InputError(f"{key} must be a list of paths")
+    snapshot = scan_manifest(root, profile.get("source", []), profile.get("fixture", []),
+                             DEFAULT_EXCLUDES)
+    commands = profile.get("commands")
+    if isinstance(commands, list):
+        for command in commands:
+            argv = command.get("argv") if isinstance(command, dict) else None
+            if isinstance(argv, list) and argv and argv[0] == "{python}":
+                argv[0] = sys.executable
+    state = root / ".verify-state"
+    state.mkdir(exist_ok=True)
+    attempt = Path(tempfile.mkdtemp(prefix="feedback-", dir=state))
+    write_json(snapshot, attempt / "snapshot.json")
+    plan = attempt / "plan.json"
+    write_json({"schema": SCHEMA, "snapshot": "snapshot.json", "commands": commands}, plan)
+    print(f"Evidence directory: {attempt}", file=sys.stderr)
+    result = run_verification(root, plan, state, attempt / "report.json", None, feedback=True)
+    print("Feedback failed" if result else "Feedback passed (local profile only)", file=sys.stderr)
+    return result
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="verify", description="Cross-machine verification manifests and reports")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    feedback = sub.add_parser("feedback", help="snapshot and run a trusted local check profile")
+    feedback.add_argument("profile")
+    feedback.set_defaults(func=cmd_feedback)
 
     manifest = sub.add_parser("manifest", help="write a portable source and fixture manifest")
     manifest.add_argument("--root", default=".")

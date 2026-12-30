@@ -1,0 +1,9 @@
+{
+  "source": ["crates", "docs/ARCHITECTURE.md", "docs/architecture", "Cargo.toml", "Cargo.lock", "tools/check", "tools/verify", ".agents/skills/verify-change"],
+  "commands": [
+    {"id": "architecture", "argv": ["{python}", "-I", "-B", "tools/check/architecture.py"]},
+    {"id": "test-map", "argv": ["{python}", "-I", "-B", "tools/check/architecture.py", "--check-map"]},
+    {"id": "guards", "kind": "test", "parser": "unittest", "argv": ["{python}", "-I", "-B", "-m", "unittest", "discover", "-s", "tools/check"]},
+    {"id": "verifier", "kind": "test", "parser": "unittest", "argv": ["{python}", "-I", "-B", "-m", "unittest", "discover", "-s", "tools/verify"]}
+  ]
+}
