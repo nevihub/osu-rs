@@ -1,6 +1,9 @@
 """Search for faster slider construction in a disposable osu-core build."""
+import argparse
 import difflib
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -35,7 +38,15 @@ def variant(original, sizes):
     return code
 
 
-def run():
+def proposal(path, original):
+    source = path.read_text(encoding="utf-8")
+    marker = "#[cfg(test)]"
+    if source == original or source.partition(marker)[1:] != original.partition(marker)[1:]:
+        raise ValueError(f"{path}: expected a changed implementation with unchanged tests")
+    return source
+
+
+def run(agents=(), train_only=False):
     state = ROOT / ".verify-state"
     state.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=state, prefix="slider-search-"))
@@ -50,15 +61,23 @@ def run():
     shutil.copyfile(ROOT / "Cargo.lock", work / "Cargo.lock")
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_NET_OFFLINE="true")
     env.pop("OSU_RS_ALLOW_SKIP", None)
-    original = (work / SOURCE).read_text()
+    original = (work / SOURCE).read_text(encoding="utf-8")
+    sources = {}
     programs = {}
     results = {}
+    for i, path in enumerate(agents, 1):
+        name = f"agent{i}"
+        try:
+            sources[name] = proposal(path, original)
+        except (OSError, ValueError) as exc:
+            results[name] = {"error": str(exc)}
+            print(name, "rejected", exc, flush=True)
 
     def build(name, source):
-        (work / SOURCE).write_text(source)
+        (work / SOURCE).write_text(source, encoding="utf-8")
         with (work / (name + ".log")).open("w") as log:
             subprocess.run(["cargo", "build", "--profile", "fasttest", "--example", "probe"],
-                           cwd=work, env=env, stdout=log, stderr=log, check=True)
+                           cwd=work, env=env, stdout=log, stderr=log, check=True, timeout=600)
         suffix = ".exe" if os.name == "nt" else ""
         binary = work / (name + suffix)
         shutil.copy2(work / "target/fasttest/examples" / ("probe" + suffix), binary)
@@ -66,7 +85,8 @@ def run():
         return probe(name, "check")
 
     def probe(name, mode):
-        return subprocess.check_output([programs[name], mode, MAPS], cwd=work, text=True).strip()
+        return subprocess.check_output([programs[name], mode, MAPS], cwd=work, text=True,
+                                       timeout=60).strip()
 
     def compare(name, mode, pairs):
         samples = []
@@ -74,7 +94,10 @@ def run():
             order = ["original", name]
             if i % 2:
                 order.reverse()
-            samples.append({k: float(probe(k, mode)) for k in order})
+            sample = {k: float(probe(k, mode)) for k in order}
+            if not all(math.isfinite(t) and t > 0 for t in sample.values()):
+                raise ValueError("invalid timing")
+            samples.append(sample)
         speed = statistics.median(1 - s[name] / s["original"] for s in samples)
         results[name][mode] = {"pairs_ms": samples, "median_reduction": speed}
         print(name, mode, f"{speed:.1%}", flush=True)
@@ -88,41 +111,68 @@ def run():
     if negative == expected:
         raise RuntimeError("incorrect control escaped the geometry check")
 
-    def evaluate(sizes):
-        name = "size" + "".join(map(str, sizes))
-        signature = build(name, variant(original, sizes))
-        results[name] = {"signature": signature}
-        if signature != expected:
-            print(name, "rejected", flush=True)
-            return -1
-        return compare(name, "train", 6)
+    scores = {}
 
-    # First try individual specializations, then combine the two best.
-    scores = {s: evaluate(s) for s in [(2,), (3,), (4,)]}
-    best = sorted(scores, key=scores.get, reverse=True)
-    for sizes in [tuple(sorted(best[0] + best[1])), (2, 3, 4), (2, 3, 4, 5)]:
-        scores[sizes] = evaluate(sizes)
-    winner = max(scores, key=scores.get)
-    name = "size" + "".join(map(str, winner))
+    def evaluate(name):
+        source = sources[name]
+        record = results[name] = {"sha256": hashlib.sha256(source.encode()).hexdigest()}
+        if agents:
+            (work / (name + ".rs")).write_text(source, encoding="utf-8")
+        try:
+            record["signature"] = build(name, source)
+            if record["signature"] != expected:
+                record["error"] = "geometry mismatch"
+            else:
+                scores[name] = compare(name, "train", 6)
+        except (subprocess.SubprocessError, ValueError) as exc:
+            record["error"] = str(exc)
+        if "error" in record:
+            print(name, "rejected", record["error"], flush=True)
+
+    def specialize(sizes):
+        name = "size" + "".join(map(str, sizes))
+        sources[name] = variant(original, sizes)
+        evaluate(name)
+        return scores.get(name, float("-inf"))
+
+    if agents:
+        for name in sources:
+            evaluate(name)
+    else:
+        singles = {s: specialize((s,)) for s in (2, 3, 4)}
+        best = sorted(singles, key=singles.get, reverse=True)
+        for sizes in [tuple(sorted(best[:2])), (2, 3, 4), (2, 3, 4, 5)]:
+            specialize(sizes)
+    name = max(scores, key=scores.get, default=None)
     accepted = False
-    if scores[winner] > 0:
-        gain = compare(name, "holdout", 12)
-        pairs = results[name]["holdout"]["pairs_ms"]
-        accepted = gain > 0 and sum(p[name] < p["original"] for p in pairs) >= 9
+    if not train_only and name and scores[name] > 0:
+        try:
+            gain = compare(name, "holdout", 12)
+            pairs = results[name]["holdout"]["pairs_ms"]
+            accepted = gain > 0 and sum(p[name] < p["original"] for p in pairs) >= 9
+        except (subprocess.SubprocessError, ValueError) as exc:
+            results[name]["error"] = str(exc)
     (work / "results.json").write_text(json.dumps(
         dict(original=expected, rejected_control=negative, winner=name if accepted else None,
-             candidates=results), indent=2))
+             train_only=train_only, candidates=results), indent=2))
     if not accepted:
-        (work / SOURCE).write_text(original)
-        print("No repeatable gain. Keeping the original.")
+        (work / SOURCE).write_text(original, encoding="utf-8")
+        if not scores:
+            raise SystemExit("All candidates rejected. Inspect results.json and build logs.")
+        print("Training only." if train_only else "No repeatable gain. Keeping the original.")
         return
-    selected = variant(original, winner)
-    (work / SOURCE).write_text(selected)
+    selected = sources[name]
+    (work / SOURCE).write_text(selected, encoding="utf-8")
     patch = difflib.unified_diff(original.splitlines(True), selected.splitlines(True),
                                  f"a/{SOURCE.as_posix()}", f"b/{SOURCE.as_posix()}")
-    (work / "candidate.patch").write_text("".join(patch))
+    (work / "candidate.patch").write_text("".join(patch), encoding="utf-8", newline="\n")
     print("Experimental candidate only. Run oracle and crate checks before adoption.")
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--agent", action="append", type=Path, default=[],
+                        help="reviewed replacement approx.rs (repeat for each T3 proposal)")
+    parser.add_argument("--train-only", action="store_true", help="feedback without holdout timing or patch")
+    args = parser.parse_args()
+    run(args.agent, args.train_only)

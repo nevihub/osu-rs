@@ -1,0 +1,4 @@
+interface:
+  display_name: "Optimize Sliders"
+  short_description: "Test T3 agent ideas against real osu-rs beatmaps"
+  default_prompt: "Use $optimize-sliders to try two slider optimizations and report the measured result."

@@ -34,3 +34,24 @@ conclusions about small changes. Keep the current code if the advantage disappea
 A patch is a proposal. Run the usual crate checks, lazer oracle comparisons, review
 and merge checks before applying any change to the game. Never replace golden files
 with results from this experiment.
+
+## T3 proposals
+
+In T3 ask to use $optimize-sliders. The project skill coordinates two agents, including
+feedback from the first run. The Python command alone never launches an agent.
+Only run trusted proposals after inspecting the full diff. A temporary Cargo workspace
+isolates build files but provides no security sandbox.
+
+    python -I tools/bench/slider_search/search.py --agent round1.rs --train-only
+    python -I tools/bench/slider_search/search.py --agent round1.rs --agent round2.rs
+
+Each valid input replaces the entire approx.rs in the disposable build. Each run archives valid
+agent1.rs, agent2.rs etc. in argument order alongside results.json, including SHA-256
+of UTF-8 source normalized to LF, errors and timing pairs. Training checks all geometry
+but withholds the other 15 maps' timings and never emits a patch. The final run
+remeasures all submitted candidates and applies the same selection criteria as above.
+
+Use a host with a passing baseline for the separate lazer comparisons. On anzu the
+original and second proposal passed all 163 tests with native Rust 1.100.1 using
+`cargo test --profile fasttest -p osu-core --no-fail-fast`. The Windows GNU toolchain
+above is for benchmarking only. Its Random mod comparisons need investigation.
