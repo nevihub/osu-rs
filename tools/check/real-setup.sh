@@ -22,7 +22,8 @@ EXE_SUFFIX=""
 [ "$IS_WINDOWS" = 1 ] && EXE_SUFFIX=".exe"
 EXE="$CARGO_TARGET_DIR/fasttest/osu-app$EXE_SUFFIX"
 # map:time pairs that reach circles, sliders (repeats, ticks, catmull), a spinner and stacks
-SHOTS="catmull:9000 repeat_sliders:6000 spinner_heavy:5000 stacks:4000 bezier_heavy:3000"
+# Keep the early slider at 5000 ms and catch the first spinner (43497 to 45438 ms) while it is turning.
+SHOTS="catmull:9000 repeat_sliders:6000 spinner_heavy:5000 spinner_heavy:43750 stacks:4000 bezier_heavy:3000"
 pictures=0; problems=0
 for look in lazer stable; do
   settings="$OUT/settings-$look.json"
