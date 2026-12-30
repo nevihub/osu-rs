@@ -189,9 +189,11 @@ impl App {
             if let Some(step) = self.live_step() {
                 self.advance_live(t, step, true);
             } else if !self.entry.practice.holding {
-                // A click the window has not delivered yet keeps the judge at its time, so it can still be judged there.
-                let judge_t = self.waiting_click_time().map_or(t, |click| t.min(click.max(self.feed.feeder.fed_to())));
-                self.feed.feeder.frame(self.judge.as_mut(), &self.input, judge_t);
+                if let Some(pending) = self.pending_window_time().filter(|&at| at <= t) {
+                    self.feed.feeder.frame_before(self.judge.as_mut(), &self.input, pending);
+                } else {
+                    self.feed.feeder.frame(self.judge.as_mut(), &self.input, t);
+                }
             }
             // lazer: Autopilot moves the cursor; the player's mouse does not.
             if let Some(c) = self.judge.cursor_override() {

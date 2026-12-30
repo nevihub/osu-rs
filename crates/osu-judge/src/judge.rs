@@ -735,6 +735,41 @@ impl Judge {
         self.st.objs[index].slider.as_ref().map(|s| s.tracking)
     }
 
+    /// Next time a held cursor can decide a tick, repeat or tail. The event-time
+    /// client can reach it between draws, before changing position or releasing.
+    /// lazer: SliderInputManager.cs SliderInputManager.TryJudgeNestedObject
+    pub fn next_slider_sample(&self) -> Option<f64> {
+        if self.st.pressed == [false; 2] {
+            return None;
+        }
+        let now = self.st.now;
+        let mut next = f64::INFINITY;
+        for &i in &self.st.alive {
+            let Some(d) = &self.st.objs[i].slider else { continue };
+            if d.nested[0].is_none() {
+                continue;
+            }
+            let HitObjectKind::Slider(s) = &self.map.objects[i].kind else { continue };
+            // On an ordered slider only the next unjudged part matters. The tail
+            // cannot use its early window while a tick or repeat is still due.
+            for k in d.next_part.max(1)..s.nested.len() {
+                if d.nested[k].is_some() {
+                    continue;
+                }
+                let n = &s.nested[k];
+                let opening = n.start_time + TAIL_LENIENCY;
+                let at = if n.kind == osu_core::NestedKind::Tail && opening > now { opening } else { n.start_time };
+                if at > now {
+                    next = next.min(at);
+                    if d.next_part != 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        next.is_finite().then_some(next)
+    }
+
     /// Rotation and progress of a spinner. `None` for other objects.
     pub fn spinner_view(&self, index: usize) -> Option<SpinnerView> {
         let o = &self.st.objs[index];

@@ -55,10 +55,8 @@ impl App {
         if button == Button::MouseLeft { self.input.mouse_left } else { self.input.mouse_right }
     }
 
-    /// Whether the window is about to deliver this raw button change to a live play. A press while the button is down
-    /// (or a release while it is up) is one the window has delivered already. Pure needs
-    /// the stamp to choose the update even when it judges on the previous clock.
-    fn window_click_expected(&self, button: Button, down: bool, client: [f32; 2]) -> bool {
+    /// Both live clocks need the window position before a later hit key, even with mouse buttons disabled.
+    fn window_report_expected(&self) -> bool {
         self.play
             && self.watch.replay.is_none()
             && self.screen == PlayPhase::Play
@@ -66,6 +64,11 @@ impl App {
             && !self.pause.flow.waiting()
             && !self.entry.practice.holding
             && (!self.args.lazer_input_timing || self.live_step().is_some())
+    }
+
+    /// A press while the button is down (or a release while it is up) was delivered already.
+    fn window_click_expected(&self, button: Button, down: bool, client: [f32; 2]) -> bool {
+        self.window_report_expected()
             && self.feed.mouse_buttons
             && self.mouse_held(button) != down
             && !(down && crate::input_modes::cursor_outside_window(client, self.sens_bounds()))
@@ -170,6 +173,10 @@ impl App {
         };
         let ev = TimedInput { time_ms, kind, stamp_qpc };
         self.feed_from(&[ev], path);
+        if matches!(stamp, Some((_, probe::Path::Winit))) {
+            // Resume the raw keys behind this move without waiting for another window event.
+            self.drain_input();
+        }
     }
 
     /// A hit key was rebound (the settings opened during play): the button that was held on the old key never gets its release, so both
@@ -617,7 +624,7 @@ impl App {
                         // The raw thread also emits a zero-delta position for a click alone.
                         if matches!(moves, WindowMoves::AwaitPosition) && !self.feed.sens.relative && delta != Some([0, 0])
                             && (!self.feed.sens.os.seen || client != self.feed.sens.os.position)
-                            && self.live_step().is_some()
+                            && self.window_report_expected()
                             && !crate::input_modes::cursor_outside_window(client, self.sens_bounds())
                         {
                             self.feed.sens.clicks.motion = Some((e.qpc, client));

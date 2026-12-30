@@ -527,10 +527,10 @@ impl PlayMode {
     }
 
     fn feed(&mut self, time: f64, input: &InputFrame) {
-        self.feed_at(time, input, time);
+        self.feed_at(time, input, time, true);
     }
 
-    fn feed_at(&mut self, time: f64, input: &InputFrame, reference_time: f64) {
+    fn feed_at(&mut self, time: f64, input: &InputFrame, reference_time: f64, record_user_input: bool) {
         if self.paused {
             return;
         }
@@ -543,7 +543,7 @@ impl PlayMode {
         // play records the judge's effective buttons after each pass, never the raw ones; anything else records the
         // player's buttons as they are. A saved Relax recording is marked so playback knows (`replay_source::mark`).
         let record_relax = self.recording && self.map.mods.assist.relax;
-        if self.recording && !record_relax {
+        if record_user_input && self.recording && !record_relax {
             record_input(&mut self.recorded, self.rec_rate, time, cursor, [left, right]);
         }
         // lazer: FrameStabilityContainer catches up in 1/60 s passes, so a long frame never skips a note. The cursor and
@@ -850,8 +850,14 @@ impl Judging for PlayMode {
         self.feed(time_ms, input);
     }
 
+    fn catch_up_before(&mut self, time_ms: f64, held: &InputFrame) {
+        // This intermediate pass can consume the 60 Hz recording slot for the
+        // incoming move. Relax still records its own button changes on each pass.
+        self.feed_at(time_ms.next_down(), held, time_ms, false);
+    }
+
     fn replay_frame(&mut self, time_ms: f64, input: &InputFrame, reference_time: f64) {
-        self.feed_at(time_ms, input, reference_time);
+        self.feed_at(time_ms, input, reference_time, true);
     }
 
     fn beat_samples_disabled(&self, reference_time: f64) -> bool {

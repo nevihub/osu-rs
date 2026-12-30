@@ -282,6 +282,12 @@ pub trait Judging {
         self.frame(time_ms, input);
     }
 
+    /// Advance the held state up to, but excluding, a delayed report. Leave the
+    /// recorder's next cursor sample for the report at its actual timestamp.
+    fn catch_up_before(&mut self, time_ms: f64, held: &InputFrame) {
+        self.input(time_ms.next_down(), held);
+    }
+
     /// A live report delivered before the next update advances the gameplay clock.
     /// Preserve each press and release, but leave continuous tracking to the update.
     fn before_update(&mut self, time_ms: f64, input: &InputFrame) {

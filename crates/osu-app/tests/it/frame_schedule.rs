@@ -587,6 +587,64 @@ fn play_on_times(map: &Arc<PlayableBeatmap>, plan: &Arc<osu_app::sounds::SoundPl
     Outcome { judgements, total_score: s.total_score(), classic_score: s.classic_score(), combo: s.combo, max_combo: s.max_combo, accuracy: s.accuracy(), sounds }
 }
 
+#[test]
+fn a_late_move_records_its_own_time_and_position_after_catch_up() {
+    let mut play = PlayMode::new(generated_circle_map(1));
+    let (mut feeder, mut input) = (Feeder::new(), InputFrame::default());
+    feeder.frame(&mut play, &input, 1800.0);
+    let to = [128.0, 96.0];
+    feeder.event(&mut play, &mut input, &mv(1900.0, to), true);
+    feeder.frame(&mut play, &input, 1900.0);
+    let frames = play.recorded_frames().unwrap();
+    let last = frames.last().unwrap();
+    assert_eq!((last.time, [last.x, last.y]), (1900.0, to));
+}
+
+#[test]
+fn late_draws_keep_the_held_input_at_slider_parts() {
+    use osu_core::NestedKind as Part;
+    for (part, kind, spans) in [(Part::Tick, NestedKind::Tick, 1), (Part::Repeat, NestedKind::Repeat, 2), (Part::Tail, NestedKind::Tail, 1)] {
+        let text = format!("osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n\
+            SliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,600,4,2,0,100,1,0\n\n[HitObjects]\n128,192,1000,2,0,L|408:192,{spans},280\n");
+        let map = Arc::new(load_playable(text.as_bytes(), &Mods::none()).unwrap());
+        let plan = sound_plan(&map);
+        let HitObjectKind::Slider(s) = &map.objects[0].kind else { panic!("slider") };
+        let due = s.nested.iter().find(|n| n.kind == part).unwrap().start_time;
+        let at = if kind == NestedKind::Tail { due + osu_core::TAIL_LENIENCY } else { due };
+        let on = |t| [128.0 + s.position_at_time(t).x, 192.0];
+        let off = [64.0, 32.0];
+        for offset in [-0.25, 0.0, 0.25, 4.0] {
+            for action in ["release", "leave", "return"] {
+                let mut events = vec![mv(990.0, on(1000.0)), key(1000.0, Button::Z, true)];
+                let mut t = 1010.0;
+                while t < at - 30.0 {
+                    events.push(mv(t, on(t)));
+                    t += 10.0;
+                }
+                events.push(mv(at - 28.0, if action == "return" { off } else { on(at - 28.0) }));
+                let change = at + offset;
+                events.push(match action {
+                    "release" => key(change, Button::Z, false),
+                    "leave" => mv(change, off),
+                    _ => mv(change, on(at)),
+                });
+                let dense = play(&map, &plan, &events, Schedule::Hz(1000));
+                // Include a gap long enough to need catch-up passes between input reports.
+                for gap in [9.0, 26.0] {
+                    let stalled = play_on_times(&map, &plan, &events, &[0.0, 999.0, 1000.0, at - gap, at + 7.0, 4000.0]);
+                    let expected = if action == "return" { offset <= 0.0 || kind == NestedKind::Tail } else { offset > 0.0 };
+                    for play in [&dense, &stalled] {
+                        let j = play.judgements.iter().find(|j| j.nested == Some(kind)).unwrap();
+                        assert_eq!(j.result.is_hit(), expected, "{kind:?} {action} {offset} ms, gap {gap}: {j:?}");
+                    }
+                    assert_eq!(dense.total_score, stalled.total_score);
+                    assert_eq!(dense.max_combo, stalled.max_combo);
+                }
+            }
+        }
+    }
+}
+
 /// A bounded property run over fixed seeds: generated circle scripts played on generated irregular
 /// schedules (including one 50 to 200 ms stall each) must end in the same judgements, score and
 /// sounds as the dense 1000 Hz play. The four fixed seeds are the entire corpus.

@@ -369,6 +369,90 @@ mod window_mouse {
     }
 
     #[test]
+    fn event_time_keys_use_the_window_move_before_them_even_across_a_frame() {
+        let centre = [256.0, 192.0];
+        let outside = [64.0, 32.0];
+        for pure in [false, true] {
+            let _pure = pure.then(crate::edition::TestPure::start);
+            for entering in [true, false] {
+                let (mut app, _device) = live(false);
+                let (from, to) = if entering { (outside, centre) } else { (centre, outside) };
+                app.input.cursor = from;
+                app.feed.mouse_buttons = false;
+                let key = ago(20.0);
+                let motion = key - (3.0 * qpc_ticks_per_ms()) as i64;
+                app.timing.offsets.extra_ms += 1048.0 - app.stamp_time(key);
+                app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1040.0);
+                // A draw can run after the raw thread saw the move and tap, but before
+                // CursorMoved delivers the authoritative position. Only the stamp is raw.
+                queue(&mut app, vec![
+                    RawEvent { qpc: motion, kind: RawKind::Move { client: [10.0, 20.0], delta: None } },
+                    raw(Button::Z, true, key),
+                ]);
+                app.user_event();
+                app.frame();
+                app.winit_event(InputKind::Move { cursor: to });
+                let press = app.judge.recorded_frames().unwrap().into_iter().find(|f| f.left).unwrap();
+                assert_eq!([press.x, press.y], to, "pure={pure}, entering={entering}");
+                near(press.time, app.stamp_time(key));
+                assert_eq!(app.judge.result(0).map(|r| r.kind), entering.then_some(Judgement::Great));
+                assert_eq!(app.key_overlay.count, [1, 0, 0, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pending_move_keeps_the_next_recording_sample_across_a_draw() {
+        let (mut app, _device) = live(false);
+        let motion = ago(20.0);
+        app.timing.offsets.extra_ms += 1045.0 - app.stamp_time(motion);
+        app.input.cursor = [64.0, 32.0];
+        app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1000.0);
+        queue(&mut app, vec![RawEvent { qpc: motion, kind: RawKind::Move { client: [10.0, 20.0], delta: None } }]);
+        app.user_event();
+        app.frame();
+        assert!(app.pending_window_time().is_some());
+        let to = [256.0, 192.0];
+        app.winit_event(InputKind::Move { cursor: to });
+        let frames = app.judge.recorded_frames().unwrap();
+        let last = frames.last().unwrap();
+        assert_eq!([last.x, last.y], to);
+        near(last.time, app.stamp_time(motion));
+    }
+
+    #[test]
+    fn an_undelivered_window_move_cannot_steal_a_tap_or_aim_it_at_a_later_position() {
+        for coalesced in [false, true] {
+            let (mut app, _device) = live(false);
+            let key = ago(20.0);
+            let at = |ms| key + (ms * qpc_ticks_per_ms()) as i64;
+            app.timing.offsets.extra_ms += 1048.0 - app.stamp_time(key);
+            app.feed.feeder.frame(app.judge.as_mut(), &app.input, 1040.0);
+            queue(&mut app, vec![
+                RawEvent { qpc: at(-3.0), kind: RawKind::Move { client: [10.0, 20.0], delta: Some([1, 1]) } },
+                raw(Button::Z, true, key),
+                RawEvent { qpc: at(2.0), kind: RawKind::Move { client: [120.0, 120.0], delta: Some([2, 1]) } },
+                raw(Button::Z, false, at(5.0)),
+            ]);
+            app.user_event();
+            app.frame();
+            assert!(app.judge.result(0).is_none());
+            if coalesced {
+                app.feed.sens.os.note([120.0, 120.0]);
+                app.winit_event(InputKind::Move { cursor: [64.0, 32.0] });
+            }
+            app.expire_window_click();
+            assert_eq!(app.input.cursor, if coalesced { [64.0, 32.0] } else { [256.0, 192.0] });
+            assert_eq!(app.judge.result(0).unwrap().kind, Judgement::Great);
+            let c = changes(&app);
+            assert_eq!(c.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>(), [(true, false), (false, false)]);
+            near(c[0].0, app.stamp_time(key));
+            near(c[1].0, app.stamp_time(at(5.0)));
+            assert!(!app.input.z && app.pending_window_time().is_none());
+        }
+    }
+
+    #[test]
     fn a_window_click_after_its_raw_report_is_judged_at_the_stamp_and_before_a_later_key() {
         let (mut app, _device) = live(false);
         let (down, key, up) = (ago(30.0), ago(20.0), ago(10.0));

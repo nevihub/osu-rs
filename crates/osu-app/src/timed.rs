@@ -261,9 +261,20 @@ impl Feeder {
         // press goes to the note it hit and not to one that was already over. A longer way is stepped through with the same input.
         // lazer: FrameStabilityContainer.UpdateSubTree runs the passes up to the clock before an input reaches a drawable; its
         // hit policy (OsuHitObjectHitPolicy) then sees the objects that had expired by `Time.Current`.
-        let pressed = matches!(ev.kind, InputKind::Button { down: true, .. });
-        if self.fed_to.is_finite() && t > self.fed_to && (pressed || t - self.fed_to > STEP_GAP_MS) {
-            judge.input(t, &before);
+        if self.fed_to.is_finite() && t > self.fed_to {
+            // A later move or release must not decide an earlier slider part.
+            // A report exactly on the part still owns that instant.
+            while let Some(at) = judge.field_judge().and_then(osu_judge::Judge::next_slider_sample)
+                && self.fed_to < at && at < t
+            {
+                judge.input(at, &before);
+                self.fed_to = at;
+            }
+            if matches!(ev.kind, InputKind::Button { down: true, .. }) {
+                judge.input(t, &before);
+            } else if t - self.fed_to > STEP_GAP_MS {
+                judge.catch_up_before(t, &before);
+            }
         }
         judge.input(t, &after);
         self.fed_to = t;
@@ -331,6 +342,15 @@ impl Feeder {
         }
         if let Some(h) = held {
             one(self, judge, input, h);
+        }
+    }
+
+    /// The window still owes us the position or button change at `t`.
+    pub(crate) fn frame_before(&mut self, judge: &mut dyn Judging, input: &InputFrame, t: f64) {
+        if t.next_down() > self.fed_to {
+            let view = self.judged(input);
+            judge.catch_up_before(t, &view);
+            self.fed_to = t.next_down();
         }
     }
 
